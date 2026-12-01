@@ -45,9 +45,18 @@ def link_facts(ctx: Context, src_id: str, dst_id: str, *, relation: str = "relat
 
 
 def unlink_facts(ctx: Context, src_id: str, dst_id: str, *, relation: str | None = None) -> int:
-    """Remove edges between `src_id` and `dst_id` (in either direction). Returns count removed."""
+    """Remove edges between `src_id` and `dst_id` (in either direction). Returns count removed.
+
+    Both facts must be visible to the caller: an invisible fact behaves like a
+    missing one, so the CLI (which acts as the user) cannot use raw ids to
+    probe edges of another agent's private facts.
+    """
     if relation is not None and relation not in RELATIONS:
         raise ValidationError(f"Unknown relation '{relation}'. Use one of: {', '.join(RELATIONS)}.")
+    if find_fact(ctx, src_id) is None:
+        raise NotFoundError(f"No fact {src_id}.")
+    if find_fact(ctx, dst_id) is None:
+        raise NotFoundError(f"No fact {dst_id}.")
     with transaction(ctx.business):
         if relation is not None:
             cur = ctx.business.execute(

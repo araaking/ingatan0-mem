@@ -121,11 +121,17 @@ class _ScopeServer:
 class HTTPApp:
     """The ASGI application. Use `async with app.lifespan():` when you drive it yourself."""
 
+    # Defence in depth against token guessing: 30 failed auth attempts per
+    # client IP per minute gets 429. Tokens are 256-bit, so this is a brake,
+    # not the lock.
+    MAX_FAILED_AUTH_PER_MINUTE = 30
+
     def __init__(self, home: Path) -> None:
         self.home = home
         self.tokens = TokenStore(home)
         self._servers: dict[tuple[str, str], _ScopeServer] = {}
         self._lock: asyncio.Lock | None = None
+        self._failed_auth: dict[str, list[float]] = {}
 
     # ---- lifecycle ---------------------------------------------------------------------
 
@@ -233,6 +239,32 @@ class HTTPApp:
         elif kind == "websocket":
             await send({"type": "websocket.close"})
 
+    def _client_ip(self, scope: ASGIScope) -> str:
+        client = scope.get("client")
+        if isinstance(client, (list, tuple)) and client:
+            return str(client[0])
+        if isinstance(client, str):
+            return client
+        return "unknown"
+
+    def _throttled(self, scope: ASGIScope) -> bool:
+        import time
+
+        now = time.monotonic()
+        ip = self._client_ip(scope)
+        attempts = [t for t in self._failed_auth.get(ip, []) if now - t < 60.0]
+        self._failed_auth[ip] = attempts
+        return len(attempts) >= self.MAX_FAILED_AUTH_PER_MINUTE
+
+    def _note_failed_auth(self, scope: ASGIScope) -> None:
+        import time
+
+        ip = self._client_ip(scope)
+        with contextlib.suppress(Exception):
+            self._failed_auth.setdefault(ip, []).append(time.monotonic())
+            if len(self._failed_auth) > 10_000:
+                self._failed_auth.pop(next(iter(self._failed_auth)), None)
+
     async def _http(self, scope: ASGIScope, receive: Receive, send: Send) -> None:
         path = scope["path"]
         if path == HEALTH_PATH:
@@ -245,9 +277,13 @@ class HTTPApp:
         if path != MCP_PATH:
             await _respond(send, 404, {"error": "not found"})
             return
+        if self._throttled(scope):
+            await _respond(send, 429, {"error": "too many failed attempts"})
+            return
         raw = _bearer_token(scope)
         who = self.tokens.lookup(raw) if raw is not None else None
         if who is None:
+            self._note_failed_auth(scope)
             await self._evict_revoked_scopes()
             await _unauthorized(send)
             return

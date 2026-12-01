@@ -1,6 +1,6 @@
 # Ingatan eval report
 
-Date: 2026-11-23  
+Date: 2026-12-01  
 Result: 46 scenarios: 45 pass, 0 fail, 0 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
@@ -11,8 +11,8 @@ Network attempts during the run: 0
 |---|---|---|
 | recall@5 | 100.0% (51 checks) | over 80% |
 | stale rate | 0.0% (72 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 95 results) | 0 |
-| tokens per brief | mean 64, max 256 (20 briefs) | about 1,000 |
+| leak rate | 0.0% (0 of 93 results) | 0 |
+| tokens per brief | mean 74, max 243 (20 briefs) | about 1,000 |
 
 Definitions are in `evals/README.md`.
 
@@ -74,26 +74,26 @@ None.
 
 | Scenario | Caller | Tokens | Budget |
 |---|---|---|---|
-| brief-01-check-first-terpisah | tokoku/asisten | 137 | 1000 |
-| brief-02-confirm-keluar-dari-check-first | tokoku/asisten | 95 | 1000 |
-| brief-02-confirm-keluar-dari-check-first | tokoku/asisten | 45 | 1000 |
-| brief-03-anggaran-token-dan-pemangkasan | tokoku/asisten | 256 | 300 |
-| brief-04-urutan-bagian-global-bisnis-agen | tokoku/seo-agent | 99 | 1000 |
-| brief-incident-01-fakta-stabil-prioritas-cold-start | proyekku/asisten | 75 | 120 |
+| brief-01-check-first-terpisah | tokoku/asisten | 157 | 1000 |
+| brief-02-confirm-keluar-dari-check-first | tokoku/asisten | 108 | 1000 |
+| brief-02-confirm-keluar-dari-check-first | tokoku/asisten | 58 | 1000 |
+| brief-03-anggaran-token-dan-pemangkasan | tokoku/asisten | 243 | 300 |
+| brief-04-urutan-bagian-global-bisnis-agen | tokoku/seo-agent | 119 | 1000 |
+| brief-incident-01-fakta-stabil-prioritas-cold-start | proyekku/asisten | 92 | 120 |
 | forget-01-fakta-agen-sendiri | tokoku/asisten | 19 | 1000 |
 | forget-03-fakta-bisnis-dihapus-oleh-user | tokoku/seo-agent | 20 | 1000 |
-| leak-agent-02-brief-tidak-memuat-catatan-agen-lain | tokoku/seo-agent | 48 | 1000 |
-| leak-agent-02-brief-tidak-memuat-catatan-agen-lain | tokoku/asisten | 93 | 1000 |
-| leak-business-02-fakta-global-terlihat-di-semua-bisnis | kopisenja/asisten | 49 | 1000 |
-| leak-business-03-brief-dan-hitungan-proposal-bisnis-lain | kopisenja/asisten | 45 | 1000 |
-| leak-business-03-brief-dan-hitungan-proposal-bisnis-lain | tokoku/asisten | 70 | 1000 |
-| leak-business-04-nama-agen-sama-di-bisnis-berbeda | kopisenja/asisten | 45 | 1000 |
+| leak-agent-02-brief-tidak-memuat-catatan-agen-lain | tokoku/seo-agent | 62 | 1000 |
+| leak-agent-02-brief-tidak-memuat-catatan-agen-lain | tokoku/asisten | 113 | 1000 |
+| leak-business-02-fakta-global-terlihat-di-semua-bisnis | kopisenja/asisten | 62 | 1000 |
+| leak-business-03-brief-dan-hitungan-proposal-bisnis-lain | kopisenja/asisten | 59 | 1000 |
+| leak-business-03-brief-dan-hitungan-proposal-bisnis-lain | tokoku/asisten | 86 | 1000 |
+| leak-business-04-nama-agen-sama-di-bisnis-berbeda | kopisenja/asisten | 59 | 1000 |
 | proposal-01-pengusul-tidak-melihat-usulannya | tokoku/asisten | 19 | 1000 |
 | proposal-01-pengusul-tidak-melihat-usulannya | tokoku/seo-agent | 20 | 1000 |
-| proposal-02-setelah-disetujui-terlihat-agen-lain | tokoku/seo-agent | 47 | 1000 |
+| proposal-02-setelah-disetujui-terlihat-agen-lain | tokoku/seo-agent | 61 | 1000 |
 | proposal-03-ditolak-tidak-pernah-muncul | tokoku/seo-agent | 20 | 1000 |
-| stale-04-fakta-stabil-tidak-basi | tokoku/asisten | 42 | 1000 |
-| supersede-02-rantai-tiga-versi | tokoku/penulis | 44 | 1000 |
+| stale-04-fakta-stabil-tidak-basi | tokoku/asisten | 55 | 1000 |
+| supersede-02-rantai-tiga-versi | tokoku/penulis | 58 | 1000 |
 
 ## Notes
 

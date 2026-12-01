@@ -6,6 +6,7 @@ of a brief. They skip the proposal queue because the user ran the command.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,6 +48,10 @@ class IngestReport:
 
 _SKIP_DIRS = frozenset({".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__"})
 
+# Single-file cap: a .md larger than this is skipped, not loaded whole in RAM.
+MAX_INGEST_BYTES = 10 * 1024 * 1024
+MAX_INGEST_FILES = 1_000
+
 
 def _files(path: Path) -> list[Path]:
     if path.is_dir():
@@ -69,10 +74,13 @@ def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
         raise NotFoundError(f"No file or folder at {path}.")
     files = created = replaced = 0
     skipped: list[Skipped] = []
-    for file in _files(target):
+    for file in _files(target)[:MAX_INGEST_FILES]:
         files += 1
         stored = file.resolve().as_posix()
         try:
+            if file.stat().st_size > MAX_INGEST_BYTES:
+                skipped.append(Skipped(stored, "too large (over 10 MiB, skipped)"))
+                continue
             raw = file.read_bytes()
         except OSError as exc:
             skipped.append(Skipped(stored, f"cannot read: {exc.strerror or exc}"))
@@ -110,6 +118,16 @@ def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
         )
         now = timeutil.iso(timeutil.now())
         with transaction(ctx.business):
+            # Scrub the audit copy of notes that are about to be replaced, so a
+            # changed file does not keep its old text forever in `log`.
+            old_ids = [
+                r["id"]
+                for r in ctx.business.execute(
+                    "SELECT id FROM notes WHERE path = ?", (stored,)
+                ).fetchall()
+            ]
+            for old_id in old_ids:
+                audit.scrub(ctx.business, f"n_{old_id}")
             ctx.business.execute(
                 "DELETE FROM note_embeddings WHERE note_id IN "
                 "(SELECT id FROM notes WHERE path = ?)",
@@ -144,4 +162,12 @@ def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
                 )
         created += len(sections)
         replaced += removed
+    if replaced:
+        # Deleted note pages are zeroed by secure_delete; checkpoint so WAL
+        # page images do not linger (same reason as forget's _purge).
+        for table in ("notes_fts", "notes_tri"):
+            with contextlib.suppress(Exception):
+                ctx.business.execute(f"INSERT INTO {table} ({table}) VALUES ('optimize')")
+        with contextlib.suppress(Exception):
+            ctx.business.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
     return IngestReport(files=files, created=created, replaced=replaced, skipped=skipped)

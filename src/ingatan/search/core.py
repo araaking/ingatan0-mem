@@ -452,6 +452,10 @@ def recall(
         raise ValidationError(
             f"Unknown category '{category}'. Use one of: {', '.join(CATEGORIES)}."
         )
+    if len(query or "") > 1000:
+        raise ValidationError("The recall query is too long (maximum 1000 characters).")
+    if limit < 0 or limit > 50:
+        raise ValidationError("The recall limit must be between 0 and 50.")
     raw_tokens = _tokens(query)
     if not raw_tokens or limit <= 0:
         return RecallResult()

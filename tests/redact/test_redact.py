@@ -72,3 +72,17 @@ def test_indonesian_unicode_survives_around_a_secret() -> None:
     result = redact("Bu Sári bilang ‘kata sandi: rahasia’ ✓")
     assert "Bu Sári bilang ‘kata sandi: " in result
     assert "rahasia" not in result
+
+
+def test_space_separator_and_indonesian_keys() -> None:
+    assert "hunter2" not in redact("password hunter2")
+    assert "abcd12345" not in redact("kunci server saya: abcd12345")
+    assert "123456" not in redact("pin ATM 123456")
+    assert "884211" not in redact("kode akses 884211")
+    assert "efgh" not in redact("api-key: abcd efgh")
+    # Ordinary prose must survive.
+    assert redact("Token listrik habis jam sembilan") == "Token listrik habis jam sembilan"
+    assert redact("secret santa untuk acara toko") == "secret santa untuk acara toko"
+    assert redact("Password manager yang dipakai tim") == "Password manager yang dipakai tim"
+    assert redact("Kode gudang 77") == "Kode gudang 77"
+    assert redact("Kata kunci pencarian: kopi, susu") == "Kata kunci pencarian: kopi, susu"

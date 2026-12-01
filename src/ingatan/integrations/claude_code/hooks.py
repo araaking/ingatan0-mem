@@ -65,10 +65,14 @@ def _log_failure(home: Path | None, exc: BaseException, where: str) -> None:
     try:
         folder = home if home is not None else data_home()
         folder.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            folder.chmod(0o700)
         message = redact(f"hook {where}: {type(exc).__name__}: {exc}")
         message = message.replace("\r", " ").replace("\n", " ")
         with (folder / ERROR_LOG_NAME).open("a", encoding="utf-8") as handle:
             handle.write(f"{timeutil.iso(timeutil.now())}\t{message}\n")
+        with contextlib.suppress(OSError):
+            (folder / ERROR_LOG_NAME).chmod(0o600)
     except Exception:  # a hook must never fail loudly
         pass
 

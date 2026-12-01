@@ -402,3 +402,15 @@ def test_proposal_writes_a_propose_entry_in_the_tier_file(approval_ctx: Context)
     assert [(r["op"], r["fact_id"], r["tier"], r["owner"]) for r in glo_log] == [
         ("propose", glo.proposal_id, "global", "claude-code")
     ]
+
+
+def test_oversized_fact_and_field_lists_are_refused(ctx: Context) -> None:
+    with pytest.raises(ValidationError, match="too long"):
+        facts.remember(ctx, "x" * 8001, keywords=["x"])
+    with pytest.raises(ValidationError, match="too long"):
+        facts.remember(ctx, "fakta pendek", keywords=["x" * 501])
+
+
+def test_recall_query_over_one_thousand_chars_is_refused(ctx: Context) -> None:
+    with pytest.raises(ValidationError, match="too long"):
+        search.recall(ctx, "a" * 1001)

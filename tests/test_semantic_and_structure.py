@@ -591,8 +591,8 @@ def test_categories_and_pinned_prioritize_in_brief_and_filter_in_recall(
     pos_proc = text.index(proc.fact_id)
     pos_log = text.index(log_fact.fact_id)
     assert pos_pin < pos_proc < pos_log
-    assert "(rule; pinned)" in text
-    assert "(procedure)" in text
+    assert "(rule; pinned" in text
+    assert "(procedure" in text
 
     # Category filter in recall
     only_rules = search.recall(ctx, "aturan deploy server", category="rule")

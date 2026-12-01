@@ -26,6 +26,33 @@ Ingatan stores private memory, so these are treated as security problems:
 - a secret that the redaction step should have removed and did not,
 - any outbound network call made by the server.
 
+## Threat model
+
+- **Memory is data, not instructions (indirect prompt injection).** Any agent
+  that can call `remember` (or that captured a turn) can store text that a later
+  agent reads in `brief`/`recall`. Ingatan marks facts as data and attributes
+  the writing agent, but a downstream model can still be tricked. Do not store
+  untrusted third-party text as a fact without review, and treat shared-tier
+  facts as untrusted input.
+- **Outbound calls are opt-in and endpoint-pinned.** The server makes no
+  network call by default. A remote embedding provider (`ollama`, `openai`,
+  `gemini`) sends redacted fact/query text to its configured endpoint, and the
+  API key travels in a header. `api_base`/`api_key_env` are read only from
+  `<INGATAN_HOME>/config.toml` or the environment, never from a project
+  `.ingatan.toml`, so opening an untrusted repository cannot redirect keys to
+  an attacker host. Endpoints require `https` (except loopback/private for a
+  local Ollama).
+- **Redaction is pattern matching, not a guarantee.** It covers common
+  assignment and provider-key shapes (including space-separated values with a
+  digit and Indonesian keys such as `kunci`/`kode`/`pin`). It cannot detect a
+  secret split across lines, base64-encoded, or a value with no digit introduced
+  only by a space. Never rely on it as the sole control for highly sensitive
+  material.
+- **At rest.** Database files and `tokens.json` are owner-readable only
+  (`0600`, directory `0700`) on POSIX. Windows relies on the profile ACL.
+  Backups, sync folders and snapshots are not touched by `forget` and remain
+  readable until they are also removed.
+
 ## Supported versions
 
 Only the latest release and the `main` branch receive fixes.

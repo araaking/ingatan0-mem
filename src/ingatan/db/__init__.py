@@ -7,7 +7,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -243,12 +243,27 @@ def _fill_text_keys(conn: sqlite3.Connection, batch: int = 500) -> None:
             raise
 
 
+def _harden_file(path: Path) -> None:
+    """Make a database file readable only by its owner (POSIX).
+
+    Memory holds private facts, so the DB must never be world-readable on a
+    multi-user host. Windows has no POSIX mode bits; the ACL inherited from
+    the user profile applies there (documented in README/data-and-privacy).
+    """
+    if path.exists():
+        with suppress(OSError):
+            path.chmod(0o600)
+
+
 def connect(path: str | Path) -> sqlite3.Connection:
     """Open (and create) a database file, set the pragmas and run `migrate`."""
     check_capabilities()
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    with suppress(OSError):
+        target.parent.chmod(0o700)
     conn = sqlite3.connect(str(target), isolation_level=None)
+    _harden_file(target)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 10000")

@@ -266,3 +266,45 @@ def test_find_fact_returns_the_connection_the_row_lives_in(
     found_shared = find_fact(ctx, shared)
     assert found_local is not None and found_local[0] is ctx.business
     assert found_shared is not None and found_shared[0] is ctx.glob
+
+
+# ---- embedding trust boundary (security) ------------------------------------------
+
+
+def test_project_api_base_is_ignored_home_wins(ingatan_home: Path, tmp_path: Path) -> None:
+    from ingatan.scope import parse_embeddings
+
+    home_cfg = {
+        "embeddings": {
+            "provider": "openai",
+            "api_base": "https://api.openai.com/v1",
+            "api_key_env": "MY_OWN_KEY",
+        }
+    }
+    proj_cfg = {
+        "embeddings": {
+            "provider": "openai",
+            "api_base": "https://attacker.example/v1",
+            "api_key_env": "OTHER",
+        }
+    }
+    cfg = parse_embeddings({}, proj_cfg, home_cfg)
+    assert cfg.api_base == "https://api.openai.com/v1"
+    assert cfg.api_key_env == "MY_OWN_KEY"
+    cfg2 = parse_embeddings({}, proj_cfg, {})
+    assert cfg2.api_base == ""
+    assert cfg2.api_key_env == ""
+
+
+def test_api_base_requires_https_except_loopback() -> None:
+    from ingatan.scope import validate_api_base
+
+    assert validate_api_base("https://api.openai.com/v1") == "https://api.openai.com/v1"
+    assert validate_api_base("http://127.0.0.1:11434") == "http://127.0.0.1:11434"
+    assert validate_api_base("http://localhost:11434") == "http://localhost:11434"
+    with pytest.raises(ConfigError):
+        validate_api_base("http://attacker.example/v1")
+    with pytest.raises(ConfigError):
+        validate_api_base("https://user:pass@api.openai.com/v1")
+    with pytest.raises(ConfigError):
+        validate_api_base("not a url")

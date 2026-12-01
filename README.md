@@ -306,7 +306,7 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 ### Angka terukur
 
-Sumber: [evals/reports/latest.md](evals/reports/latest.md) dan [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (dijalankan 2026-11-23, tanpa LLM, tanpa jaringan), [docs/RAM.md](docs/RAM.md), dan [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
+Sumber: [evals/reports/latest.md](evals/reports/latest.md) dan [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (dijalankan 2026-12-01, tanpa LLM, tanpa jaringan), [docs/RAM.md](docs/RAM.md), dan [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
 
 Eval berisi 46 skenario berbahasa Indonesia (43 berbasis pola + 3 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), dan [CHANGELOG.md](CHANGELOG.md).
 
@@ -315,8 +315,8 @@ Eval berisi 46 skenario berbahasa Indonesia (43 berbasis pola + 3 skenario insid
 | Skenario | 46: 45 lulus, 1 dilewati | 46: 46 lulus | tidak ada |
 | recall@5 | 100,0% dari 51 pemeriksaan | 100,0% dari 53 pemeriksaan | di atas 80% |
 | Stale rate | 0,0% dari 72 pemeriksaan recall | 0,0% dari 74 pemeriksaan recall | di bawah 5% |
-| Leak rate | 0,0% (0 dari 95 hasil) | 0,0% (0 dari 111 hasil) | 0 |
-| Token per brief | rata-rata 64, maksimum 256 dari 20 brief | rata-rata 65, maksimum 260 dari 20 brief | sekitar 1.000 |
+| Leak rate | 0,0% (0 dari 93 hasil) | 0,0% (0 dari 111 hasil) | 0 |
+| Token per brief | rata-rata 74, maksimum 243 dari 20 brief | rata-rata 65, maksimum 260 dari 20 brief | sekitar 1.000 |
 
 Semua skenario lulus di kedua mode, jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
 
@@ -655,7 +655,7 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 ### Measured numbers
 
-Sources: [evals/reports/latest.md](evals/reports/latest.md) and [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (run on 2026-11-23, no LLM, no network), [docs/RAM.md](docs/RAM.md) and [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
+Sources: [evals/reports/latest.md](evals/reports/latest.md) and [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (run on 2026-12-01, no LLM, no network), [docs/RAM.md](docs/RAM.md) and [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
 
 The eval contains 46 scenarios in Indonesian (43 pattern-based + 3 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [CHANGELOG.md](CHANGELOG.md).
 
@@ -664,8 +664,8 @@ The eval contains 46 scenarios in Indonesian (43 pattern-based + 3 anonymized in
 | Scenarios | 46: 45 pass, 1 skipped | 46: 46 pass | none |
 | recall@5 | 100.0% over 51 checks | 100.0% over 53 checks | over 80% |
 | Stale rate | 0.0% over 72 recall checks | 0.0% over 74 recall checks | under 5% |
-| Leak rate | 0.0% (0 of 95 results) | 0.0% (0 of 111 results) | 0 |
-| Tokens per brief | mean 64, max 256 over 20 briefs | mean 65, max 260 over 20 briefs | about 1,000 |
+| Leak rate | 0.0% (0 of 93 results) | 0.0% (0 of 111 results) | 0 |
+| Tokens per brief | mean 74, max 243 over 20 briefs | mean 65, max 260 over 20 briefs | about 1,000 |
 
 Every scenario passes in both modes, so these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
 
