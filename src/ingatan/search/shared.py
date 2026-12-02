@@ -8,7 +8,10 @@ How they find and trust each other:
 
 - The process listens on 127.0.0.1 only, on a port the operating system picks, and writes
   `<INGATAN_HOME>/run/embed.json` (pid, port and a random token), readable by the user
-  alone. The file never holds fact text, and nothing else is written to disk.
+  alone. The file never holds fact text, and nothing else is written to disk. A caller
+  trusts the file only when it is a regular file of this user that nobody else can read or
+  write, in a folder of this user that nobody else can write to (POSIX): otherwise another
+  user could point it at a listener of their own.
 - A caller always connects to 127.0.0.1, whatever the file says, so text cannot be sent off
   the machine. Before it sends any text it makes the listener prove that it holds the token
   (an HMAC over fresh random bytes from both sides), and proves the same in return. A port
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import array
 import contextlib
+import errno
 import hashlib
 import hmac
 import json
@@ -36,6 +40,7 @@ import os
 import secrets
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -76,6 +81,24 @@ _REQUEST_SECONDS = 60.0
 _CONTROL_SECONDS = 2.0
 _TICK_SECONDS = 0.25
 _OWNERSHIP_CHECK_SECONDS = 1.0
+# Connections that have not proved the token yet, at most this many at once. Each holds a
+# thread and a file descriptor for up to `_HANDSHAKE_SECONDS`; past this the process waits
+# for one to finish before it accepts the next, instead of running out of either.
+MAX_PENDING_HANDSHAKES = 32
+# How long a process that is leaving waits for the connections it already accepted.
+_DRAIN_SECONDS = _HANDSHAKE_SECONDS + 2 * _REQUEST_SECONDS
+# `accept` errors after which the listener is gone for good. Anything else (no descriptor or
+# memory left for a moment, a connection reset before it was accepted) passes.
+_FATAL_ACCEPT_ERRORS = frozenset(
+    code
+    for code in (
+        getattr(errno, "EBADF", None),
+        getattr(errno, "EINVAL", None),
+        getattr(errno, "ENOTSOCK", None),
+        getattr(errno, "EOPNOTSUPP", None),
+    )
+    if code is not None
+)
 # `timeout` is how long a caller waits for the process to be there and to shake hands. How
 # long the model may take is a different question: it grows with the number of texts, and
 # the first request also loads the model. So the answer gets this much per text on top.
@@ -122,8 +145,45 @@ def _state_path(home: Path | None = None) -> Path:
     return state_file(home)
 
 
-def _state_text() -> str:
-    return _state_path().read_text(encoding="utf-8")
+class _Untrusted(ValueError):
+    """The state file, or its folder, could have been written by someone else."""
+
+
+def _check_private_folder(folder: Path) -> None:
+    """The folder belongs to this user and nobody else can write to it (POSIX only)."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return
+    info = os.stat(folder)
+    if info.st_uid != getuid() or info.st_mode & 0o022:
+        raise _Untrusted(f"{folder} is not a folder only this user can write to")
+
+
+def _state_text(home: Path | None = None) -> str:
+    """The state file's text, if it can be trusted (see the module docstring).
+
+    Raises `OSError` when it cannot be read and `_Untrusted` (a `ValueError`) when another
+    user could have written it: a symlink, not a regular file, owned by someone else, open
+    to others, or in a folder that others can write to.
+    """
+    path = _state_path(home)
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return path.read_text(encoding="utf-8")
+    _check_private_folder(path.parent)
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise _Untrusted(f"{path} is a symbolic link") from exc
+        raise
+    with os.fdopen(descriptor, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise _Untrusted(f"{path} is not a regular file")
+        if info.st_uid != getuid() or info.st_mode & 0o077:
+            raise _Untrusted(f"{path} is not private to this user")
+        return handle.read().decode("utf-8")
 
 
 def _parse_state(text: str) -> _State | None:
@@ -144,7 +204,7 @@ def _parse_state(text: str) -> _State | None:
 
 def _read_state(home: Path | None = None) -> _State | None:
     try:
-        text = _state_text() if home is None else _state_path(home).read_text(encoding="utf-8")
+        text = _state_text() if home is None else _state_text(home)
         return _parse_state(text)
     except (OSError, ValueError):  # ValueError: bytes that are not UTF-8 (a corrupt file)
         return None
@@ -154,8 +214,13 @@ def _write_state(path: Path, state: _State) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(path.parent, 0o700)
+    # A folder someone else can write to would let them swap the file for their own.
+    _check_private_folder(path.parent)
     temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(temporary)  # left by a process that had this pid; never written through
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(temporary, flags, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         json.dump(
             {"v": PROTOCOL, "pid": state.pid, "port": state.port, "token": state.token.hex()},
@@ -599,33 +664,76 @@ class _Server:
     def __init__(self, token: bytes) -> None:
         self.token = token
         self.stop = threading.Event()
+        self.handshakes = threading.BoundedSemaphore(MAX_PENDING_HANDSHAKES)
         self._lock = threading.Lock()
+        self._settled = threading.Condition(self._lock)  # notified when `_active` drops
         self._model_lock = threading.Lock()  # one forward pass at a time
-        self._busy = 0
+        self._active = 0  # connections accepted and not yet closed, in any phase
+        self._busy = 0  # connections that proved the token and are not yet answered
         self._last_used = time.monotonic()
 
     def idle_seconds(self) -> float:
-        """How long nothing has been embedded; 0 while a request is being answered."""
+        """How long nothing has been embedded; 0 while a caller with the token is served.
+
+        A caller counts from the moment it has proved the token, not only while the model
+        runs: a request that is still arriving must not see the process leave under it.
+        """
         with self._lock:
             return 0.0 if self._busy else time.monotonic() - self._last_used
 
+    def accepted(self) -> None:
+        """Count a connection before its thread starts, so `drain` cannot miss it."""
+        with self._lock:
+            self._active += 1
+
+    def drain(self, seconds: float) -> None:
+        """Wait (at most `seconds`) until every accepted connection has been closed."""
+        deadline = time.monotonic() + seconds
+        with self._settled:
+            while self._active:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return
+                self._settled.wait(left)
+
     def handle(self, conn: socket.socket) -> None:
-        with conn:
-            try:
-                handshake = _Deadline(_HANDSHAKE_SECONDS)
-                theirs = _receive(conn, _NONCE_BYTES, handshake)
-                mine = secrets.token_bytes(_NONCE_BYTES)
-                _send(conn, mine + _proof(self.token, b"server", theirs, mine), handshake)
-                proof = _receive(conn, _PROOF_BYTES, handshake)
-                if not hmac.compare_digest(proof, _proof(self.token, b"client", mine, theirs)):
-                    return  # a caller without the token gets no answer
-                message: Any = json.loads(
-                    _receive(conn, MAX_REQUEST_BYTES, _Deadline(_REQUEST_SECONDS))
-                )
-                if isinstance(message, dict):
-                    self._answer(conn, message)  # pyright: ignore[reportUnknownArgumentType]
-            except (OSError, ValueError):
-                return
+        pending = True  # still holds one of the `handshakes` slots
+
+        def proved() -> None:
+            nonlocal pending
+            if pending:
+                pending = False
+                self.handshakes.release()
+
+        try:
+            with conn:
+                try:
+                    handshake = _Deadline(_HANDSHAKE_SECONDS)
+                    theirs = _receive(conn, _NONCE_BYTES, handshake)
+                    mine = secrets.token_bytes(_NONCE_BYTES)
+                    _send(conn, mine + _proof(self.token, b"server", theirs, mine), handshake)
+                    proof = _receive(conn, _PROOF_BYTES, handshake)
+                    if not hmac.compare_digest(proof, _proof(self.token, b"client", mine, theirs)):
+                        return  # a caller without the token gets no answer
+                    proved()
+                    with self._lock:
+                        self._busy += 1
+                    try:
+                        message: Any = json.loads(
+                            _receive(conn, MAX_REQUEST_BYTES, _Deadline(_REQUEST_SECONDS))
+                        )
+                        if isinstance(message, dict):
+                            self._answer(conn, message)  # pyright: ignore[reportUnknownArgumentType]
+                    finally:
+                        with self._lock:
+                            self._busy -= 1
+                except (OSError, ValueError):
+                    return
+        finally:
+            proved()
+            with self._settled:
+                self._active -= 1
+                self._settled.notify_all()
 
     def _answer(self, conn: socket.socket, message: dict[str, Any]) -> None:
         def header(**fields: Any) -> None:
@@ -642,8 +750,6 @@ class _Server:
             if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):  # pyright: ignore[reportUnknownVariableType]
                 header(ok=False, error="`texts` must be a list of strings")
                 return
-            with self._lock:
-                self._busy += 1
             try:
                 with self._model_lock:
                     vectors = local.embed(
@@ -659,7 +765,6 @@ class _Server:
                 return
             finally:
                 with self._lock:
-                    self._busy -= 1
                     self._last_used = time.monotonic()
             dims = len(vectors[0]) if vectors else 0
             if any(len(vector) != dims for vector in vectors):
@@ -681,7 +786,8 @@ def serve(*, idle_unload_seconds: int) -> None:
 
     Returns at once when another process already answers. `idle_unload_seconds` of 0 means
     never leave on idleness. The process also leaves when its state file is deleted or
-    names another process, which settles two that started at the same moment.
+    names another process, which settles two that started at the same moment. Leaving, it
+    stops accepting first and then lets the connections it already accepted finish.
     """
     if status() is not None:
         return
@@ -695,23 +801,36 @@ def serve(*, idle_unload_seconds: int) -> None:
         listener.settimeout(_TICK_SECONDS)
         checked = time.monotonic()
         while not server.stop.is_set():
+            if idle_unload_seconds > 0 and server.idle_seconds() >= idle_unload_seconds:
+                break
+            now = time.monotonic()
+            if now - checked >= _OWNERSHIP_CHECK_SECONDS:
+                checked = now
+                if _ownership(token) is False:
+                    break
+            if not server.handshakes.acquire(timeout=_TICK_SECONDS):
+                continue  # as many callers as allowed are still proving themselves
             try:
                 conn, _address = listener.accept()
             except TimeoutError:
-                now = time.monotonic()
-                if idle_unload_seconds > 0 and server.idle_seconds() >= idle_unload_seconds:
-                    break
-                if now - checked >= _OWNERSHIP_CHECK_SECONDS:
-                    checked = now
-                    if _ownership(token) is False:
-                        break
+                server.handshakes.release()
                 continue
-            except OSError:
-                break
-            threading.Thread(target=server.handle, args=(conn,), daemon=True).start()
+            except OSError as exc:
+                server.handshakes.release()
+                if exc.errno in _FATAL_ACCEPT_ERRORS:
+                    break
+                # Out of descriptors or memory for a moment (a flood of connections that
+                # never prove the token, say): wait for some to be closed, keep serving.
+                time.sleep(_TICK_SECONDS)
+                continue
+            server.accepted()
+            threading.Thread(
+                target=server.handle, args=(conn,), name="ingatan-shared-handle", daemon=True
+            ).start()
     finally:
         listener.close()
         if _ownership(token):
             with contextlib.suppress(OSError):
                 _state_path().unlink()
+        server.drain(_DRAIN_SECONDS)
         local.unload()

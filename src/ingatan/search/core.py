@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
+import unicodedata
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -206,8 +209,24 @@ def _expansions(tokens: Sequence[str]) -> list[str]:
 
 
 def _match(tokens: Sequence[str]) -> str:
-    # Every token is quoted, so user text can never be an FTS5 syntax error.
-    return " OR ".join(f'"{t}"' for t in tokens)
+    # Every token is quoted (see `_quoted`), so user text can never be an FTS5 syntax error.
+    return " OR ".join(_quoted(t) for t in tokens)
+
+
+def _fold(text: str) -> str:
+    """`text` casefolded and without diacritics, as the word index compares words.
+
+    The word index is built with `remove_diacritics 2`, so `cafe` finds `Café`. Every check
+    made in Python on what that index found (query-term coverage, entity names) folds the
+    same way, or it would throw away the hit the index just returned.
+    """
+    low = text.casefold()
+    if low.isascii():
+        return low
+    decomposed = unicodedata.normalize("NFD", low)
+    return unicodedata.normalize(
+        "NFC", "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    )
 
 
 def _json_list(raw: str) -> list[str]:
@@ -220,9 +239,18 @@ def _json_dict(raw: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def status_of(ctx: Context, fact_row: Mapping[str, Any] | sqlite3.Row) -> str:
+def status_of(
+    ctx: Context,
+    fact_row: Mapping[str, Any] | sqlite3.Row,
+    *,
+    open_conflicts: set[str] | None = None,
+) -> str:
     """`valid`, `check first`, `possible conflict` (both joined with a comma),
-    or for a closed fact `superseded` / `expired`."""
+    or for a closed fact `superseded` / `expired`.
+
+    `open_conflicts`, from `open_conflict_ids`, answers the conflict question for many rows
+    at once; without it each row asks the database itself.
+    """
     row: Any = fact_row
     now = _now()
     if row["superseded_by"] is not None:
@@ -234,7 +262,13 @@ def status_of(ctx: Context, fact_row: Mapping[str, Any] | sqlite3.Row) -> str:
     overdue = row["kind"] == "volatile" and review is not None and review < now
     if overdue or row["pending_proposal"]:
         parts.append("check first")
-    if _in_open_conflict(ctx, row["id"]):
+    # An open fact is live, so it is in `open_conflicts` exactly when its partner is too.
+    in_conflict = (
+        row["id"] in open_conflicts
+        if open_conflicts is not None
+        else _in_open_conflict(ctx, row["id"])
+    )
+    if in_conflict:
         parts.append("possible conflict")
     return ", ".join(parts) if parts else "valid"
 
@@ -273,14 +307,20 @@ def _fact_matches(
     match: str,
     validity: str,
     time_param: str,
+    category: str | None = None,
 ) -> list[sqlite3.Row]:
+    # The category is part of the query, not a filter on its results: the results are cut
+    # at CANDIDATES_PER_SIGNAL, and a rule ranked below that many facts would be lost.
+    in_category = " AND f.category = :category" if category is not None else ""
     sql = (
         f"SELECT f.*, bm25({table}, {_FACT_WEIGHTS}) AS bm FROM {table} "
         f"JOIN facts f ON f.seq = {table}.rowid "
-        f"WHERE {table} MATCH :q AND {validity} AND {ctx.visible_sql(conn, alias='f')} "
-        "ORDER BY bm LIMIT :lim"
+        f"WHERE {table} MATCH :q AND {validity} AND {ctx.visible_sql(conn, alias='f')}"
+        f"{in_category} ORDER BY bm LIMIT :lim"
     )
     params: dict[str, Any] = {"q": match, "now": time_param, "lim": CANDIDATES_PER_SIGNAL}
+    if category is not None:
+        params["category"] = category
     params.update(ctx.params)
     return conn.execute(sql, params).fetchall()
 
@@ -293,34 +333,39 @@ def _bm25_scores(
     time_param: str,
     pool: dict[str, _Candidate],
     strength: dict[str, float] | None = None,
+    category: str | None = None,
 ) -> dict[str, float]:
-    """BM25 of every candidate of one index, from both files. Fills `pool`.
+    """How well every candidate of one index matches, from both files. Fills `pool`.
 
-    `strength`, when given, receives each hit's BM25 as a share of the best hit of the same
-    index in the same file (1.0 for that best hit). A raw BM25 value depends on the index,
-    the column weights and the size of the file, so only this share is comparable.
+    The value is each hit's BM25 as a share of the best hit of the same index in the same
+    file (1.0 for that best hit; higher is better). A raw BM25 value depends on the index,
+    the column weights and the size of the file, so only this share is comparable between
+    the business file and the global one: in a global file of a few facts every term is
+    common, its inverse document frequency is clamped to almost nothing, and a raw value
+    would put its best match below every hit of the business file. `strength`, when given,
+    receives the same share for the tail filter.
     """
     scores: dict[str, float] = {}
     for conn in ctx.connections():
-        rows = _fact_matches(ctx, conn, table, match, validity, time_param)
+        rows = _fact_matches(ctx, conn, table, match, validity, time_param, category)
         top = max((abs(float(row["bm"])) for row in rows), default=0.0)
         for row in rows:
             pool.setdefault(row["id"], _Candidate(row, conn))
-            scores[row["id"]] = row["bm"]
-            if strength is not None and top > 0.0:
-                share = abs(float(row["bm"])) / top
+            share = abs(float(row["bm"])) / top if top > 0.0 else 1.0
+            scores[row["id"]] = share
+            if strength is not None:
                 strength[row["id"]] = max(strength.get(row["id"], 0.0), share)
     return scores
 
 
 def _entity_count(entities: list[str], query: str, *, exclude: frozenset[str] = frozenset()) -> int:
-    lowered = query.casefold()
+    lowered = _fold(query)
     count = 0
     for entity in entities:
         name = entity.casefold().strip()
         if not name or name in exclude:
             continue
-        if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", lowered):
+        if re.search(rf"(?<!\w){re.escape(_fold(name))}(?!\w)", lowered):
             count += 1
     return count
 
@@ -339,13 +384,21 @@ def _competition_ranks(values: Mapping[str, float]) -> dict[str, int]:
     return ranks
 
 
-def _hit(ctx: Context, cand: _Candidate, *, as_of: str | None = None) -> FactHit:
+def _hit(
+    ctx: Context,
+    cand: _Candidate,
+    *,
+    as_of: str | None = None,
+    open_conflicts: set[str] | None = None,
+) -> FactHit:
     row = cand.row
     source = _json_dict(row["source"])
     keys = row.keys()
     category = str(row["category"]) if "category" in keys and row["category"] else "fact"
     pinned = bool(row["pinned"]) if "pinned" in keys else False
-    status = "valid (as of)" if as_of is not None else status_of(ctx, row)
+    status = (
+        "valid (as of)" if as_of is not None else status_of(ctx, row, open_conflicts=open_conflicts)
+    )
     return FactHit(
         id=row["id"],
         text=row["text"],
@@ -368,11 +421,13 @@ def _touch(hits: list[FactHit], pool: dict[str, _Candidate]) -> None:
         conn = pool[hit.id].conn
         by_conn.setdefault(id(conn), (conn, []))[1].append(hit.id)
     for conn, ids in by_conn.values():
+        before = conn.total_changes
         with transaction(conn):
             conn.executemany(
                 "UPDATE facts SET use_count = use_count + 1, last_used = ? WHERE id = ?",
                 [(now, i) for i in ids],
             )
+        _note_usage_writes(conn, conn.total_changes - before)
 
 
 def _valid_fact_count(ctx: Context) -> int:
@@ -453,19 +508,22 @@ open_conflict_ids = _open_conflict_ids
 def _row_blob(row: sqlite3.Row) -> str:
     ents = " ".join(_json_list(row["entities"]))
     kws = " ".join(_json_list(row["keywords"]))
-    return f"{row['text']} {ents} {kws}".casefold()
+    return _fold(f"{row['text']} {ents} {kws}")
 
 
 def _term_coverage(
     blob: str, terms: Sequence[str], extra: Sequence[str]
 ) -> tuple[int, int, set[int]]:
-    """Return `(exact_hits, root_only_hits, matched_indices)` for `terms` against `blob`."""
+    """Return `(exact_hits, root_only_hits, matched_indices)` for `terms` against `blob`.
+
+    `blob` is folded with `_fold`; so is each term here, as the word index folds both.
+    """
     words = {w.casefold() for w in _WORD.findall(blob)}
     exact_hits = 0
     root_hits = 0
     matched: set[int] = set()
     for idx, tok in enumerate(terms):
-        low = tok.casefold()
+        low = _fold(tok)
         if low in words or (len(low) >= MIN_TRIGRAM_LENGTH and low in blob):
             exact_hits += 1
             matched.add(idx)
@@ -489,14 +547,46 @@ def _matched_term_count(blob: str, terms: Sequence[str], extra: Sequence[str]) -
     return exact_hits + root_hits
 
 
-def _neighbor_ids(ctx: Context, fact_id: str) -> list[str]:
-    """The facts linked to `fact_id` in either direction, in the order they were linked."""
+def _neighbor_map(ctx: Context, fact_ids: Sequence[str]) -> dict[str, list[str]]:
+    """The facts linked to each of `fact_ids` in either direction, in the order they were
+    linked. One query for all of them."""
+    found: dict[str, list[str]] = {fact_id: [] for fact_id in fact_ids}
+    if not found:
+        return found
     rows = ctx.business.execute(
-        "SELECT CASE WHEN src_id = :id THEN dst_id ELSE src_id END AS other "
-        "FROM edges WHERE src_id = :id OR dst_id = :id ORDER BY id ASC",
-        {"id": fact_id},
+        "SELECT src_id, dst_id FROM edges "
+        "WHERE src_id IN (SELECT value FROM json_each(:ids)) "
+        "OR dst_id IN (SELECT value FROM json_each(:ids)) ORDER BY id ASC",
+        {"ids": json.dumps(list(found))},
     ).fetchall()
-    return [str(row["other"]) for row in rows]
+    for row in rows:
+        src, dst = str(row["src_id"]), str(row["dst_id"])
+        if src in found:
+            found[src].append(dst)
+        if dst in found and dst != src:
+            found[dst].append(src)
+    return found
+
+
+# Facts looked up per query while walking links: enough to fill MAX_RELATED many times
+# over, few enough that a fact linked to thousands is not read in full for three of them.
+_RELATED_LOOKUP_CHUNK = 64
+
+
+def _rows_by_id(
+    ctx: Context, fact_ids: Sequence[str], validity_sql: str, time_param: str
+) -> dict[str, tuple[sqlite3.Connection, sqlite3.Row]]:
+    """The valid visible rows among `fact_ids`, from either file (the business file first)."""
+    found: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
+    ids = json.dumps(list(fact_ids))
+    for conn in ctx.connections():
+        for row in conn.execute(
+            "SELECT f.* FROM facts f WHERE f.id IN (SELECT value FROM json_each(:ids)) "
+            f"AND {validity_sql} AND {ctx.visible_sql(conn, alias='f')}",
+            {"ids": ids, "now": time_param, **ctx.params},
+        ):
+            found.setdefault(str(row["id"]), (conn, row))
+    return found
 
 
 def _related_hits(
@@ -507,13 +597,15 @@ def _related_hits(
     *,
     as_of: str | None = None,
     limit: int = MAX_RELATED,
+    open_conflicts: set[str] | None = None,
 ) -> list[FactHit]:
     """Valid visible facts linked to the top `hits`, up to `MAX_HOPS` links away.
 
     Breadth first: every direct neighbour comes before anything behind it, so a second hop
     is shown only in the room the first hop leaves under `limit`. A fact that is closed, or
     that the caller cannot see, is not shown and is not walked through either: nothing is
-    reached by way of a fact one may not read.
+    reached by way of a fact one may not read. Links and facts are read a hop (or a chunk
+    of one) at a time, not one query per link.
     """
     if not hits or limit <= 0:
         return []
@@ -521,22 +613,26 @@ def _related_hits(
     related: list[FactHit] = []
     frontier = [h.id for h in hits]
     for _hop in range(MAX_HOPS):
-        reached: list[str] = []
+        neighbors = _neighbor_map(ctx, frontier)
+        wanted: list[str] = []
         for fact_id in frontier:
-            for other in _neighbor_ids(ctx, fact_id):
-                if other in seen:
+            for other in neighbors.get(fact_id, []):
+                if other not in seen:
+                    seen.add(other)
+                    wanted.append(other)
+        reached: list[str] = []
+        for start in range(0, len(wanted), _RELATED_LOOKUP_CHUNK):
+            chunk = wanted[start : start + _RELATED_LOOKUP_CHUNK]
+            rows = _rows_by_id(ctx, chunk, validity_sql, time_param)
+            for other in chunk:
+                found = rows.get(other)
+                if found is None:
                     continue
-                seen.add(other)
-                for conn in ctx.connections():
-                    row = conn.execute(
-                        f"SELECT f.* FROM facts f WHERE f.id = :id AND {validity_sql} "
-                        f"AND {ctx.visible_sql(conn, alias='f')}",
-                        {"id": other, "now": time_param, **ctx.params},
-                    ).fetchone()
-                    if row is not None:
-                        related.append(_hit(ctx, _Candidate(row, conn), as_of=as_of))
-                        reached.append(other)
-                        break
+                conn, row = found
+                related.append(
+                    _hit(ctx, _Candidate(row, conn), as_of=as_of, open_conflicts=open_conflicts)
+                )
+                reached.append(other)
                 if len(related) >= limit:
                     return related
         frontier = reached
@@ -591,45 +687,26 @@ def recall(
 
     pool: dict[str, _Candidate] = {}
     lexical_strength: dict[str, float] = {}
-    word_bm = _bm25_scores(
-        ctx, "facts_fts", _match(tokens), validity_sql, time_param, pool, lexical_strength
-    )
-    tri_bm = (
-        _bm25_scores(
-            ctx,
-            "facts_tri",
-            _match(trigram_tokens),
-            validity_sql,
-            time_param,
-            pool,
-            lexical_strength,
+
+    def lexical(
+        table: str, terms: Sequence[str], strength: dict[str, float] | None = None
+    ) -> dict[str, float]:
+        if not terms:
+            return {}
+        return _bm25_scores(
+            ctx, table, _match(terms), validity_sql, time_param, pool, strength, category
         )
-        if trigram_tokens
-        else {}
-    )
-    phrase_bm = (
-        _bm25_scores(ctx, "facts_fts", _match(phrases), validity_sql, time_param, pool)
-        if phrases
-        else {}
-    )
-    alias_word_bm = (
-        _bm25_scores(ctx, "facts_fts", _match(alias_tokens), validity_sql, time_param, pool)
-        if alias_tokens
-        else {}
-    )
-    alias_tri_bm = (
-        _bm25_scores(ctx, "facts_tri", _match(alias_tri), validity_sql, time_param, pool)
-        if alias_tri
-        else {}
-    )
+
+    word_bm = lexical("facts_fts", tokens, lexical_strength)
+    tri_bm = lexical("facts_tri", trigram_tokens, lexical_strength)
+    phrase_bm = lexical("facts_fts", phrases)
+    alias_word_bm = lexical("facts_fts", alias_tokens)
+    alias_tri_bm = lexical("facts_tri", alias_tri)
 
     # Roots of the query words, against both indexes, as separate and weaker signals.
     extra = _expansions(tokens)
-    exp_word_bm: dict[str, float] = {}
-    exp_tri_bm: dict[str, float] = {}
-    if extra:
-        exp_word_bm = _bm25_scores(ctx, "facts_fts", _match(extra), validity_sql, time_param, pool)
-        exp_tri_bm = _bm25_scores(ctx, "facts_tri", _match(extra), validity_sql, time_param, pool)
+    exp_word_bm = lexical("facts_fts", extra)
+    exp_tri_bm = lexical("facts_tri", extra)
 
     # Optional semantic embedding signal (pluggable, fails gracefully to empty).
     query_vec: list[float] | None = None
@@ -643,6 +720,7 @@ def recall(
                 validity_sql=validity_sql,
                 time_param=time_param,
                 query_vec=query_vec,
+                category=category,
             )
             for fid, (conn, row) in sem_rows.items():
                 pool.setdefault(fid, _Candidate(row, conn))
@@ -657,8 +735,8 @@ def recall(
         (exp_word_bm, EXPANDED_WEIGHT),
         (exp_tri_bm, EXPANDED_WEIGHT),
     ):
-        # bm25() is lower for better matches; equal scores share a rank.
-        for fact_id, rank in _competition_ranks({i: -v for i, v in bm.items()}).items():
+        # A higher share is a better match; equal shares share a rank.
+        for fact_id, rank in _competition_ranks(bm).items():
             scores[fact_id] += weight / (RRF_K + rank)
 
     if sem_scores:
@@ -783,8 +861,10 @@ def recall(
     # Usage: a bounded boost for what was recalled often and recently (see USAGE_BOOST). Not
     # for a look into the past, where today's usage says nothing, and not for a fact whose
     # truth is in doubt.
-    if resolved_as_of is None and any(int(c.row["use_count"] or 0) > 0 for c in pool.values()):
-        doubted = _open_conflict_ids(ctx)
+    # The same set gives every hit its `possible conflict` status below: one pass over the
+    # open pairs instead of one lookup per fact shown.
+    doubted = _open_conflict_ids(ctx) if resolved_as_of is None and pool else None
+    if doubted is not None and any(int(c.row["use_count"] or 0) > 0 for c in pool.values()):
         for fact_id, cand in pool.items():
             if fact_id not in doubted:
                 scores[fact_id] *= _usage_factor(cand.row, reference)
@@ -798,11 +878,18 @@ def recall(
     ordered = sorted(pool, key=lambda i: (-round(scores[i], 12), -recency[i], i))[:limit]
     for fact_id in ordered:
         pool[fact_id].score = scores[fact_id]
-    hits = [_hit(ctx, pool[i], as_of=resolved_as_of) for i in ordered]
+    hits = [_hit(ctx, pool[i], as_of=resolved_as_of, open_conflicts=doubted) for i in ordered]
     if touch and hits and resolved_as_of is None:
         _touch(hits, pool)
     related = (
-        _related_hits(ctx, hits, validity_sql, time_param, as_of=resolved_as_of)
+        _related_hits(
+            ctx,
+            hits,
+            validity_sql,
+            time_param,
+            as_of=resolved_as_of,
+            open_conflicts=doubted,
+        )
         if include_related and hits
         else []
     )
@@ -886,7 +973,7 @@ def _notes(
         filtered: list[int] = []
         for nid in kept_ids:
             exact_n, root_n, idx_n = _term_coverage(
-                f"{rows[nid]['heading']} {rows[nid]['text']}".casefold(), non_noise, extra
+                _fold(f"{rows[nid]['heading']} {rows[nid]['text']}"), non_noise, extra
             )
             note_matched[nid] = idx_n
             if nid in sem_note_ids or (exact_n + root_n) >= 1:
@@ -918,15 +1005,61 @@ def _notes(
     ]
 
 
+# `_generic_entities` counts every entity of every valid fact: a pass over the whole table
+# (about 0.1 s at 50,000 facts), on every recall and every `remember`. Its answer is kept
+# until a file changes. `_touch` writes on every recall but never changes an entity, so its
+# own writes are left out of the comparison.
+_GENERIC_CACHE_MAX = 16
+_cache_lock = threading.Lock()
+_generic_cache: OrderedDict[
+    tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], frozenset[str]]
+] = OrderedDict()
+# Rows `_touch` changed, per connection (the connection is kept so its id is not reused).
+_usage_writes: OrderedDict[int, tuple[sqlite3.Connection, int]] = OrderedDict()
+
+
+def _note_usage_writes(conn: sqlite3.Connection, rows: int) -> None:
+    with _cache_lock:
+        entry = _usage_writes.pop(id(conn), None)
+        previous = entry[1] if entry is not None and entry[0] is conn else 0
+        _usage_writes[id(conn)] = (conn, previous + rows)
+        while len(_usage_writes) > 4 * _GENERIC_CACHE_MAX:
+            _usage_writes.popitem(last=False)
+
+
+def _change_marker(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Changes to this file: commits by other connections (`data_version`), and this
+    connection's own writes apart from `_touch`'s usage counts."""
+    version = int(conn.execute("PRAGMA data_version").fetchone()[0])
+    with _cache_lock:
+        entry = _usage_writes.get(id(conn))
+        usage = entry[1] if entry is not None and entry[0] is conn else 0
+    return version, conn.total_changes - usage
+
+
 def _generic_entities(ctx: Context, total: int, now: str) -> set[str]:
     """Entities that represent the scope or appear too widely to signal a conflict.
 
     `total` is the number of valid visible facts. The counting is done by SQLite, so no
-    fact row is read into Python for it.
+    fact row is read into Python for it, and its result is reused while neither file has
+    changed (and for at most the minute of `now`, as facts open and close with time).
     """
     generic = {ctx.scope.business.casefold(), ctx.scope.agent.casefold()}
     if total < GENERIC_ENTITY_MIN_FACTS:
         return generic
+    conns = tuple(ctx.connections())
+    key = (
+        tuple(id(conn) for conn in conns),
+        tuple(_change_marker(conn) for conn in conns),
+        total,
+        ctx.scope.agent,
+        now[:16],
+    )
+    with _cache_lock:
+        cached = _generic_cache.get(key)
+        if cached is not None and all(a is b for a, b in zip(cached[0], conns, strict=True)):
+            _generic_cache.move_to_end(key)
+            return generic | cached[1]
     counts: dict[str, int] = {}
     for conn in ctx.connections():
         rows = conn.execute(
@@ -941,8 +1074,18 @@ def _generic_entities(ctx: Context, total: int, now: str) -> set[str]:
             if name:
                 counts[name] = counts.get(name, 0) + int(row["n"])
     cutoff = total * GENERIC_ENTITY_FREQ_RATIO
-    generic.update(name for name, freq in counts.items() if freq >= cutoff)
-    return generic
+    frequent = frozenset(name for name, freq in counts.items() if freq >= cutoff)
+    with _cache_lock:
+        _generic_cache[key] = (conns, frequent)
+        _generic_cache.move_to_end(key)
+        while len(_generic_cache) > _GENERIC_CACHE_MAX:
+            _generic_cache.popitem(last=False)
+    return generic | frequent
+
+
+# Control characters (NUL above all: the FTS5 query parser stops reading at it and reports
+# an unterminated string). The tokenizers treat them as separators, so a space is the same.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 def _quoted(text: str) -> str:
@@ -950,8 +1093,10 @@ def _quoted(text: str) -> str:
 
     A hand-made split can disagree with the tokenizer (it does at a combining accent, where
     `unicode61` keeps one token), and then the phrase would never match what is indexed.
+    Quotes are doubled and control characters become spaces, so no text can make the
+    query a syntax error.
     """
-    return '"' + text.replace('"', '""') + '"'
+    return '"' + _CONTROL.sub(" ", text).replace('"', '""') + '"'
 
 
 def _shared_entity_rows(
@@ -973,7 +1118,7 @@ def _shared_entity_rows(
         phrases = [_quoted(name) for name in named]
         ranking = [
             *phrases,
-            *(f'"{token}"' for token in sorted(topic_tokens)[:MAX_QUERY_TOKENS]),
+            *(_quoted(token) for token in sorted(topic_tokens)[:MAX_QUERY_TOKENS]),
         ]
         # Every row that satisfies the left side also satisfies the right side through the
         # same phrase, so the right side never filters. It only lets topic words raise the
@@ -1084,7 +1229,7 @@ def similar_facts(
         else {}
     )
 
-    scored: list[tuple[float, int, int, str, sqlite3.Connection, sqlite3.Row]] = []
+    scored: list[tuple[float, float, int, int, str, sqlite3.Connection, sqlite3.Row]] = []
     for fid, (conn, row) in candidates.items():
         if fid == exclude_id or fid in skip_linked:
             continue
@@ -1113,14 +1258,11 @@ def similar_facts(
         # Guard: two facts that name different external resources (two Google Sheets, two
         # URLs) are about two things unless their wording is nearly the same. A similarity
         # score does not override this: such facts are usually written on one template.
-        cand_res_ids = extract_resource_ids(str(row["text"]))
-        if (
-            new_res_ids
-            and cand_res_ids
-            and new_res_ids.isdisjoint(cand_res_ids)
-            and ratio_all < 0.75
-        ):
-            continue
+        if new_res_ids and ratio_all < 0.75:
+            # Only looked up when it can decide something: the new text names a resource.
+            cand_res_ids = extract_resource_ids(str(row["text"]))
+            if cand_res_ids and new_res_ids.isdisjoint(cand_res_ids):
+                continue
 
         # Guard: two volatile snapshots/logs explicitly dated to different calendar dates or
         # weeks (e.g. "Update 28 Nov" vs "Update 12 Nov", "Worklog W47" vs "W46") are separate
@@ -1153,7 +1295,8 @@ def similar_facts(
         if accepted:
             scored.append(
                 (
-                    max(ratio_all, sem_sim),
+                    ratio_all,
+                    sem_sim,
                     len(overlap_non_ent),
                     len(specific_shared),
                     fid,
@@ -1162,5 +1305,15 @@ def similar_facts(
                 )
             )
 
-    scored.sort(key=lambda item: (-item[0], -item[1], -item[2], item[3]))
-    return [_hit(ctx, _Candidate(row, conn)) for _, _, _, _, conn, row in scored[:limit]]
+    # Word overlap and cosine are on different scales (an E5 cosine of 0.85 is noise, a word
+    # overlap of 0.85 is not), so they are never compared as numbers: each orders the
+    # candidates, and the two orders are fused by rank, as `recall` fuses its signals.
+    lexical_ranks = _competition_ranks({item[4]: item[0] for item in scored})
+    semantic_ranks = _competition_ranks({item[4]: item[1] for item in scored}) if sem_map else {}
+    fused = {
+        fid: 1.0 / (RRF_K + rank)
+        + (1.0 / (RRF_K + semantic_ranks[fid]) if fid in semantic_ranks else 0.0)
+        for fid, rank in lexical_ranks.items()
+    }
+    scored.sort(key=lambda item: (-fused[item[4]], -item[2], -item[3], item[4]))
+    return [_hit(ctx, _Candidate(row, conn)) for *_, conn, row in scored[:limit]]
