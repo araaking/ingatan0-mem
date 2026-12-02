@@ -436,3 +436,70 @@ def test_undo_pin_restores_previous_state_and_blocks_create_undo(ctx: Context) -
     assert row(ctx, fid)["pinned"] == 0
     audit.undo(ctx, last_log(ctx, fid, "create"))
     assert row(ctx, fid)["valid_to"] is not None
+
+
+# ---- the other file's entries of the same second count as later ---------------------
+
+
+def test_an_entry_of_the_other_file_in_the_same_second_blocks_the_undo(
+    make_ctx: MakeContext, frozen_clock: Any
+) -> None:
+    direct = make_ctx()
+    glob_fact = facts.remember(direct, "Kebijakan retur global 7 hari", tier="global").fact_id
+    mine = facts.remember(direct, "Retur toko lewat WhatsApp admin", tier="business").fact_id
+    assert glob_fact is not None and mine is not None
+    # Same frozen second, written to business.db after the global create.
+    facts.link_facts(direct, mine, glob_fact, relation="part_of")
+    create = next(e for e in audit.entries(direct, fact_id=glob_fact) if e.op == "create")
+    frozen_clock.advance(seconds=5)
+    with pytest.raises(ValidationError, match="later entries"):
+        audit.undo(direct, create.id)
+    assert row(direct, glob_fact)["valid_to"] is None
+
+
+# ---- edges made with a fact are removed when its create or approval is undone -------
+
+
+def test_undo_of_an_approval_removes_the_links_it_made(ctx: Context) -> None:
+    direct_target = approved(ctx, "Gudang utama di Jalan Mawar")
+    pid = propose(ctx, "Gudang buka jam 08.00", related_to=[direct_target])
+    fact_id = proposals.approve(ctx, pid)
+    edges = ctx.business.execute("SELECT src_id, dst_id FROM edges").fetchall()
+    assert [tuple(e) for e in edges] == [(fact_id, direct_target)]
+    entry = next(e for e in audit.entries(ctx, fact_id=fact_id) if e.op == "approve")
+    audit.undo(ctx, entry.id)
+    assert ctx.business.execute("SELECT count(*) FROM edges").fetchone()[0] == 0
+
+
+# ---- an entry is undone once, also when two processes try -----------------------------
+
+
+def test_an_entry_undone_meanwhile_by_another_process_is_not_undone_twice(
+    make_ctx: MakeContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.audit import _undo
+
+    first = make_ctx()
+    second = make_ctx()  # its own connections, like a second process
+    a = facts.remember(first, "Supplier kain toko-a", keywords=["kain"]).fact_id
+    b = facts.remember(first, "Supplier kain toko-b", keywords=["kain"]).fact_id
+    assert a is not None and b is not None
+    facts.link_facts(first, a, b)
+    facts.unlink_facts(first, a, b)
+    entry = audit.entries(first)[-1]
+    assert entry.op == "unlink"
+    real_transaction = _undo.transaction
+    raced: list[bool] = []
+
+    def race_then_lock(conn: Any) -> Any:
+        # The other process undoes the entry just before this one takes the write lock.
+        if not raced:
+            raced.append(True)
+            audit.undo(second, entry.id)
+        return real_transaction(conn)
+
+    monkeypatch.setattr(_undo, "transaction", race_then_lock)
+    with pytest.raises(ValidationError, match="already undone"):
+        audit.undo(first, entry.id)
+    undos = first.business.execute("SELECT count(*) FROM log WHERE op = 'undo'")
+    assert undos.fetchone()[0] == 1
