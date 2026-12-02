@@ -230,6 +230,25 @@ def test_concurrent_token_add_and_revoke_preserve_all_tokens(ingatan_home: Path)
         assert store.lookup(kept_raw) is not None
 
 
+def test_one_token_file_gets_one_thread_lock_whatever_resolve_answers(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On Windows, Path.resolve() of a file another handle holds (a virus scanner checking
+    # the file just replaced) can come back in another form. The in-process lock must not
+    # follow it, or two threads take two locks for one file and lose each other's tokens.
+    answers = iter(range(1000))
+
+    def unstable_resolve(self: Path, strict: bool = False) -> Path:
+        return Path(f"/elsewhere-{next(answers)}") / self.name
+
+    monkeypatch.setattr(Path, "resolve", unstable_resolve)
+    monkeypatch.setattr(tokens, "_PATH_LOCKS", {})
+    for _ in range(3):
+        with tokens._tokens_lock(ingatan_home):  # pyright: ignore[reportPrivateUsage]
+            pass
+    assert len(tokens._PATH_LOCKS) == 1  # pyright: ignore[reportPrivateUsage]
+
+
 def test_a_briefly_refused_read_or_replace_is_tried_again_where_windows_needs_it(
     ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
