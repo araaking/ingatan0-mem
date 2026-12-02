@@ -230,6 +230,42 @@ def test_concurrent_token_add_and_revoke_preserve_all_tokens(ingatan_home: Path)
         assert store.lookup(kept_raw) is not None
 
 
+def test_a_briefly_refused_read_or_replace_is_tried_again_where_windows_needs_it(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows refuses access for a moment to a file that was just replaced (a scanner still
+    # has it open); a token added or listed at that moment must not fail.
+    tokens.add(ingatan_home, "kopi", "claude-mac")
+    real_read = Path.read_text
+    real_replace = os.replace
+    refusals = {"read": 2, "replace": 2}
+
+    def flaky_read(self: Path, *args: object, **kwargs: object) -> str:
+        if self.name == tokens.FILE_NAME and refusals["read"]:
+            refusals["read"] -= 1
+            raise PermissionError(13, "Permission denied")
+        return real_read(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    def flaky_replace(src: str, dst: str | Path) -> None:
+        if Path(dst).name == tokens.FILE_NAME and refusals["replace"]:
+            refusals["replace"] -= 1
+            raise PermissionError(13, "Access is denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read)
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    monkeypatch.setattr(tokens, "_ACCESS_RETRY_SECONDS", 0)
+    monkeypatch.setattr(tokens, "_RETRY_ACCESS", True)
+    tokens.add(ingatan_home, "kopi", "claude-win")
+    assert refusals == {"read": 0, "replace": 0}
+    assert len(tokens.list_tokens(ingatan_home)) == 2
+    # Where nothing holds a replaced file (POSIX), a refusal is real and reported at once.
+    monkeypatch.setattr(tokens, "_RETRY_ACCESS", False)
+    refusals["read"] = 1
+    with pytest.raises(ConfigError, match="Cannot read"):
+        tokens.list_tokens(ingatan_home)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="the cross-process file lock is POSIX only")
 def test_the_lock_file_lives_in_the_private_data_folder(
     ingatan_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
