@@ -24,6 +24,9 @@ OPS = frozenset(
         "approve",
         "reject",
         "ingest",
+        "link",
+        "unlink",
+        "pin",
         "undo",
         "conflict",
     }

@@ -23,11 +23,12 @@ import urllib.request
 from typing import Any
 
 from ingatan.errors import IngatanError
-from ingatan.scope import LlmConfig
+from ingatan.scope import LlmConfig, validate_api_base, validate_api_key_env
 
 __all__ = [
     "DEFAULT_BASES",
     "DEFAULT_KEY_ENV",
+    "MAX_RESPONSE_BYTES",
     "TimedOut",
     "Unreachable",
     "chat",
@@ -40,6 +41,7 @@ DEFAULT_BASES = {
     "openai": "https://api.openai.com/v1",
 }
 DEFAULT_KEY_ENV = "OPENAI_API_KEY"
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # Bad request, payload too large, unprocessable: the endpoint read the request and said no.
 _REFUSED_REQUEST = (400, 413, 422)
 
@@ -65,7 +67,10 @@ def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeo
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+        raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ValueError(f"response exceeded {MAX_RESPONSE_BYTES} bytes")
+        return json.loads(raw.decode("utf-8"))
 
 
 def _content(provider: str, data: Any) -> str:
@@ -96,13 +101,19 @@ def ensure_configured(cfg: LlmConfig) -> None:
             f"[llm] model is not set. Name the {cfg.provider} model that should read the "
             "conversations: Ingatan picks none for you."
         )
+    validate_api_base(cfg.api_base, section="llm", env_name="INGATAN_LLM_API_BASE")
+    validate_api_key_env(cfg.api_key_env, section="llm")
 
 
 def chat(cfg: LlmConfig, system: str, user: str) -> str:
     """The model's answer to one system and one user message. Raises `IngatanError`."""
     ensure_configured(cfg)
     model = cfg.model.strip()
-    base = (cfg.api_base or DEFAULT_BASES[cfg.provider]).rstrip("/")
+    base = validate_api_base(
+        cfg.api_base or DEFAULT_BASES[cfg.provider],
+        section="llm",
+        env_name="INGATAN_LLM_API_BASE",
+    ).rstrip("/")
     payload: dict[str, Any] = {
         "model": model,
         "messages": [
@@ -116,7 +127,8 @@ def chat(cfg: LlmConfig, system: str, user: str) -> str:
         url = f"{base}/api/chat"
     else:
         url = f"{base}/chat/completions"
-        key = (os.environ.get(cfg.api_key_env or DEFAULT_KEY_ENV) or "").strip()
+        key_env = validate_api_key_env(cfg.api_key_env or DEFAULT_KEY_ENV, section="llm")
+        key = (os.environ.get(key_env) or "").strip()
         if key:
             headers["Authorization"] = f"Bearer {key}"
     try:

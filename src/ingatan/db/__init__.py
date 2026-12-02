@@ -262,7 +262,7 @@ def connect(path: str | Path) -> sqlite3.Connection:
     target.parent.mkdir(parents=True, exist_ok=True)
     with suppress(OSError):
         target.parent.chmod(0o700)
-    conn = sqlite3.connect(str(target), isolation_level=None)
+    conn = sqlite3.connect(str(target), isolation_level=None, check_same_thread=False)
     _harden_file(target)
     try:
         conn.row_factory = sqlite3.Row

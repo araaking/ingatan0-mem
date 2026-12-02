@@ -366,3 +366,40 @@ def test_cli_registers_status_only() -> None:
     parsed = parser.parse_args(["ingatan", "status"])
     assert parsed.ingatan_command == "status"
     assert parsed.func is hermes_cli._status
+
+
+def test_on_memory_write_triggers_conflict_detection_across_writes(make_ctx: Any) -> None:
+    provider = started(agent_context="primary")
+    provider.on_memory_write("add", "memory", "Harga kopi susu Rp 15.000 per gelas.", metadata={})
+    provider.on_memory_write(
+        "replace", "memory", "Harga kopi susu Rp 18.000 per gelas.", metadata={}
+    )
+    ctx = make_ctx(agent="hermes")
+    open_conflicts = ctx.business.execute(
+        "SELECT count(*) FROM conflicts WHERE resolved_at IS NULL"
+    ).fetchone()[0]
+    assert open_conflicts == 1
+
+
+def test_prefetch_cache_is_bounded_and_finished_threads_pruned(
+    make_ctx: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from ingatan.integrations.hermes import MAX_PREFETCH_CACHE
+
+    make_ctx(agent="hermes")
+    provider = started(agent_context="primary")
+    monkeypatch.setattr(provider, "_recall_text", lambda _s, q: f"res:{q}")
+    for i in range(MAX_PREFETCH_CACHE + 25):
+        assert provider.prefetch(f"kueri memori {i}", session_id="s") == f"res:kueri memori {i}"
+    assert len(provider._prefetch_cache) == MAX_PREFETCH_CACHE
+    assert "s:kueri memori 0" not in provider._prefetch_cache
+
+    finished = threading.Thread(target=lambda: None)
+    finished.start()
+    finished.join()
+    provider._prefetch_threads.append(finished)
+    provider.queue_prefetch("kueri lanjutan baru", session_id="s")
+    assert finished not in provider._prefetch_threads
+    provider.shutdown()

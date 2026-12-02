@@ -206,7 +206,7 @@ def approve(ctx: Context, proposal_id: str) -> str:
         fields["_extra"] = extra
         create_fact(conn, ctx, fields, op="approve")
         for target_id, relation in wanted_links:
-            link_facts(ctx, new_fact_id, target_id, relation=relation)
+            link_facts(ctx, new_fact_id, target_id, relation=relation, _audit=False)
         if embeddings_on:
             embed_store.store_fact_embedding(
                 conn, new_fact_id, text, ctx.scope.embeddings, vector=vector or []

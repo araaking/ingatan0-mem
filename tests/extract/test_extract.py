@@ -947,3 +947,68 @@ def test_texts_the_model_never_finishes_in_time_stop_blocking_the_ones_behind_th
     report = extract.extract_pending(ctx)
     assert (report.episodes_read, report.proposed, report.left_out) == (1, 1, 3)
     assert status(ctx, good) == "processed"
+
+
+def test_extract_handles_long_episode_over_1000_chars(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    known = facts.remember(
+        ctx, "Kopi-luwak kemasan 250g dijual Rp 120.000.", tier="business"
+    ).fact_id
+    assert known is not None
+    filler = " ".join(["catatan harian toko berjalan normal tanpa kendala."] * 35)
+    long_user = f"{filler} Stok kopi-luwak tersisa 12 bungkus dengan harga Rp 120.000."
+    assert len(long_user) > 1000
+    eid = episodes.record(ctx, long_user, "Baik, saya catat.")
+
+    seen_prompts: list[str] = []
+
+    def fake_chat(cfg: LlmConfig, system: str, user: str) -> str:
+        seen_prompts.append(user)
+        return answer(
+            {
+                "text": "Stok kopi-luwak tersisa 12 bungkus.",
+                "keywords": ["kopi-luwak", "stok"],
+                "entities": ["kopi-luwak"],
+                "kind": "volatile",
+            }
+        )
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    report = extract.extract_pending(ctx)
+    assert (report.episodes_read, report.proposed) == (1, 1)
+    assert status(ctx, eid) == "processed"
+    assert known in seen_prompts[0]
+
+
+def test_extract_keeps_episode_pending_when_write_aborts_mid_episode(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eid = episodes.record(ctx, f"{USER} Toko tutup setiap hari Minggu.", "Siap dicatat.")
+    two_items = answer(
+        GOOD,
+        {
+            "text": "Toko tutup setiap hari Minggu.",
+            "keywords": ["tutup", "minggu"],
+            "entities": [],
+            "kind": "volatile",
+        },
+    )
+    monkeypatch.setattr(llm, "chat", lambda *_a, **_kw: two_items)
+
+    orig_remember = facts.remember
+    calls = 0
+
+    def failing_on_second(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("simulated crash mid-episode")
+        return orig_remember(*args, **kwargs)
+
+    monkeypatch.setattr(facts, "remember", failing_on_second)
+    report = extract.extract_pending(ctx)
+    assert report.errors == 1
+    assert "simulated crash mid-episode" in report.last_error
+    assert status(ctx, eid) == "pending"
+    assert failures(ctx) == [1]

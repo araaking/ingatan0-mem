@@ -42,6 +42,7 @@ from ingatan.extract import llm, prompt
 from ingatan.redact import redact
 from ingatan.scope import Context, EmbeddingConfig
 from ingatan.search import is_valid_sql
+from ingatan.search.stopwords import STOPWORDS
 
 __all__ = [
     "MAX_FACTS_PER_EPISODE",
@@ -153,6 +154,30 @@ def _is_stored(ctx: Context, key: str) -> bool:
     return False
 
 
+def _known_query(text: str, limit: int = 1000) -> str:
+    """Fit a long episode into `search.recall`'s query cap using tokens across the whole text."""
+    cleaned = redact(text)
+    if len(cleaned) <= limit:
+        return cleaned
+    words = re.findall(r"[0-9A-Za-zÀ-ÖØ-öø-ÿ_-]+", cleaned)
+    kept: list[str] = []
+    seen_tokens: set[str] = set()
+    used = 0
+    for word in words:
+        low = word.casefold()
+        if (len(word) <= 1 and not word.isdigit()) or low in STOPWORDS or low in seen_tokens:
+            continue
+        need = len(word) + (1 if kept else 0)
+        if used + need > limit:
+            continue
+        seen_tokens.add(low)
+        kept.append(word)
+        used += need
+        if used >= limit - 1:
+            break
+    return " ".join(kept) if kept else cleaned[:limit]
+
+
 def _known_facts(ctx: Context, text: str) -> list[tuple[str, str]]:
     """Facts in memory about what `text` talks about, as `(id, text)`, for the model to
     relate a new fact to. Not counted as use: nobody asked for them.
@@ -167,7 +192,7 @@ def _known_facts(ctx: Context, text: str) -> list[tuple[str, str]]:
     )
     hits = search.recall(
         words_only,
-        redact(text),
+        _known_query(text),
         limit=MAX_KNOWN_FACTS,
         notes_limit=0,
         touch=False,
@@ -348,7 +373,6 @@ def extract_pending(
         stated = numbers(reading.stated_text)
         links = _links(prompt.parse_relations(answer), len(items), {fid for fid, _ in offered})
         kept = 0
-        marked = False
         for index, item in enumerate(items):
             text = item.get("text") if isinstance(item, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_FACT_CHARS:
@@ -379,6 +403,7 @@ def extract_pending(
                         tier="business",
                         as_proposal=True,
                         episode=reading.episode,
+                        mark_episode=False,
                         source={**reading.source, "extracted_by": label},
                         # A relation is reviewed like the fact it rides on: it becomes an
                         # edge only when the proposal is approved.
@@ -388,14 +413,12 @@ def extract_pending(
                 except IngatanError:
                     rejected += 1
                     continue
-                # `remember` marks the episode itself when it is given one.
-                marked = marked or reading.episode is not None
             kept += 1
             proposed += 1
             linked += len(item_links)
             texts.append(clean)
-        if not dry_run and not marked:
-            # Read: do not send it to the model again, whether or not it held a fact.
+        if not dry_run:
+            # Mark processed only after all extracted items succeeded.
             reading.mark_read()
 
     read = unanswered = 0

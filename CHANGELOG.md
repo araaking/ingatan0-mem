@@ -4,9 +4,26 @@ All notable changes to **Ingatan** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - 2026-11-28
+## [Unreleased]
 
-General usability, search precision, and operational improvements based on real-world multi-project agent usage and a full codebase audit.
+General usability, search precision, and operational improvements based on real-world multi-project agent usage and codebase audits.
+
+### Security
+- **`[llm]` trust boundary & HTTP response cap (`scope`, `extract/llm.py`)**: `[llm].api_base` and `[llm].api_key_env` now read exclusively from `<INGATAN_HOME>/config.toml` or environment variables (never from project `.ingatan.toml`), matching `[embeddings]`; `validate_api_base` now also checks `parsed.port` and excludes link-local addresses (such as cloud metadata IPs) from private HTTP allowances; `extract/llm.py` validates direct `LlmConfig` inputs and caps HTTP responses at `MAX_RESPONSE_BYTES` (2 MiB).
+- **Private permissions at rest (`tokens`, `integrations/claude_code`)**: Claude Code `pending/` turn directory and `.json` files are written atomically via `tempfile.mkstemp` with `0700`/`0600` POSIX permissions; `tokens.add` and `tokens.revoke` serialize read-modify-write cycles across threads and POSIX processes (`flock` outside `<INGATAN_HOME>`) with `0700` parent directory hardening.
+- **Trusted proxy forwarding (`mcp/http.py`, `cli`)**: `run_http` enables Uvicorn `proxy_headers=True` with `forwarded_allow_ips` (defaulting to `127.0.0.1,::1`, configurable via `--forwarded-allow-ips` or `INGATAN_HTTP_FORWARDED_ALLOW_IPS` / `FORWARDED_ALLOW_IPS`).
+
+### Fixed
+- **Default-mode cross-tier `supersede` & queued metadata (`facts/change.py`)**: when `require_approval = false`, superseding a `business`/`global` fact with a private `agent` fact now atomically promotes the replacement into `old`'s shared tier (preserving `category`, `pinned`, and cached embeddings) instead of leaving a cross-tier or hidden pointer, and `audit.undo` reverses both cleanly; mismatched `business` <-> `global` supersedes are refused; queued supersede proposals from `agent` facts now preserve `category` and `pinned`.
+- **Long episodes & partial extract recovery (`extract`)**: `extract._known_facts` fits episodes/notes over 1,000 characters via deduplicated content-term selection instead of exceeding `search.recall`'s query cap; `extract_pending` defers marking episodes `'processed'` until all extracted items finish cleanly.
+- **Event-loop responsiveness & safe HTTP server eviction (`db`, `mcp/server.py`, `mcp/http.py`)**: `db.connect` opens connections with `check_same_thread=False` paired with a per-`Context` `RLock` (`ctx.lock`) so MCP tools offload blocking SQLite/embedding work onto worker threads via `asyncio.to_thread`; `HTTPApp` tracks active requests (`_acquire_server`/`_release_server`) to drain in-flight calls before closing evicted scope servers, and returns HTTP `503` if opening a scope database fails.
+- **Semantic disconnect fallback (`search/embed.py`)**: catches `http.client.HTTPException` in `_EMBED_ERRORS` so remote disconnects fall back cleanly to FTS5.
+- **Audit logging & undo for links and pins (`audit`, `facts/links.py`, `cli/conflicts.py`, `cli/render.py`)**: standalone `link_facts`, `unlink_facts`, and `set_pinned` calls write `link`, `unlink`, and `pin` log rows with full `audit.undo` support, conflict-report counting for resolved `link` entries, and `log_line` summaries.
+- **Hermes built-in mirror conflicts & cache bounds (`integrations/hermes`)**: `on_memory_write` supplies metadata or leading-subject entity anchors so consecutive built-in memory updates trigger `similar_facts` conflict detection; `_prefetch_cache` is bounded (`MAX_PREFETCH_CACHE = 128`) and completed threads are pruned on enqueue.
+- **CLI resilience, bulk import atomicity, & deploy configs (`cli/commands.py`, `brief`, `ingest`, `deploy/`)**: `cli_command` catches `sqlite3.Error` cleanly with exit code 1; `_load_import_records` validates JSON arrays safely and `import_facts` validates all records upfront before mutating the store; `brief` prunes overflowing items in `O(N)` without `list.remove`; `ingest` prunes skipped/hidden folders during traversal via `os.walk`; fixed `header -Server` syntax in `deploy/Caddyfile` and added `/healthz` plus `proxy_buffering off` in `deploy/nginx-ingatan.conf`.
+
+### Earlier [Unreleased] Notes (2026-11-28)
+
 
 ### Docs (remaining work made explicit)
 - **Status text corrected:** the README no longer claims GitHub CI has never run (recent pushes to `main` are green), and both status sections now list what is still unverified in one place: PyPI release pending a trusted publisher, HTTP behind reverse proxy/private network and via a real client, the Hermes plugin and Claude Code hooks in live sessions, the Codex guide, and self-host deployment on a real VPS. Loopback-only HTTP is automated in `tests/mcp/test_http_socket.py`.

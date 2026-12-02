@@ -202,3 +202,23 @@ def test_the_tokens_module_does_not_pull_in_the_http_stack() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True
     )
     assert out.stdout.strip() == "[]", out.stdout
+
+
+def test_concurrent_token_add_and_revoke_preserve_all_tokens(ingatan_home: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def worker(idx: int) -> tuple[str, str]:
+        raw1, rec1 = tokens.add(ingatan_home, "kopi", f"agent-{idx}")
+        raw2, _ = tokens.add(ingatan_home, "kopi", f"agent-{idx}")
+        tokens.revoke(ingatan_home, rec1.id)
+        return raw1, raw2
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(worker, range(6)))
+
+    stored = tokens.list_tokens(ingatan_home)
+    assert len(stored) == 6
+    store = tokens.TokenStore(ingatan_home)
+    for revoked_raw, kept_raw in results:
+        assert store.lookup(revoked_raw) is None
+        assert store.lookup(kept_raw) is not None
