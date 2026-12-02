@@ -5,7 +5,7 @@ and the MCP server (the seven tools). Hermes allows one external memory provider
 Ingatan takes that slot. The built-in `MEMORY.md` / `USER.md` memory stays on. The MCP server
 does not use the slot, so Ingatan keeps working through MCP alone if you ever switch provider.
 
-**Read the list at the end first: nothing here has run against a real Hermes yet.**
+**Read the list at the end first: the memory-provider plugin has not yet run against a real Hermes install (the MCP stdio server has been used in real sessions).**
 
 ## 1. Install Ingatan where Hermes can import it
 
@@ -43,11 +43,11 @@ memory:
 or `hermes config set memory.provider ingatan`, or `hermes memory setup`. Check with
 `hermes memory status`.
 
-The plugin reads the scope from the environment of the Hermes process:
+The plugin reads the scope from the environment of the Hermes process (falling back to `.ingatan.toml` and `<INGATAN_HOME>/config.toml`):
 
 ```
-INGATAN_BUSINESS=tokoku        # required
-INGATAN_AGENT=hermes           # optional, default "hermes"
+INGATAN_BUSINESS=tokoku        # required (or business in .ingatan.toml)
+INGATAN_AGENT=hermes           # optional; falls back to .ingatan.toml agent, config.toml default_agent, then "hermes"
 INGATAN_HOME=...               # optional, default ~/.ingatan
 ```
 
@@ -85,6 +85,12 @@ mcp_servers:
 ```
 
 Each tool then accepts a `business` parameter strictly limited to that allowlist, with separate SQLite databases and no cross-business search. By default, writes to `business` and `global` tiers take effect immediately (write-then-undo, reversible via `ingatan undo`); set `INGATAN_REQUIRE_APPROVAL: "1"` (or `require_approval = true` in `~/.ingatan/config.toml`) if you prefer the manual CLI proposal queue.
+
+`ingatan setup --client hermes` prints the first block above with your business and agent
+filled in, and with an `INGATAN_HOME` line (as a full path) when that variable is set where you run it: Hermes
+hands the server only the variables of the block, so without the line the server would open
+the default data folder and not the one the command line uses. It does not edit `config.yaml`:
+the file is YAML, and Ingatan carries no YAML parser to merge into it safely.
 
 Apply with `/reload-mcp` and test with `hermes mcp test ingatan`. The tools appear with a
 prefix: `mcp_ingatan_brief`, `mcp_ingatan_recall`, `mcp_ingatan_remember`,
