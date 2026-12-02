@@ -209,6 +209,16 @@ def _similar_view(hits: Sequence[FactHit]) -> list[dict[str, str]]:
     return [{"id": h.id, "text": h.text, "status": h.status} for h in hits]
 
 
+# Which rows `_find_duplicate` looks among. `open` is the repeat check of `remember`;
+# `retracted` finds the tombstone of a withdrawn statement; `superseded` a statement that
+# was true once and was replaced.
+_STATES = {
+    "open": is_valid_sql(),
+    "retracted": "retracted_at IS NOT NULL",
+    "superseded": "superseded_by IS NOT NULL",
+}
+
+
 def _find_duplicate(
     ctx: Context,
     conn: sqlite3.Connection,
@@ -217,18 +227,23 @@ def _find_duplicate(
     category: str,
     clean_text: str,
     entities: list[str],
+    state: str = "open",
 ) -> sqlite3.Row | None:
-    """An open fact in the same tier and category that says the same thing, word for word.
+    """A fact in the same tier and category that says the same thing, word for word.
 
     "The same" ignores case, spacing and trailing punctuation, and nothing else. Closeness
     in meaning is never treated as a repeat: "ongkir Rp 15.000" and "ongkir Rp 18.000" are
     closer to each other than two real paraphrases, so merging on a similarity score would
     silently drop a changed value. Such a pair is saved and reported as similar instead.
+
+    `state` picks open facts (the default), retracted ones or superseded ones; among
+    several matches the most recently written one is returned. The caller's visibility
+    applies in every case: another agent's private fact is never found.
     """
     norm_new = normalize_fact_text(clean_text)
     ent_set = {e.casefold() for e in entities}
     where = (
-        f"text_key = :key AND tier = :tier AND category = :cat AND {is_valid_sql()} "
+        f"text_key = :key AND tier = :tier AND category = :cat AND {_STATES[state]} "
         f"AND {ctx.visible_sql(conn)}"
     )
     params: dict[str, Any] = {
@@ -242,12 +257,50 @@ def _find_duplicate(
         where += " AND agent = :agent"
     # One lookup in the `text_key` index, whatever the size of the table. The comparison
     # below is the real test; the key only narrows it to the rows that can pass.
-    rows = conn.execute(f"SELECT * FROM facts WHERE {where}", params).fetchall()
-    for row in rows:
+    rows = conn.execute(f"SELECT * FROM facts WHERE {where} ORDER BY seq DESC", params)
+    for row in rows.fetchall():
         row_ents = {e.casefold() for e in loads_list(str(row["entities"]))}
         if normalize_fact_text(str(row["text"])) == norm_new and row_ents == ent_set:
             return row
     return None
+
+
+def _withdrawn_result(row: sqlite3.Row) -> RememberResult:
+    """The answer to a `remember` of a statement that was retracted: nothing is saved."""
+    when = str(row["retracted_at"] or "")[:10]
+    reason = " ".join(str(row["retract_reason"] or "").split())
+    return RememberResult(
+        None,
+        None,
+        [{"id": str(row["id"]), "text": str(row["text"]), "status": "retracted"}],
+        f'Not saved. This was recorded before and withdrawn on {when}: "{reason}" '
+        f"({row['id']}). If it is true after all, tell the user.",
+    )
+
+
+def _replaced_note(
+    ctx: Context,
+    conn: sqlite3.Connection,
+    *,
+    tier: str,
+    category: str,
+    clean_text: str,
+    entities: list[str],
+) -> str:
+    """One sentence when the same statement was true once and was replaced, else ""."""
+    old = _find_duplicate(
+        ctx,
+        conn,
+        tier=tier,
+        category=category,
+        clean_text=clean_text,
+        entities=entities,
+        state="superseded",
+    )
+    if old is None:
+        return ""
+    when = str(old["valid_to"] or "")[:10]
+    return f" The same statement was replaced by {old['superseded_by']} on {when}."
 
 
 def _refresh_duplicate(
@@ -364,6 +417,12 @@ def remember(
     `related_to` and `part_of` name existing facts to link the new one to. A fact that is
     saved is linked at once; a proposal carries the links and they are made when it is
     approved, for every target that is still an open fact then.
+
+    A statement that was retracted (the same text, entities, tier and category, in a fact
+    the caller can see) is not saved, as a fact or as a proposal: the result has neither
+    id, names the retracted fact in `similar` and says when and why it was withdrawn. Only
+    the user brings it back, by undoing the retraction. A statement that was superseded is
+    saved as before; the message adds when it was replaced and by which fact.
     """
     if tier not in TIERS:
         raise ValidationError(f"Unknown tier '{tier}'. Use agent, business or global.")
@@ -426,6 +485,29 @@ def remember(
     conn = ctx.conn_for_tier(tier)
 
     check_repeat = dedup and not needs_approval and resolved_valid_from is None
+
+    def withdrawn() -> RememberResult | None:
+        tombstone = _find_duplicate(
+            ctx,
+            conn,
+            tier=tier,
+            category=category,
+            clean_text=clean_text,
+            entities=entity_list,
+            state="retracted",
+        )
+        if tombstone is None:
+            return None
+        if mark_episode:
+            # The turn was read; what it said is answered. It is not offered again.
+            _mark_episode(ctx, episode)
+        return _withdrawn_result(tombstone)
+
+    # Before anything else, and again under the write lock below: a statement that was
+    # withdrawn is answered, not saved (docs/RETRACTION.md).
+    refused = withdrawn()
+    if refused is not None:
+        return refused
 
     def refresh_repeat() -> RememberResult | None:
         return _refresh_duplicate(
@@ -508,6 +590,11 @@ def remember(
             "supersede(old, new). If both are true, call confirm(id, reason) with a reason "
             "that names the other fact id."
         )
+    # Values do go back to what they were, so a replaced statement is saved; the caller is
+    # told that it was replaced once (one more lookup in the `text_key` index).
+    note += _replaced_note(
+        ctx, conn, tier=tier, category=category, clean_text=clean_text, entities=entity_list
+    )
 
     if not needs_approval:
         new_fact: dict[str, Any] = {
@@ -523,6 +610,9 @@ def remember(
                 "links": {"created": [[tid, relation] for tid, relation in links], "skipped": []}
             }
         with transaction(ctx.business), transaction(conn):
+            refused = withdrawn()
+            if refused is not None:
+                return refused
             if check_repeat:
                 # Looked at again under the write lock: another process may have saved the
                 # same text while the model or the conflict check ran.
@@ -549,7 +639,10 @@ def remember(
                 )
         return RememberResult(fact_id, None, _similar_view(similar), f"Saved as {fact_id}." + note)
 
-    with transaction(conn):
+    with transaction(ctx.business), transaction(conn):
+        refused = withdrawn()
+        if refused is not None:
+            return refused
         proposal_id = insert_proposal(
             conn, ctx, tier=tier, payload=content, similar=similar_ids, supersedes=None
         )

@@ -70,6 +70,8 @@ def _summary(entry: LogEntry) -> str:
         return shorten(str(text))
     if entry.op == "confirm" and after.get("reason"):
         return "reason: " + shorten(str(after["reason"]))
+    if entry.op == "retract" and after.get("retract_reason"):
+        return "never true: " + shorten(str(after["retract_reason"]))
     if entry.op == "supersede":
         if after.get("superseded_by"):
             return one_line(f"superseded by {after['superseded_by']}")

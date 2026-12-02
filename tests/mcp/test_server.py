@@ -1,4 +1,4 @@
-"""The seven tools, in-process (fast, detailed) and as a real subprocess (end to end)."""
+"""The eight tools, in-process (fast, detailed) and as a real subprocess (end to end)."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from ingatan.mcp.server import build_server
 from ingatan.scope import Context, Scope, open_context
 
 T = TypeVar("T")
-TOOLS = ["brief", "recall", "remember", "supersede", "confirm", "forget", "history"]
+TOOLS = ["brief", "recall", "remember", "supersede", "confirm", "retract", "forget", "history"]
 FACT_ID = re.compile(r"f_[0-9a-f]{12}")
 
 
@@ -73,7 +73,7 @@ def call(ctx: Context, name: str, arguments: dict[str, Any] | None = None) -> An
 # ----------------------------------------------------------- in-process
 
 
-def test_exactly_seven_tools_with_descriptions(ctx: Context) -> None:
+def test_exactly_eight_tools_with_descriptions(ctx: Context) -> None:
     async def go() -> list[Any]:
         async with Client(build_server(ctx)) as client:
             return (await client.list_tools()).tools
@@ -288,7 +288,7 @@ def test_end_to_end_over_stdio(ingatan_home: Path, tmp_path: Path) -> None:
         async with Client(params(ingatan_home, tmp_path)) as client:
             tools = (await client.list_tools()).tools
             assert sorted(t.name for t in tools) == sorted(TOOLS)
-            assert len(tools) == 7
+            assert len(tools) == 8
             for tool in tools:
                 assert forbidden(property_names(tool.input_schema)) == [], tool.name
 

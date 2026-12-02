@@ -61,6 +61,7 @@ class Inspection:
     closed: bool
     overdue: bool
     reason: str = ""
+    retracted: bool = False
 
 
 class MemoryDriver(Protocol):
@@ -82,6 +83,10 @@ class MemoryDriver(Protocol):
         ...
 
     def confirm(self, actor: Actor, fact_id: str, reason: str) -> None: ...
+
+    def retract(self, actor: Actor, fact_id: str, reason: str, *, by_user: bool) -> str | None:
+        """Returns the proposal id when the retraction was queued instead of applied."""
+        ...
 
     def forget(self, actor: Actor, fact_id: str, *, by_user: bool) -> None: ...
 
@@ -190,6 +195,9 @@ class InProcessDriver:
     def confirm(self, actor: Actor, fact_id: str, reason: str) -> None:
         facts.confirm(self.ctx(actor), fact_id, reason)
 
+    def retract(self, actor: Actor, fact_id: str, reason: str, *, by_user: bool) -> str | None:
+        return facts.retract(self.ctx(actor), fact_id, reason, by_user=by_user).proposal_id
+
     def forget(self, actor: Actor, fact_id: str, *, by_user: bool) -> None:
         facts.forget(self.ctx(actor), fact_id, by_user=by_user)
 
@@ -251,8 +259,8 @@ class InProcessDriver:
         try:
             for name, conn in databases:
                 row = conn.execute(
-                    "SELECT tier, agent, superseded_by, valid_to, kind, review_after "
-                    "FROM facts WHERE id = ?",
+                    "SELECT tier, agent, superseded_by, valid_to, kind, review_after, "
+                    "retracted_at FROM facts WHERE id = ?",
                     (item_id,),
                 ).fetchone()
                 if row is None:
@@ -276,7 +284,8 @@ class InProcessDriver:
                 if not visible:
                     owner = f"{name}/{row['agent']}" if tier == "agent" else name
                     reason = f"{tier}-tier fact of {owner}"
-                return Inspection(True, not visible, closed, overdue, reason)
+                retracted = row["retracted_at"] is not None
+                return Inspection(True, not visible, closed, overdue, reason, retracted)
             # Not a stored fact. A pending proposal's text, or something unknown, is a leak.
             if text in self.pending_texts():
                 return Inspection(False, True, False, False, "pending proposal")

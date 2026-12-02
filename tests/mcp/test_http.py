@@ -32,7 +32,7 @@ T = TypeVar("T")
 MakeContext = Callable[..., Context]
 InsertFact = Callable[..., str]
 
-TOOLS = ["brief", "recall", "remember", "supersede", "confirm", "forget", "history"]
+TOOLS = ["brief", "recall", "remember", "supersede", "confirm", "retract", "forget", "history"]
 MAX_BODY = 1024 * 1024
 JSON_HEADERS = {
     "content-type": "application/json",
@@ -237,7 +237,7 @@ def test_a_full_round_trip_with_a_valid_token(ingatan_home: Path) -> None:
     assert "status: valid" in found
 
 
-def test_exactly_seven_tools_and_no_scope_parameters(ingatan_home: Path) -> None:
+def test_exactly_eight_tools_and_no_scope_parameters(ingatan_home: Path) -> None:
     raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
 
     async def go() -> list[dict[str, Any]]:
@@ -245,7 +245,7 @@ def test_exactly_seven_tools_and_no_scope_parameters(ingatan_home: Path) -> None
             return await list_tools(client, raw)
 
     listed = run_async(go())
-    assert len(listed) == 7
+    assert len(listed) == 8
     assert sorted(t["name"] for t in listed) == sorted(TOOLS)
     for entry in listed:
         assert entry["description"]

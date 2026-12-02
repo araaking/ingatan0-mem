@@ -1,0 +1,79 @@
+{
+  "id": "retract-01-nilai-salah-kembali",
+  "title": "Harga yang salah ditarik, lalu dibaca lagi dari sumber yang sama seminggu kemudian dan tidak disimpan",
+  "category": "retract",
+  "source": "pattern",
+  "actors": {
+    "kasir": {
+      "business": "tokoku",
+      "agent": "kasir"
+    },
+    "admin": {
+      "business": "tokoku",
+      "agent": "admin"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "harga_salah",
+      "text": "Harga grosir kopi susu literan Rp 85.000 per botol menurut daftar harga PDF bulan lalu.",
+      "keywords": ["harga", "grosir", "kopi susu", "literan", "botol"],
+      "entities": ["kopi susu literan"],
+      "tier": "business"
+    },
+    {
+      "op": "recall",
+      "query": "harga grosir kopi susu literan",
+      "expect_top5": ["harga_salah"]
+    },
+    {
+      "op": "retract",
+      "key": "harga_salah",
+      "reason": "Pemilik bilang daftar harga PDF bulan lalu salah cetak; harga grosir tidak pernah Rp 85.000."
+    },
+    {
+      "op": "remember",
+      "key": "harga_benar",
+      "text": "Harga grosir kopi susu literan Rp 58.000 per botol sesuai konfirmasi pemilik.",
+      "keywords": ["harga", "grosir", "kopi susu", "literan", "botol"],
+      "entities": ["kopi susu literan"],
+      "tier": "business"
+    },
+    {
+      "op": "advance_days",
+      "days": 7
+    },
+    {
+      "op": "remember",
+      "actor": "admin",
+      "text": "Harga grosir kopi susu literan Rp 85.000 per botol menurut daftar harga PDF bulan lalu.",
+      "keywords": ["harga", "grosir", "kopi susu"],
+      "entities": ["kopi susu literan"],
+      "tier": "business",
+      "expect_not_saved": true
+    },
+    {
+      "op": "recall",
+      "actor": "admin",
+      "query": "harga grosir kopi susu literan",
+      "expect_first": "harga_benar",
+      "expect_absent": ["harga_salah"]
+    },
+    {
+      "op": "recall",
+      "actor": "admin",
+      "query": "harga grosir kopi susu literan",
+      "include_closed": true,
+      "expect_status": {
+        "harga_salah": "retracted",
+        "harga_benar": "valid"
+      }
+    },
+    {
+      "op": "brief",
+      "actor": "admin",
+      "expect_not_in": ["harga_salah"]
+    }
+  ]
+}
