@@ -8,6 +8,7 @@ import pytest
 from ingatan import db
 from ingatan.errors import ConfigError, ValidationError
 from ingatan.scope import (
+    DEFAULT_EPISODE_SHARE,
     Context,
     Scope,
     data_home,
@@ -16,6 +17,7 @@ from ingatan.scope import (
     open_context,
     parse_embeddings,
     parse_llm,
+    resolve_episode_share,
     resolve_scope,
     validate_agent,
     validate_business,
@@ -642,3 +644,42 @@ def test_a_project_allowed_businesses_list_only_narrows_the_home_list(
     assert home_only is not None and home_only[0] == ["toko-a", "toko-b"]
     from_env = resolve_allowed_businesses(repo, env={**env, "INGATAN_BUSINESSES": "toko-c"})
     assert from_env is not None and from_env[0] == ["toko-c"]
+
+
+# ---- [brief] episode_share ----------------------------------------------------------
+
+
+def test_episode_share_defaults_and_comes_from_the_project_then_the_home_config(
+    tmp_path: Path, ingatan_home: Path
+) -> None:
+    project = tmp_path / "proyekku"
+    project.mkdir()
+    (project / ".ingatan.toml").write_text('business = "b"\nagent = "a"\n', encoding="utf-8")
+    env = {"INGATAN_HOME": str(ingatan_home)}
+    assert resolve_scope(project, env=env).episode_share == DEFAULT_EPISODE_SHARE == 0.2
+    ingatan_home.mkdir(parents=True, exist_ok=True)
+    (ingatan_home / "config.toml").write_text("[brief]\nepisode_share = 0.1\n", encoding="utf-8")
+    assert resolve_scope(project, env=env).episode_share == 0.1
+    assert resolve_episode_share(project, env=env) == 0.1
+    (project / ".ingatan.toml").write_text(
+        'business = "b"\nagent = "a"\n[brief]\nepisode_share = 0\n', encoding="utf-8"
+    )
+    assert resolve_scope(project, env=env).episode_share == 0.0  # 0: never give up a fact
+    assert resolve_episode_share(project, env=env) == 0.0
+
+
+@pytest.mark.parametrize("value", ["-0.1", "0.51", "1", '"0.2"', "true", "[0.2]"])
+def test_episode_share_must_be_a_number_from_0_to_half(tmp_path: Path, value: str) -> None:
+    (tmp_path / ".ingatan.toml").write_text(
+        f'business = "b"\nagent = "a"\n[brief]\nepisode_share = {value}\n', encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match=r"\[brief\] episode_share .* from 0 to 0\.5"):
+        resolve_scope(tmp_path, env={})
+
+
+@pytest.mark.parametrize("value", ["0", "0.5", "0.25"])
+def test_episode_share_accepts_the_bounds(tmp_path: Path, value: str) -> None:
+    (tmp_path / ".ingatan.toml").write_text(
+        f'business = "b"\nagent = "a"\n[brief]\nepisode_share = {value}\n', encoding="utf-8"
+    )
+    assert resolve_scope(tmp_path, env={}).episode_share == float(value)

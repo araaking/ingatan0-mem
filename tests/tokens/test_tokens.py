@@ -150,6 +150,19 @@ def test_lookup_resolves_a_token_to_its_scope(ingatan_home: Path) -> None:
     assert (scope.business, scope.agent, scope.home) == ("kopi", "claude-mac", ingatan_home)
 
 
+def test_lookup_carries_the_episode_share_of_the_home_config(ingatan_home: Path) -> None:
+    raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
+    store = tokens.TokenStore(ingatan_home)
+    scope = store.lookup(raw)
+    assert scope is not None and scope.episode_share == 0.2
+    (ingatan_home / "config.toml").write_text("[brief]\nepisode_share = 0.35\n", encoding="utf-8")
+    scope = store.lookup(raw)
+    assert scope is not None and scope.episode_share == 0.35
+    (ingatan_home / "config.toml").write_text("[brief]\nepisode_share = 0.9\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="episode_share"):
+        store.lookup(raw)
+
+
 def test_lookup_rejects_unknown_and_similar_tokens(ingatan_home: Path) -> None:
     raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
     store = tokens.TokenStore(ingatan_home)
