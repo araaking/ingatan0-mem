@@ -31,6 +31,13 @@ _IDENTIFIER = re.compile(r"[A-Za-z0-9]+(?:[_.-][A-Za-z0-9]+)+")
 _SHEET_OR_DRIVE_ID = re.compile(
     r"\b(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{25,}\b"
 )
+# A run of ID characters long enough to hold one. `_SHEET_OR_DRIVE_ID` alone tries every
+# word boundary inside a run and scans to its end each time: quadratic on a long run without
+# a digit (8,000 characters of "a-b-c-..." took a quarter of a second). It is only run on a
+# run that can match: one with a letter and a digit, which it then matches at once.
+_ID_RUN = re.compile(r"[A-Za-z0-9_-]{25,}")
+_ASCII_LETTER = re.compile(r"[A-Za-z]")
+_DIGIT = re.compile(r"\d")
 _URL = re.compile(r"https?://[^\s)\]>\"']+", re.IGNORECASE)
 
 _MONTHS: dict[str, int] = {
@@ -436,8 +443,14 @@ def extract_resource_ids(text: str) -> set[str]:
     ids: set[str] = set()
     for url in _URL.findall(text):
         ids.add(url.rstrip(".,;:").casefold())
-    for sid in _SHEET_OR_DRIVE_ID.findall(text):
-        ids.add(sid)
+    for run in _ID_RUN.finditer(text):
+        found = run.group()
+        if not (_ASCII_LETTER.search(found) and _DIGIT.search(found)):
+            continue  # nothing inside this run can match
+        # The character after the run decides the closing word boundary, so it stays in view.
+        end = min(len(text), run.end() + 1)
+        for sid in _SHEET_OR_DRIVE_ID.findall(text, run.start(), end):
+            ids.add(sid)
     return ids
 
 

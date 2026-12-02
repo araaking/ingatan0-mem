@@ -379,7 +379,8 @@ def test_http_embedding_providers_parsing(monkeypatch: pytest.MonkeyPatch) -> No
             return FakeResp({"embedding": {"values": [1.0, 0.0]}})
         raise AssertionError(f"Unexpected URL: {url}")
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    # The providers send through `embed._open` (redirects refused, no proxy for a local host).
+    monkeypatch.setattr(embed_store, "_open", fake_urlopen)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-fake")
     monkeypatch.setenv("GEMINI_API_KEY", "AIza-test-fake")
 
