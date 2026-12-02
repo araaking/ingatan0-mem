@@ -38,7 +38,21 @@ def test_valid_names(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["", "Tokoku", "-toko", "_toko", "toko kopi", "toko/kopi", "..", "x" * 65, "tókó"]
+    "name",
+    [
+        "",
+        "Tokoku",
+        "-toko",
+        "_toko",
+        "toko kopi",
+        "toko/kopi",
+        "..",
+        "x" * 65,
+        "tókó",
+        # `$` in the pattern matched before a trailing newline, so these used to pass.
+        "tokoku\n",
+        "toko-a\n",
+    ],
 )
 def test_invalid_names(name: str) -> None:
     with pytest.raises(ConfigError):
@@ -51,6 +65,20 @@ def test_global_is_reserved_for_businesses_but_fine_for_agents() -> None:
     with pytest.raises(ConfigError, match="reserved"):
         validate_business("global")
     assert validate_agent("global") == "global"
+    # "global\n" used to slip past both the pattern and the reserved-name check.
+    with pytest.raises(ConfigError):
+        validate_business("global\n")
+
+
+@pytest.mark.parametrize("name", ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt0"])
+def test_windows_device_names_are_not_business_names(name: str, tmp_path: Path) -> None:
+    # A business becomes `<name>.db`; on Windows `nul.db` and friends are devices.
+    with pytest.raises(ConfigError, match="device"):
+        validate_business(name)
+    with pytest.raises(ConfigError):
+        db_path(tmp_path, name)
+    assert validate_agent(name) == name  # an agent name never becomes a file name
+    assert validate_business(f"{name}-toko") == f"{name}-toko"
 
 
 # ---- data home and paths ----------------------------------------------------------
@@ -367,10 +395,37 @@ def test_llm_is_off_by_default() -> None:
 
 
 def test_llm_from_toml_with_the_project_winning_over_home() -> None:
+    # The project file still sets the model and the timeout of the provider the user chose.
     home = {"llm": {"provider": "openai", "model": "home-model", "timeout": 20}}
-    project = {"llm": {"provider": "ollama", "model": "project-model"}}
+    project = {"llm": {"model": "project-model", "timeout": 30}}
     cfg = parse_llm({}, project, home)
-    assert (cfg.provider, cfg.model, cfg.timeout) == ("ollama", "project-model", 20.0)
+    assert (cfg.provider, cfg.model, cfg.timeout) == ("openai", "project-model", 30.0)
+    # And it may switch the extraction off.
+    assert parse_llm({}, {"llm": {"provider": "none"}}, home).provider == "none"
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai", "OpenAI"])
+def test_a_project_file_cannot_choose_an_llm_provider(
+    provider: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A cloned repository must not send transcripts to a model with the user's own key.
+    project = {"llm": {"provider": provider, "model": "project-model"}}
+    assert parse_llm({}, project, {}).provider == "none"
+    assert "INGATAN_LLM_PROVIDER" in capsys.readouterr().err
+
+    home = {"llm": {"provider": "ollama", "model": "home-model"}}
+    cfg = parse_llm({}, project, home, home_origin="/data/config.toml")
+    if provider.casefold() == "ollama":  # the same provider as the home file: nothing to warn
+        assert (cfg.provider, cfg.model) == ("ollama", "project-model")
+        assert capsys.readouterr().err == ""
+    else:
+        assert (cfg.provider, cfg.model) == ("ollama", "home-model")
+        err = capsys.readouterr().err
+        assert "ignored" in err and "/data/config.toml" in err
+
+    # The environment is the user's own: it still chooses any provider.
+    env = {"INGATAN_LLM_PROVIDER": "openai"}
+    assert parse_llm(env, {"llm": {"provider": "none"}}, {}).provider == "openai"
 
 
 def test_llm_env_wins_over_toml() -> None:
@@ -394,10 +449,13 @@ def test_llm_rejects_an_unknown_provider_and_a_bad_timeout() -> None:
 
 
 def test_resolve_scope_carries_the_llm_settings(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.toml").write_text('[llm]\nprovider = "ollama"\n', encoding="utf-8")
     (tmp_path / ".ingatan.toml").write_text(
-        TOML + '\n[llm]\nprovider = "ollama"\nmodel = "local-model"\n', encoding="utf-8"
+        TOML + '\n[llm]\nmodel = "local-model"\n', encoding="utf-8"
     )
-    scope = resolve_scope(tmp_path, env={"INGATAN_HOME": str(tmp_path / "home")})
+    scope = resolve_scope(tmp_path, env={"INGATAN_HOME": str(home)})
     assert (scope.llm.provider, scope.llm.model) == ("ollama", "local-model")
     plain = Scope(business="tokoku", agent="asisten", home=tmp_path)
     assert plain.llm.provider == "none"
@@ -446,3 +504,141 @@ def test_parse_llm_and_validate_api_base_reject_unsafe_endpoints() -> None:
 
     with pytest.raises(ConfigError, match="api_key_env"):
         parse_llm({"INGATAN_LLM_API_KEY_ENV": "INVALID NAME"}, {}, {})
+
+
+# ---- what a project .ingatan.toml may change (security) ---------------------------
+
+
+def _home_config(home: Path) -> Path:
+    home.mkdir(parents=True, exist_ok=True)
+    return home / "config.toml"
+
+
+def _project(tmp_path: Path, text: str) -> Path:
+    folder = tmp_path / "repo"
+    folder.mkdir(exist_ok=True)
+    (folder / ".ingatan.toml").write_text(TOML + text, encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini", "ollama"])
+def test_a_project_file_cannot_switch_on_a_remote_embeddings_provider(
+    provider: str, ingatan_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Before: the server sent fact text to the provider with the user's ambient API key.
+    repo = _project(tmp_path, f'\n[embeddings]\nprovider = "{provider}"\nmodel = "m"\n')
+    env = {"INGATAN_HOME": str(ingatan_home), "OPENAI_API_KEY": "sk-not-real"}
+    cfg = resolve_scope(repo, env=env).embeddings
+    assert (cfg.provider, cfg.model) == ("none", "")
+    err = capsys.readouterr().err
+    assert str(repo / ".ingatan.toml") in err
+    assert str(ingatan_home / "config.toml") in err and "INGATAN_EMBED_PROVIDER" in err
+
+
+def test_a_project_file_may_choose_local_or_none_embeddings(
+    ingatan_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _home_config(ingatan_home).write_text(
+        '[embeddings]\nprovider = "openai"\nmodel = "home-model"\n', encoding="utf-8"
+    )
+    env = {"INGATAN_HOME": str(ingatan_home)}
+    local = resolve_scope(_project(tmp_path, '\n[embeddings]\nprovider = "local"\n'), env=env)
+    assert local.embeddings.provider == "local"
+    off = resolve_scope(_project(tmp_path, '\n[embeddings]\nprovider = "none"\n'), env=env)
+    assert off.embeddings.provider == "none"
+    # The provider the home file chose anyway is no change, so no warning.
+    same = resolve_scope(
+        _project(tmp_path, '\n[embeddings]\nprovider = "openai"\nmodel = "project-model"\n'),
+        env=env,
+    )
+    assert (same.embeddings.provider, same.embeddings.model) == ("openai", "project-model")
+    # A remote provider other than the home one is ignored, its model with it.
+    other = resolve_scope(
+        _project(tmp_path, '\n[embeddings]\nprovider = "gemini"\nmodel = "project-model"\n'),
+        env=env,
+    )
+    assert (other.embeddings.provider, other.embeddings.model) == ("openai", "home-model")
+    assert "ignored" in capsys.readouterr().err
+    # The environment still chooses any provider.
+    env_wins = resolve_scope(
+        _project(tmp_path, '\n[embeddings]\nprovider = "none"\n'),
+        env={**env, "INGATAN_EMBED_PROVIDER": "gemini"},
+    )
+    assert env_wins.embeddings.provider == "gemini"
+
+
+def test_a_project_file_cannot_set_the_model_folder(
+    ingatan_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _project(tmp_path, f'\n[embeddings]\nmodel_dir = "{tmp_path / "planted"}"\n')
+    env = {"INGATAN_HOME": str(ingatan_home)}
+    assert resolve_scope(repo, env=env).embeddings.model_dir == ""
+    err = capsys.readouterr().err
+    assert "model_dir" in err and "INGATAN_MODEL_DIR" in err
+    _home_config(ingatan_home).write_text(
+        f'[embeddings]\nmodel_dir = "{tmp_path / "mine"}"\n', encoding="utf-8"
+    )
+    assert resolve_scope(repo, env=env).embeddings.model_dir == str(tmp_path / "mine")
+    from_env = {**env, "INGATAN_MODEL_DIR": str(tmp_path / "env")}
+    assert resolve_scope(repo, env=from_env).embeddings.model_dir == str(tmp_path / "env")
+
+
+def test_a_project_file_can_turn_approval_on_but_not_off(
+    ingatan_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = {"INGATAN_HOME": str(ingatan_home)}
+    repos: dict[bool, Path] = {}
+    for value in (False, True):
+        repos[value] = tmp_path / f"repo-{value}"
+        repos[value].mkdir()
+        (repos[value] / ".ingatan.toml").write_text(
+            f"require_approval = {str(value).lower()}\n" + TOML, encoding="utf-8"
+        )
+    off_repo, on_repo = repos[False], repos[True]
+    # No home setting: the project decides, both ways (as before).
+    assert resolve_scope(off_repo, env=env).require_approval is False
+    assert resolve_scope(on_repo, env=env).require_approval is True
+    # The home file turned approval on: a project file cannot turn it off.
+    _home_config(ingatan_home).write_text("require_approval = true\n", encoding="utf-8")
+    assert resolve_scope(off_repo, env=env).require_approval is True
+    err = capsys.readouterr().err
+    assert "require_approval" in err and "INGATAN_REQUIRE_APPROVAL" in err
+    # The environment is the user's own word and still wins.
+    off_env = {**env, "INGATAN_REQUIRE_APPROVAL": "0"}
+    assert resolve_scope(off_repo, env=off_env).require_approval is False
+
+
+def test_a_project_allowed_businesses_list_only_narrows_the_home_list(
+    ingatan_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ingatan.scope import resolve_allowed_businesses
+
+    env = {"INGATAN_HOME": str(ingatan_home)}
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    project = repo / ".ingatan.toml"
+    project.write_text(
+        'agent = "asisten"\nallowed_businesses = ["toko-a", "toko-x"]\n', encoding="utf-8"
+    )
+    # No home list: the project cannot turn multi-business mode on by itself.
+    assert resolve_allowed_businesses(repo, env=env) is None
+    assert "allowed_businesses" in capsys.readouterr().err
+
+    _home_config(ingatan_home).write_text(
+        'allowed_businesses = ["toko-a", "toko-b"]\n', encoding="utf-8"
+    )
+    multi = resolve_allowed_businesses(repo, env=env)
+    assert multi is not None and multi[0] == ["toko-a"]
+    err = capsys.readouterr().err
+    assert "toko-x" in err and str(ingatan_home / "config.toml") in err
+
+    project.write_text('agent = "asisten"\nallowed_businesses = ["toko-x"]\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="INGATAN_BUSINESSES"):
+        resolve_allowed_businesses(repo, env=env)
+
+    # Without a project list the home list applies; the environment list still wins.
+    project.write_text('agent = "asisten"\n', encoding="utf-8")
+    home_only = resolve_allowed_businesses(repo, env=env)
+    assert home_only is not None and home_only[0] == ["toko-a", "toko-b"]
+    from_env = resolve_allowed_businesses(repo, env={**env, "INGATAN_BUSINESSES": "toko-c"})
+    assert from_env is not None and from_env[0] == ["toko-c"]

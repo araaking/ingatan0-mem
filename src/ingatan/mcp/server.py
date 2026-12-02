@@ -42,6 +42,14 @@ SERVER_NAME = "ingatan"
 NOTE_EXCERPT_CHARS = 400
 HISTORY_CHANGE_CHARS = 500
 
+# Input bounds in the tool schemas, checked before any work is done. A fact id is
+# `f_` + 12 hex digits; an entity name is at most 500 characters (`facts.MAX_FIELD_CHARS`).
+MAX_ID_CHARS = 64
+MAX_REASON_CHARS = 2000
+MAX_DATE_CHARS = 64
+MAX_ID_OR_ENTITY_CHARS = 500
+MAX_EPISODE_ID = 2**63 - 1  # SQLite INTEGER
+
 INSTRUCTIONS = (
     "Ingatan is the shared memory of this project. Call `brief` once at the start of a "
     "session. Call `recall` before you answer from memory or act on something that may have "
@@ -137,15 +145,22 @@ def _error(exc: BaseException) -> ToolError:
     return ToolError(f"The memory database is busy or unavailable ({exc}). Try again.")
 
 
-async def _run_ctx(ctx: Context, fn: Callable[[], T]) -> T:
-    """Execute sync SQLite/embedding work off the event loop, serialized per `Context`."""
+async def _run_ctx(ctx: Context, gate: asyncio.Lock, fn: Callable[[], T]) -> T:
+    """Execute sync SQLite/embedding work off the event loop, serialized per `Context`.
+
+    Calls wait for their turn on `gate`, an asyncio lock, before they take a worker thread.
+    Waiting on `ctx.lock` inside the thread instead let the calls queued on one busy
+    business fill the shared thread pool, and stalled every other business of an HTTP
+    server. `ctx.lock` is still taken: the background fill worker uses it too.
+    """
 
     def _call() -> T:
         with ctx.lock:
             return fn()
 
     try:
-        return await asyncio.to_thread(_call)
+        async with gate:
+            return await asyncio.to_thread(_call)
     except (IngatanError, sqlite3.Error) as exc:
         raise _error(exc) from exc
 
@@ -258,12 +273,13 @@ def _history_text(target: str, entries: list[audit.LogEntry]) -> str:
 def build_server(ctx: Context) -> MCPServer:
     """Build the server for an open context. Exactly seven tools, no scope parameters."""
     server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS)
+    gate = asyncio.Lock()
 
     # Every tool runs inside `asyncio.to_thread` guarded by `ctx.lock` so remote embeddings
     # and SQLite queries never stall the event loop while keeping connection access serial.
     @server.tool(name="brief", description=BRIEF_DOC, structured_output=False)
     async def brief_tool() -> str:
-        return await _run_ctx(ctx, lambda: brief.build(ctx))
+        return await _run_ctx(ctx, gate, lambda: brief.build(ctx))
 
     @server.tool(name="recall", description=RECALL_DOC, structured_output=False)
     async def recall_tool(
@@ -298,7 +314,8 @@ def build_server(ctx: Context) -> MCPServer:
             Field(
                 description=(
                     "Optional point-in-time date (YYYY-MM-DD or ISO) for time-travel recall."
-                )
+                ),
+                max_length=MAX_DATE_CHARS,
             ),
         ] = None,
         category: Annotated[
@@ -313,6 +330,7 @@ def build_server(ctx: Context) -> MCPServer:
         effective_notes = notes if notes is not None else (0 if compact else 2)
         result = await _run_ctx(
             ctx,
+            gate,
             lambda: search.recall(
                 ctx,
                 query,
@@ -362,10 +380,18 @@ def build_server(ctx: Context) -> MCPServer:
         ] = False,
         review_after: Annotated[
             str | None,
-            Field(description="Date (YYYY-MM-DD) after which the fact needs checking."),
+            Field(
+                description="Date (YYYY-MM-DD) after which the fact needs checking.",
+                max_length=MAX_DATE_CHARS,
+            ),
         ] = None,
         episode: Annotated[
-            int | None, Field(description="Id of the offered episode this fact digests.")
+            int | None,
+            Field(
+                description="Id of the offered episode this fact digests.",
+                ge=1,
+                le=MAX_EPISODE_ID,
+            ),
         ] = None,
         check_conflicts: Annotated[
             bool,
@@ -393,6 +419,7 @@ def build_server(ctx: Context) -> MCPServer:
     ) -> str:
         result = await _run_ctx(
             ctx,
+            gate,
             lambda: facts.remember(
                 ctx,
                 text,
@@ -413,32 +440,44 @@ def build_server(ctx: Context) -> MCPServer:
 
     @server.tool(name="supersede", description=SUPERSEDE_DOC, structured_output=False)
     async def supersede_tool(
-        old: Annotated[str, Field(description="Id of the outdated fact.")],
-        new: Annotated[str, Field(description="Id of the fact that replaces it.")],
+        old: Annotated[str, Field(description="Id of the outdated fact.", max_length=MAX_ID_CHARS)],
+        new: Annotated[
+            str, Field(description="Id of the fact that replaces it.", max_length=MAX_ID_CHARS)
+        ],
     ) -> str:
-        return await _run_ctx(ctx, lambda: facts.supersede(ctx, old, new).message)
+        return await _run_ctx(ctx, gate, lambda: facts.supersede(ctx, old, new).message)
 
     @server.tool(name="confirm", description=CONFIRM_DOC, structured_output=False)
     async def confirm_tool(
-        id: Annotated[str, Field(description="Id of the fact.")],
+        id: Annotated[str, Field(description="Id of the fact.", max_length=MAX_ID_CHARS)],
         reason: Annotated[
-            str, Field(description="Why it still holds. Name the other fact id for a conflict.")
+            str,
+            Field(
+                description="Why it still holds. Name the other fact id for a conflict.",
+                max_length=MAX_REASON_CHARS,
+            ),
         ],
     ) -> str:
-        return await _run_ctx(ctx, lambda: facts.confirm(ctx, id, reason).message)
+        return await _run_ctx(ctx, gate, lambda: facts.confirm(ctx, id, reason).message)
 
     @server.tool(name="forget", description=FORGET_DOC, structured_output=False)
     async def forget_tool(
-        id: Annotated[str, Field(description="Id of the fact to delete.")],
+        id: Annotated[str, Field(description="Id of the fact to delete.", max_length=MAX_ID_CHARS)],
     ) -> str:
-        await _run_ctx(ctx, lambda: facts.forget(ctx, id))
+        await _run_ctx(ctx, gate, lambda: facts.forget(ctx, id))
         return f"Forgot {id}. Its text is deleted for good; a log entry without content remains."
 
     @server.tool(name="history", description=HISTORY_DOC, structured_output=False)
     async def history_tool(
-        id_or_entity: Annotated[str, Field(description="A fact id (f_...) or an entity name.")],
+        id_or_entity: Annotated[
+            str,
+            Field(
+                description="A fact id (f_...) or an entity name.",
+                max_length=MAX_ID_OR_ENTITY_CHARS,
+            ),
+        ],
     ) -> str:
-        entries = await _run_ctx(ctx, lambda: facts.history(ctx, id_or_entity))
+        entries = await _run_ctx(ctx, gate, lambda: facts.history(ctx, id_or_entity))
         return _history_text(id_or_entity, entries)
 
     return server
@@ -466,6 +505,8 @@ def build_multi_server(
     allowed_set = frozenset(allowed)
     opened: dict[str, Context] = {}
     opened_lock = threading.Lock()
+    # One asyncio lock per business: see `_run_ctx` for why the wait happens here.
+    gates = {name: asyncio.Lock() for name in allowed}
 
     def get_ctx(business: str) -> Context:
         name = (business or "").strip()
@@ -497,7 +538,11 @@ def build_multi_server(
                 return fn(ctx)
 
         try:
-            return await asyncio.to_thread(_call)
+            gate = gates.get((business or "").strip())
+            if gate is None:
+                return await asyncio.to_thread(_call)  # not allowed: `get_ctx` says so
+            async with gate:
+                return await asyncio.to_thread(_call)
         except (IngatanError, sqlite3.Error) as exc:
             raise _error(exc) from exc
 
@@ -509,12 +554,14 @@ def build_multi_server(
     )
 
     @server.tool(name="brief", description=BRIEF_DOC, structured_output=False)
-    async def brief_tool(business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC)]) -> str:
+    async def brief_tool(
+        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
+    ) -> str:
         return await _run_business(business, brief.build)
 
     @server.tool(name="recall", description=RECALL_DOC, structured_output=False)
     async def recall_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC)],
+        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
         query: Annotated[
             str,
             Field(
@@ -546,7 +593,8 @@ def build_multi_server(
             Field(
                 description=(
                     "Optional point-in-time date (YYYY-MM-DD or ISO) for time-travel recall."
-                )
+                ),
+                max_length=MAX_DATE_CHARS,
             ),
         ] = None,
         category: Annotated[
@@ -576,7 +624,7 @@ def build_multi_server(
 
     @server.tool(name="remember", description=REMEMBER_DOC, structured_output=False)
     async def remember_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC)],
+        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
         text: Annotated[
             str, Field(description="The fact: one self-contained statement.", max_length=8000)
         ],
@@ -611,10 +659,18 @@ def build_multi_server(
         ] = False,
         review_after: Annotated[
             str | None,
-            Field(description="Date (YYYY-MM-DD) after which the fact needs checking."),
+            Field(
+                description="Date (YYYY-MM-DD) after which the fact needs checking.",
+                max_length=MAX_DATE_CHARS,
+            ),
         ] = None,
         episode: Annotated[
-            int | None, Field(description="Id of the offered episode this fact digests.")
+            int | None,
+            Field(
+                description="Id of the offered episode this fact digests.",
+                ge=1,
+                le=MAX_EPISODE_ID,
+            ),
         ] = None,
         check_conflicts: Annotated[
             bool,
@@ -662,34 +718,46 @@ def build_multi_server(
 
     @server.tool(name="supersede", description=SUPERSEDE_DOC, structured_output=False)
     async def supersede_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC)],
-        old: Annotated[str, Field(description="Id of the outdated fact.")],
-        new: Annotated[str, Field(description="Id of the fact that replaces it.")],
+        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
+        old: Annotated[str, Field(description="Id of the outdated fact.", max_length=MAX_ID_CHARS)],
+        new: Annotated[
+            str, Field(description="Id of the fact that replaces it.", max_length=MAX_ID_CHARS)
+        ],
     ) -> str:
         return await _run_business(business, lambda c: facts.supersede(c, old, new).message)
 
     @server.tool(name="confirm", description=CONFIRM_DOC, structured_output=False)
     async def confirm_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC)],
-        id: Annotated[str, Field(description="Id of the fact.")],
+        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
+        id: Annotated[str, Field(description="Id of the fact.", max_length=MAX_ID_CHARS)],
         reason: Annotated[
-            str, Field(description="Why it still holds. Name the other fact id for a conflict.")
+            str,
+            Field(
+                description="Why it still holds. Name the other fact id for a conflict.",
+                max_length=MAX_REASON_CHARS,
+            ),
         ],
     ) -> str:
         return await _run_business(business, lambda c: facts.confirm(c, id, reason).message)
 
     @server.tool(name="forget", description=FORGET_DOC, structured_output=False)
     async def forget_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC)],
-        id: Annotated[str, Field(description="Id of the fact to delete.")],
+        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
+        id: Annotated[str, Field(description="Id of the fact to delete.", max_length=MAX_ID_CHARS)],
     ) -> str:
         await _run_business(business, lambda c: facts.forget(c, id))
         return f"Forgot {id}. Its text is deleted for good; a log entry without content remains."
 
     @server.tool(name="history", description=HISTORY_DOC, structured_output=False)
     async def history_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC)],
-        id_or_entity: Annotated[str, Field(description="A fact id (f_...) or an entity name.")],
+        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
+        id_or_entity: Annotated[
+            str,
+            Field(
+                description="A fact id (f_...) or an entity name.",
+                max_length=MAX_ID_OR_ENTITY_CHARS,
+            ),
+        ],
     ) -> str:
         entries = await _run_business(business, lambda c: facts.history(c, id_or_entity))
         return _history_text(id_or_entity, entries)

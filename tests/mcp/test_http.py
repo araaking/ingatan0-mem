@@ -600,3 +600,97 @@ def test_scope_open_error_returns_503_json(
     status, body = run_async(go())
     assert status == 503
     assert body == {"error": "service unavailable"}
+
+
+# ---------------------------------------------------------------- throttling and failures
+
+
+def test_failed_attempts_from_an_ip_never_lock_out_a_valid_token(ingatan_home: Path) -> None:
+    # 30 plain POSTs with no token is what any web page can send to 127.0.0.1. Before,
+    # the throttle ran before the token check and answered 429 to the valid token too.
+    raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
+
+    async def go() -> tuple[list[int], int, int]:
+        async with serving(ingatan_home) as client:
+            failed = [
+                (
+                    await client.post("/mcp", content=b"x", headers={"content-type": "text/plain"})
+                ).status_code
+                for _ in range(31)
+            ]
+            valid = (await rpc(client, raw, "tools/list")).status_code
+            still_bad = (await rpc(client, tokens.new_secret(), "tools/list")).status_code
+            return failed, valid, still_bad
+
+    failed, valid, still_bad = run_async(go())
+    assert failed[:30] == [401] * 30 and failed[30] == 429
+    assert valid == 200
+    assert still_bad == 429
+
+
+def test_a_broken_home_config_is_a_503_not_an_unauthorized_token(
+    ingatan_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Before: 401 "unauthorized" for a valid token, counted as a failed attempt (429 later),
+    # and nothing told the operator what was wrong.
+    raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
+    (ingatan_home / "config.toml").write_text("[embeddings]\ntimeout = -1\n", encoding="utf-8")
+
+    async def go() -> tuple[list[httpx2.Response], int]:
+        async with serving(ingatan_home) as client:
+            responses = [await rpc(client, raw, "tools/list") for _ in range(32)]
+            unknown = (await rpc(client, tokens.new_secret(), "tools/list")).status_code
+            return responses, unknown
+
+    responses, unknown = run_async(go())
+    assert {r.status_code for r in responses} == {503}
+    assert responses[0].json() == {"error": "service unavailable"}
+    assert "timeout" not in responses[0].text  # the detail is for the operator only
+    assert unknown == 401  # a wrong token is still just unauthorized
+    err = capsys.readouterr().err
+    assert err.count("[embeddings] timeout") == 1  # once, not once per request
+
+
+def test_closing_an_evicted_scope_does_not_block_the_event_loop(ingatan_home: Path) -> None:
+    """A tool call still holding the context lock must not freeze every other request.
+
+    Before, the eviction closed the context on the event loop, and `close` waited there for
+    the lock that the worker thread held.
+    """
+    import threading
+    import time
+
+    raw, record = tokens.add(ingatan_home, "kopi", "claude-mac")
+    app = build_app(ingatan_home)
+    app.DRAIN_TIMEOUT_SECONDS = 0.05
+
+    async def go() -> float:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                assert (await rpc(client, raw, "tools/list")).status_code == 200
+            server = app._servers[("kopi", "claude-mac")]  # pyright: ignore[reportPrivateUsage]
+            held = threading.Event()
+
+            def busy_tool_call() -> None:
+                with server.context.lock:
+                    held.set()
+                    time.sleep(1.5)
+
+            worker = threading.Thread(target=busy_tool_call)
+            worker.start()
+            held.wait()
+            tokens.revoke(ingatan_home, record.id)
+            evicting = asyncio.create_task(
+                app._evict_revoked_scopes()  # pyright: ignore[reportPrivateUsage]
+            )
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            for _ in range(10):
+                await asyncio.sleep(0.02)
+            ticked = loop.time() - started
+            await evicting
+            worker.join()
+            return ticked
+
+    assert run_async(go()) < 1.0

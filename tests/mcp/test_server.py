@@ -604,3 +604,99 @@ def test_recall_answers_from_words_when_the_process_is_unreachable(
     assert "not running" in search.last_embed_error()
     count = unreachable_process.business.execute("SELECT count(*) FROM fact_embeddings")
     assert count.fetchone()[0] == 0
+
+
+# ----------------------------------------------------------- input bounds and fairness
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        # The reason used to be unbounded, and redacting it ran before anything else.
+        ("confirm", {"id": "f_000000000000", "reason": "a." * 1001}),
+        ("confirm", {"id": "f_" + "0" * 63, "reason": "masih benar"}),
+        ("supersede", {"old": "f_" + "0" * 63, "new": "f_000000000000"}),
+        ("supersede", {"old": "f_000000000000", "new": "f_" + "0" * 63}),
+        ("forget", {"id": "f_" + "0" * 63}),
+        ("history", {"id_or_entity": "x" * 501}),
+        ("recall", {"query": "kopi", "as_of": "2026-01-01" + " " * 60}),
+        ("remember", {"text": "Kopi susu Rp18.000", "review_after": "2026-01-01" + " " * 60}),
+        # An episode id beyond SQLite's INTEGER used to fail deep inside with OverflowError.
+        ("remember", {"text": "Kopi susu Rp18.000", "episode": 2**70}),
+        ("remember", {"text": "Kopi susu Rp18.000", "episode": 0}),
+    ],
+)
+def test_oversized_or_out_of_range_arguments_are_refused_by_the_schema(
+    ctx: Context, name: str, arguments: dict[str, Any]
+) -> None:
+    result = call(ctx, name, arguments)
+    assert result.is_error
+    assert "validation error" in text_of(result).casefold()
+
+
+def test_every_tool_of_both_servers_bounds_its_text_arguments(ingatan_home: Path) -> None:
+    from ingatan.mcp.server import build_multi_server
+
+    with open_context(Scope(business="tokoku", agent="asisten", home=ingatan_home)) as ctx:
+        single = build_server(ctx)
+        multi, opened = build_multi_server(["toko-a"], agent="asisten", home=ingatan_home)
+
+        async def go() -> list[Any]:
+            tools: list[Any] = []
+            for server in (single, multi):
+                async with Client(server) as client:
+                    tools.extend((await client.list_tools()).tools)
+            return tools
+
+        tools = run_async(go())
+        for ctx_opened in opened.values():
+            ctx_opened.close()
+    for tool in tools:
+        for prop, schema in tool.input_schema["properties"].items():
+            options = schema.get("anyOf", [schema])
+            for option in options:
+                if option.get("type") == "string" and "enum" not in option:
+                    assert "maxLength" in option, (tool.name, prop)
+                if option.get("type") == "integer" and prop == "episode":
+                    assert (option.get("minimum"), option.get("maximum")) == (1, 2**63 - 1)
+
+
+def test_calls_waiting_on_a_busy_business_do_not_hold_worker_threads(
+    make_ctx: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Calls queued on one business wait as coroutines, not as threads of the shared pool.
+
+    Before, each queued call took a worker thread and then waited on the context lock in
+    it, so a few calls on one slow business filled the pool and every other business of an
+    HTTP server stalled behind them.
+    """
+    import concurrent.futures
+    import time
+
+    from ingatan import brief
+
+    busy = make_ctx(business="toko-a")
+    other = make_ctx(business="toko-b")
+    real_build = brief.build
+
+    def slow_for_toko_a(context: Context) -> str:
+        if context.scope.business == "toko-a":
+            time.sleep(0.4)
+        return real_build(context)
+
+    monkeypatch.setattr(brief, "build", slow_for_toko_a)
+
+    async def go() -> float:
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=3))
+        async with Client(build_server(busy)) as a_client, Client(build_server(other)) as b_client:
+            queued = [asyncio.create_task(a_client.call_tool("brief", {})) for _ in range(6)]
+            await asyncio.sleep(0.1)
+            started = loop.time()
+            result = await b_client.call_tool("brief", {})
+            waited = loop.time() - started
+            assert not result.is_error
+            await asyncio.gather(*queued)
+        return waited
+
+    assert run_async(go()) < 0.3

@@ -32,8 +32,11 @@ __all__ = [
     "HOME_CONFIG_NAME",
     "LLM_PROVIDERS",
     "NAME_PATTERN",
+    "PROJECT_EMBED_PROVIDERS",
+    "PROJECT_LLM_PROVIDERS",
     "VISIBLE_SQL",
     "VISIBLE_SQL_GLOBAL",
+    "WINDOWS_DEVICE_NAMES",
     "Context",
     "EmbeddingConfig",
     "LlmConfig",
@@ -60,10 +63,22 @@ __all__ = [
 CONFIG_NAME = ".ingatan.toml"
 HOME_CONFIG_NAME = "config.toml"
 GLOBAL_NAME = "global"
-NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+# `\Z`, not `$`: `$` also matches before a trailing newline, so "tokoku\n" would pass.
+NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 DEFAULT_TOKEN_BUDGET = 1000
 EMBED_PROVIDERS = ("none", "local", "ollama", "openai", "gemini")
 LLM_PROVIDERS = ("none", "ollama", "openai")
+# What a project `.ingatan.toml` may choose. Every other provider sends text to a server, so
+# only the user's own `<INGATAN_HOME>/config.toml` or the environment can switch it on.
+PROJECT_EMBED_PROVIDERS = ("none", "local")
+PROJECT_LLM_PROVIDERS = ("none",)
+# A business name becomes `<name>.db`. On Windows these names are devices, not files, in
+# every folder (with any extension on older versions), so they are refused everywhere.
+WINDOWS_DEVICE_NAMES = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{digit}" for digit in range(10)}
+    | {f"lpt{digit}" for digit in range(10)}
+)
 
 # WHERE clause for facts in the business file. Bind `:agent` to the caller's agent name.
 VISIBLE_SQL = "(tier = 'business' OR (tier = 'agent' AND agent = :agent))"
@@ -126,8 +141,13 @@ class Scope:
     llm: LlmConfig = LlmConfig()
 
 
+def _warn(message: str) -> None:
+    """Tell the user on stderr (never stdout: in stdio mode stdout carries the protocol)."""
+    print(f"ingatan: warning: {message}", file=sys.stderr)
+
+
 def _check_name(kind: str, value: object) -> str:
-    if not isinstance(value, str) or not NAME_PATTERN.match(value):
+    if not isinstance(value, str) or not NAME_PATTERN.fullmatch(value):
         raise ConfigError(
             f"Invalid {kind} name {value!r}. Use 1 to 64 characters: lowercase letters, "
             "digits, '_' or '-', starting with a letter or digit."
@@ -140,6 +160,11 @@ def validate_business(name: object) -> str:
     value = _check_name("business", name)
     if value == GLOBAL_NAME:
         raise ConfigError(f"'{GLOBAL_NAME}' is reserved and cannot be used as a business name.")
+    if value in WINDOWS_DEVICE_NAMES:
+        raise ConfigError(
+            f"'{value}' cannot be used as a business name: on Windows it names a device, "
+            "not a file. Choose another name."
+        )
     return value
 
 
@@ -222,16 +247,32 @@ def _parse_approval(
     home_cfg: Mapping[str, Any],
     home_origin: str,
 ) -> bool:
+    """Environment, else the project file, else the home config, else off.
+
+    The approval queue is the user's brake on agents, and an agent can usually write the
+    project file. So `.ingatan.toml` can turn approval on, but `require_approval = false`
+    there does not turn off what `<INGATAN_HOME>/config.toml` turned on (a warning says so).
+    """
     raw_env = (source.get("INGATAN_REQUIRE_APPROVAL") or "").strip()
     if raw_env:
         return parse_bool(raw_env, label="INGATAN_REQUIRE_APPROVAL")
+    from_home = (
+        parse_bool(home_cfg["require_approval"], label=f"require_approval in {home_origin}")
+        if "require_approval" in home_cfg
+        else False
+    )
     if "require_approval" in project_cfg:
-        return parse_bool(
+        from_project = parse_bool(
             project_cfg["require_approval"], label=f"require_approval in {project_origin}"
         )
-    if "require_approval" in home_cfg:
-        return parse_bool(home_cfg["require_approval"], label=f"require_approval in {home_origin}")
-    return False
+        if from_project or not from_home:
+            return from_project
+        _warn(
+            f"require_approval = false in {project_origin} is ignored because {home_origin} "
+            "turns approval on. A project file can only turn approval on. To turn it off, "
+            f"set require_approval = false in {home_origin} or INGATAN_REQUIRE_APPROVAL=0."
+        )
+    return from_home
 
 
 def validate_api_base(
@@ -295,27 +336,81 @@ def validate_api_key_env(value: str, *, section: str = "embeddings") -> str:
     return text
 
 
+DEFAULT_HOME_ORIGIN = f"<INGATAN_HOME>/{HOME_CONFIG_NAME}"
+
+
+def _section(config: Mapping[str, Any], name: str) -> dict[str, Any]:
+    value = config.get(name)
+    return dict(value) if isinstance(value, dict) else {}  # pyright: ignore[reportUnknownArgumentType]
+
+
+def _resolve_provider(
+    section: str,
+    env_name: str,
+    source: Mapping[str, str],
+    project_sec: Mapping[str, Any],
+    home_sec: Mapping[str, Any],
+    *,
+    known: tuple[str, ...],
+    project_may_choose: tuple[str, ...],
+    project_origin: str,
+    home_origin: str,
+) -> tuple[str, bool]:
+    """The provider of `[section]`, and whether the project file's choice was set aside.
+
+    Environment, else the project file, else the home config, else "none". A project file
+    can only choose a provider in `project_may_choose` (or the one the home config names
+    anyway): every other provider sends text off this machine, and a repository someone
+    else wrote must not be able to switch that on with the user's own API key.
+    """
+
+    def clean(value: object) -> str:
+        name = value.strip().casefold() if isinstance(value, str) else ""
+        if name and name not in known:
+            raise ConfigError(
+                f"Unknown {section} provider {name!r}. Use one of: {', '.join(known)}."
+            )
+        return name
+
+    from_env = clean(source.get(env_name))
+    if from_env:
+        return from_env, False
+    from_project = clean(project_sec.get("provider"))
+    if from_project and from_project in project_may_choose:
+        return from_project, False
+    from_home = clean(home_sec.get("provider")) or "none"
+    if not from_project or from_project == from_home:
+        return from_home, False
+    allowed = " or ".join(f'"{name}"' for name in project_may_choose)
+    model_note = " Its model setting is ignored with it." if "model" in project_sec else ""
+    _warn(
+        f'[{section}] provider = "{from_project}" in {project_origin} is ignored: a project '
+        f"file may only choose {allowed}, because this provider sends text off this machine."
+        f"{model_note} To use it, set it under [{section}] in {home_origin} or set {env_name}."
+    )
+    return from_home, True
+
+
 def parse_embeddings(
     source: Mapping[str, str],
     project_cfg: Mapping[str, Any],
     home_cfg: Mapping[str, Any],
+    *,
+    project_origin: str = CONFIG_NAME,
+    home_origin: str = DEFAULT_HOME_ORIGIN,
 ) -> EmbeddingConfig:
     """Resolve `[embeddings]` config: env > `.ingatan.toml` > `<home>/config.toml` > default.
 
-    Security: `api_base` and `api_key_env` are the trust boundary for where API
-    keys and fact/query text leave the machine. A project `.ingatan.toml` can
-    be attacker-controlled when a repository is opened, so those two settings
-    are taken only from the environment or from `<home>/config.toml`, never
-    from the project file. Other settings keep env > project > home order.
+    Security: a project `.ingatan.toml` can be attacker-controlled when a repository is
+    opened, so what decides whether and where text leaves the machine, or which model files
+    are loaded, is not taken from it. `api_base`, `api_key_env` and `model_dir` come only
+    from the environment or `<home>/config.toml`, and the project file may only choose the
+    provider "none" or "local" (anything else is ignored with a warning on stderr). Other
+    settings keep env > project > home order.
     """
-    home_sec = home_cfg.get("embeddings")
-    proj_sec = project_cfg.get("embeddings")
-    merged: dict[str, Any] = {}
-    if isinstance(home_sec, dict):
-        merged.update(home_sec)  # pyright: ignore[reportUnknownArgumentType]
-    if isinstance(proj_sec, dict):
-        merged.update(proj_sec)  # pyright: ignore[reportUnknownArgumentType]
-    home_map: dict[str, Any] = dict(home_sec) if isinstance(home_sec, dict) else {}
+    home_map = _section(home_cfg, "embeddings")
+    proj_map = _section(project_cfg, "embeddings")
+    merged: dict[str, Any] = {**home_map, **proj_map}
 
     def pick_str(key: str, env_name: str) -> str:
         from_env = (source.get(env_name) or "").strip()
@@ -331,12 +426,22 @@ def parse_embeddings(
         val = home_map.get(key)
         return val.strip() if isinstance(val, str) else ""
 
-    provider = (pick_str("provider", "INGATAN_EMBED_PROVIDER") or "none").casefold()
-    if provider not in EMBED_PROVIDERS:
-        raise ConfigError(
-            f"Unknown embeddings provider {provider!r}. Use one of: {', '.join(EMBED_PROVIDERS)}."
-        )
-    model = pick_str("model", "INGATAN_EMBED_MODEL")
+    provider, project_ignored = _resolve_provider(
+        "embeddings",
+        "INGATAN_EMBED_PROVIDER",
+        source,
+        proj_map,
+        home_map,
+        known=EMBED_PROVIDERS,
+        project_may_choose=PROJECT_EMBED_PROVIDERS,
+        project_origin=project_origin,
+        home_origin=home_origin,
+    )
+    model = (
+        pick_trusted("model", "INGATAN_EMBED_MODEL")
+        if project_ignored
+        else pick_str("model", "INGATAN_EMBED_MODEL")
+    )
     api_base = validate_api_base(pick_trusted("api_base", "INGATAN_EMBED_API_BASE"))
     api_key_env = validate_api_key_env(pick_trusted("api_key_env", "INGATAN_EMBED_API_KEY_ENV"))
     raw_timeout = merged.get("timeout", 15.0)
@@ -387,7 +492,19 @@ def parse_embeddings(
 
     threads = pick_int("threads", "INGATAN_EMBED_THREADS", 2, minimum=1)
     idle_unload = pick_int("idle_unload_seconds", "INGATAN_EMBED_IDLE_UNLOAD", 300, minimum=0)
-    model_dir = pick_str("model_dir", "INGATAN_MODEL_DIR")
+    model_dir = pick_trusted("model_dir", "INGATAN_MODEL_DIR")
+    project_dir = proj_map.get("model_dir")
+    if (
+        isinstance(project_dir, str)
+        and project_dir.strip()
+        and project_dir.strip() != model_dir
+        and not (source.get("INGATAN_MODEL_DIR") or "").strip()
+    ):
+        _warn(
+            f"[embeddings] model_dir in {project_origin} is ignored: the model folder is set "
+            f"only in {home_origin} or INGATAN_MODEL_DIR, so a repository cannot make Ingatan "
+            "load model files it ships."
+        )
     if model_dir:
         expanded = Path(model_dir).expanduser()
         if not expanded.is_absolute():
@@ -419,21 +536,20 @@ def parse_llm(
     source: Mapping[str, str],
     project_cfg: Mapping[str, Any],
     home_cfg: Mapping[str, Any],
+    *,
+    project_origin: str = CONFIG_NAME,
+    home_origin: str = DEFAULT_HOME_ORIGIN,
 ) -> LlmConfig:
     """Resolve `[llm]`: environment > `.ingatan.toml` > `<home>/config.toml` > off.
 
-    Security: `api_base` and `api_key_env` are the trust boundary for where API
-    keys and transcripts leave the machine, so they are taken only from the
-    environment or from `<home>/config.toml`, never from a project `.ingatan.toml`.
+    Security: `provider`, `api_base` and `api_key_env` decide whether and where
+    transcripts leave the machine with the user's API key, so they are taken only from the
+    environment or from `<home>/config.toml`. A project `.ingatan.toml` may only set
+    `provider = "none"` (anything else is ignored with a warning on stderr).
     """
-    home_sec = home_cfg.get("llm")
-    proj_sec = project_cfg.get("llm")
-    merged: dict[str, Any] = {}
-    if isinstance(home_sec, dict):
-        merged.update(home_sec)  # pyright: ignore[reportUnknownArgumentType]
-    if isinstance(proj_sec, dict):
-        merged.update(proj_sec)  # pyright: ignore[reportUnknownArgumentType]
-    home_map: dict[str, Any] = dict(home_sec) if isinstance(home_sec, dict) else {}
+    home_map = _section(home_cfg, "llm")
+    proj_map = _section(project_cfg, "llm")
+    merged: dict[str, Any] = {**home_map, **proj_map}
 
     def pick(key: str, env_name: str) -> str:
         from_env = (source.get(env_name) or "").strip()
@@ -449,11 +565,17 @@ def parse_llm(
         value = home_map.get(key)
         return value.strip() if isinstance(value, str) else ""
 
-    provider = (pick("provider", "INGATAN_LLM_PROVIDER") or "none").casefold()
-    if provider not in LLM_PROVIDERS:
-        raise ConfigError(
-            f"Unknown llm provider {provider!r}. Use one of: {', '.join(LLM_PROVIDERS)}."
-        )
+    provider, project_ignored = _resolve_provider(
+        "llm",
+        "INGATAN_LLM_PROVIDER",
+        source,
+        proj_map,
+        home_map,
+        known=LLM_PROVIDERS,
+        project_may_choose=PROJECT_LLM_PROVIDERS,
+        project_origin=project_origin,
+        home_origin=home_origin,
+    )
     timeout = merged.get("timeout", 60.0)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ConfigError("[llm] timeout must be a positive number of seconds.")
@@ -468,7 +590,11 @@ def parse_llm(
     )
     return LlmConfig(
         provider=provider,
-        model=pick("model", "INGATAN_LLM_MODEL"),
+        model=(
+            pick_trusted("model", "INGATAN_LLM_MODEL")
+            if project_ignored
+            else pick("model", "INGATAN_LLM_MODEL")
+        ),
         api_base=api_base,
         api_key_env=api_key_env,
         timeout=float(timeout),
@@ -480,9 +606,16 @@ def load_embeddings(
 ) -> EmbeddingConfig:
     """The `[embeddings]` settings alone, for commands that need no business or agent name."""
     source = os.environ if env is None else env
+    home = data_home(source)
     config_file = find_config(start)
     project_cfg = _read_config(config_file) if config_file is not None else {}
-    return parse_embeddings(source, project_cfg, load_home_config(data_home(source)))
+    return parse_embeddings(
+        source,
+        project_cfg,
+        load_home_config(home),
+        project_origin=str(config_file) if config_file is not None else CONFIG_NAME,
+        home_origin=str(home / HOME_CONFIG_NAME),
+    )
 
 
 def resolve_scope(start: Path | None = None, env: Mapping[str, str] | None = None) -> Scope:
@@ -491,7 +624,9 @@ def resolve_scope(start: Path | None = None, env: Mapping[str, str] | None = Non
     `require_approval`, `[embeddings]`, `[llm]`).
 
     Each setting is resolved on its own: environment wins over `.ingatan.toml`, which wins over
-    `<INGATAN_HOME>/config.toml`.
+    `<INGATAN_HOME>/config.toml`. The exceptions keep a repository from loosening what the
+    user set: a project file cannot turn off `require_approval` that the home config turned
+    on, and cannot choose a remote `[embeddings]`/`[llm]` provider or a `model_dir`.
     """
     source = os.environ if env is None else env
     home = data_home(source)
@@ -534,7 +669,8 @@ def resolve_scope(start: Path | None = None, env: Mapping[str, str] | None = Non
         budget = DEFAULT_TOKEN_BUDGET
 
     require_approval = _parse_approval(source, config, project_origin, home_cfg, home_origin)
-    embeddings = parse_embeddings(source, config, home_cfg)
+    origins = {"project_origin": project_origin, "home_origin": home_origin}
+    embeddings = parse_embeddings(source, config, home_cfg, **origins)
 
     return Scope(
         business=validate_business(business),
@@ -543,8 +679,46 @@ def resolve_scope(start: Path | None = None, env: Mapping[str, str] | None = Non
         token_budget=budget,
         require_approval=require_approval,
         embeddings=embeddings,
-        llm=parse_llm(source, config, home_cfg),
+        llm=parse_llm(source, config, home_cfg, **origins),
     )
+
+
+def _name_list(value: object) -> list[str] | None:
+    """The non-empty names of a TOML list, or None when it is not a non-empty list."""
+    if not isinstance(value, list):
+        return None
+    names = [str(item).strip() for item in value if str(item).strip()]  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
+    return names or None
+
+
+def _narrow_allowed(
+    project_list: list[str], home_list: list[str] | None, project_origin: str, home_origin: str
+) -> list[str] | None:
+    """The project's `allowed_businesses` cut down to the home list (a project only narrows)."""
+    how = (
+        f"Put the list in allowed_businesses of {home_origin} or set INGATAN_BUSINESSES; "
+        "a project file can only narrow that list."
+    )
+    if home_list is None:
+        _warn(
+            f"allowed_businesses in {project_origin} is ignored: {home_origin} has no "
+            f"allowed_businesses list for it to narrow. {how}"
+        )
+        return None
+    kept = [name for name in project_list if name in home_list]
+    dropped = [name for name in project_list if name not in home_list]
+    if not kept:
+        raise ConfigError(
+            f"None of the businesses in allowed_businesses of {project_origin} "
+            f"({', '.join(project_list)}) is in allowed_businesses of {home_origin}. {how}"
+        )
+    if dropped:
+        _warn(
+            f"{', '.join(dropped)} in allowed_businesses of {project_origin} "
+            f"{'is' if len(dropped) == 1 else 'are'} ignored: not in allowed_businesses of "
+            f"{home_origin}. {how}"
+        )
+    return kept
 
 
 def resolve_allowed_businesses(
@@ -553,8 +727,10 @@ def resolve_allowed_businesses(
     """Resolve optional multi-business MCP server configuration.
 
     Triggered when `INGATAN_BUSINESSES` (comma-separated) is set, or when `allowed_businesses`
-    is configured in `.ingatan.toml` / `<INGATAN_HOME>/config.toml` and no single business is
-    explicitly pinned via `INGATAN_BUSINESS` or `business = ...`.
+    is configured in `<INGATAN_HOME>/config.toml` and no single business is explicitly pinned
+    via `INGATAN_BUSINESS` or `business = ...`. An `allowed_businesses` list in `.ingatan.toml`
+    can only narrow the home list (the businesses in both); it cannot add a business or turn
+    the mode on by itself, and what it leaves out of the home list is ignored with a warning.
     Returns `(businesses, agent, home, token_budget, require_approval)` or `None`.
     """
     source = os.environ if env is None else env
@@ -562,6 +738,8 @@ def resolve_allowed_businesses(
     home_cfg = load_home_config(home)
     config_file = find_config(start)
     config = _read_config(config_file) if config_file is not None else {}
+    home_origin = str(home / HOME_CONFIG_NAME)
+    project_origin = str(config_file) if config_file is not None else CONFIG_NAME
 
     raw_env_list = (source.get("INGATAN_BUSINESSES") or "").strip()
     raw_list: list[str] | None = None
@@ -572,9 +750,11 @@ def resolve_allowed_businesses(
             config.get("business"), str
         )
         if not single_pinned:
-            cfg_list = config.get("allowed_businesses") or home_cfg.get("allowed_businesses")
-            if isinstance(cfg_list, list) and cfg_list:
-                raw_list = [str(item).strip() for item in cfg_list if str(item).strip()]  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
+            home_list = _name_list(home_cfg.get("allowed_businesses"))
+            project_list = _name_list(config.get("allowed_businesses"))
+            raw_list = home_list
+            if project_list:
+                raw_list = _narrow_allowed(project_list, home_list, project_origin, home_origin)
 
     if not raw_list:
         return None
@@ -603,8 +783,6 @@ def resolve_allowed_businesses(
             "or set the INGATAN_AGENT environment variable."
         )
 
-    home_origin = str(home / HOME_CONFIG_NAME)
-    project_origin = str(config_file) if config_file is not None else CONFIG_NAME
     budget = _parse_budget(config, project_origin) or _parse_budget(home_cfg, home_origin)
     if budget is None:
         budget = DEFAULT_TOKEN_BUDGET

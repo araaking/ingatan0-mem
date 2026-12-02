@@ -124,10 +124,16 @@ def test_similarity_settings_come_from_toml_and_are_validated(
 ) -> None:
     proj = tmp_path / "proj"
     proj.mkdir()
+    # The provider and the model folder come from the home config only: a project file may
+    # not switch on a provider that sends text away, nor point at model files it ships.
+    ingatan_home.mkdir(parents=True, exist_ok=True)
+    (ingatan_home / "config.toml").write_text(
+        '[embeddings]\nprovider = "ollama"\nmodel_dir = "~/somewhere"\n', encoding="utf-8"
+    )
     (proj / ".ingatan.toml").write_text(
-        'business = "tokoku"\nagent = "asisten"\n\n[embeddings]\nprovider = "ollama"\n'
+        'business = "tokoku"\nagent = "asisten"\n\n[embeddings]\n'
         'model = "bge-m3"\nrecall_floor = 0.55\nconflict_similarity = 0.8\n'
-        'conflict_strict_similarity = 0.9\nmodel_dir = "~/somewhere"\n',
+        "conflict_strict_similarity = 0.9\n",
         encoding="utf-8",
     )
     env = {"INGATAN_HOME": str(ingatan_home)}
@@ -140,7 +146,9 @@ def test_similarity_settings_come_from_toml_and_are_validated(
     assert cfg.model_dir == str(Path("~/somewhere").expanduser())
     # The same settings are readable without a business or agent name (for `embeddings pull`).
     assert load_embeddings(start=proj, env=env) == cfg
-    assert load_embeddings(start=tmp_path, env=env) == EmbeddingConfig()
+    assert load_embeddings(start=tmp_path, env=env) == EmbeddingConfig(
+        provider="ollama", model_dir=cfg.model_dir
+    )
     assert load_embeddings(
         start=tmp_path, env={**env, "INGATAN_MODEL_DIR": str(tmp_path)}
     ).model_dir == str(tmp_path)
@@ -155,9 +163,8 @@ def test_similarity_settings_come_from_toml_and_are_validated(
 
     # A relative model folder would be a different folder for every working directory, so
     # the one `ingatan embeddings pull` filled would not be the one the server reads.
-    (proj / ".ingatan.toml").write_text(
-        'business = "tokoku"\nagent = "asisten"\n[embeddings]\nmodel_dir = "models"\n',
-        encoding="utf-8",
+    (ingatan_home / "config.toml").write_text(
+        '[embeddings]\nmodel_dir = "models"\n', encoding="utf-8"
     )
     with pytest.raises(ConfigError, match="absolute path"):
         resolve_scope(start=proj, env=env)
