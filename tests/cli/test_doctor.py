@@ -56,6 +56,7 @@ def test_doctor_shows_the_resolved_config_and_which_source_won(
     file_only = invoke("doctor").stdout
     assert "business: tokoku (from " in file_only and ".ingatan.toml" in file_only
     assert f"data folder: {healthy}" in file_only and "token budget: 1000" in file_only
+    assert "episode share: 0.2 of the brief" in file_only
     monkeypatch.setenv("INGATAN_AGENT", "hermes")
     mixed = invoke("doctor").stdout
     assert "agent: hermes (from environment variable INGATAN_AGENT)" in mixed

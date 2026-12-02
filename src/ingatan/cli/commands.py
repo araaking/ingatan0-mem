@@ -10,6 +10,7 @@ as that agent. The visibility filter itself is never weakened.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import functools
 import importlib
 import json
@@ -23,7 +24,7 @@ from typing import Annotated, Any, TypeVar
 
 import typer
 
-from ingatan import __version__, audit, facts, proposals, search, timeutil
+from ingatan import __version__, audit, episodes, facts, proposals, search, timeutil
 from ingatan import extract as extraction
 from ingatan import ingest as ingest_store
 from ingatan import tokens as token_store
@@ -722,35 +723,148 @@ def forget(
     fact_id: Annotated[
         str,
         typer.Argument(
-            help="Fact id, or n_<id> for a note of an ingested document (see `ingatan log`)."
+            help="Fact id; or n_<id> for a note of an ingested document, e_<id> for a "
+            "captured episode (see `ingatan log` and the brief)."
         ),
     ],
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
+    also_episode_in: Annotated[
+        str | None,
+        typer.Option(
+            "--also-episode-in",
+            metavar="BUSINESS",
+            help="For a global fact digested from an episode of another business: delete "
+            "that episode too, in this business.",
+        ),
+    ] = None,
     agent: AgentOption = None,
     business: BusinessOption = None,
 ) -> None:
-    """Forget a fact of any tier, or an ingested note, for good, as the user.
+    """Forget a fact of any tier, an ingested note or a captured episode for good, as the user.
 
     This cannot be undone. A note (`n_<id>`, as `ingatan log` shows it for `ingest`) is one
-    heading section of an ingested Markdown file; the file itself is not touched.
+    heading section of an ingested Markdown file; the file itself is not touched. An episode
+    (`e_<id>`) is one captured turn of the business.
+
+    A global fact can be forgotten from any business, and only the episode it was digested
+    from in this business is deleted with it. When that episode is in another business, the
+    command says so; `--also-episode-in BUSINESS` deletes it in the same run.
     """
     note_id = ingest_store.parse_note_id(fact_id)
+    episode_id = episodes.parse_episode_id(fact_id)
+    if also_episode_in is not None and (note_id is not None or episode_id is not None):
+        raise ValidationError("--also-episode-in goes with a fact id, not a note or an episode.")
     if note_id is not None:
         _forget_note(note_id, yes=yes, agent=agent, business=business)
+        return
+    if episode_id is not None:
+        _forget_episode(episode_id, yes=yes, agent=agent, business=business)
         return
     with _open(agent, business) as ctx:
         found = find_fact(ctx, fact_id)
         if found is None:
             raise NotFoundError(f"No fact {fact_id}.")
         row = found[1]
+        # Read before the fact is gone: where its source episode is, if not in this business.
+        elsewhere = _episode_elsewhere(ctx, row)
+        target = None
+        if also_episode_in is not None:
+            target = _check_also_episode_in(ctx, fact_id, elsewhere, also_episode_in)
         if not yes:
             typer.echo(safe(f"{fact_id}  [{row['tier']}]  {row['agent']}"))
             typer.echo(f"    {shorten(str(row['text']), 300)}")
+            if target is not None and elsewhere is not None:
+                typer.echo(f"    and its source episode e_{elsewhere[0]} in business {target}")
             if not typer.confirm("Forget this fact for good? This cannot be undone."):
                 typer.echo("Nothing was forgotten.")
                 raise typer.Exit(1)
         facts.forget(ctx, fact_id, by_user=True)
+        other_scope = dataclasses.replace(ctx.scope, business=target) if target else None
     typer.echo(f"Forgotten {fact_id}. Its content is gone from the database and the log.")
+    if elsewhere is None:
+        return
+    episode, origin = elsewhere
+    if other_scope is None:
+        typer.echo(
+            f"Its source episode e_{episode} is in business {origin} and was kept; it may "
+            f"quote the fact. To delete it too: ingatan forget e_{episode} --business {origin}"
+        )
+        return
+    with open_context(other_scope) as other:
+        gone = episodes.forget(other, episode)
+    if gone is None:
+        typer.echo(
+            f"Episode e_{episode} is no longer in business {origin}: nothing more to delete."
+        )
+    else:
+        typer.echo(f"Forgotten e_{episode} of business {origin}, the episode it came from.")
+
+
+def _episode_elsewhere(ctx: Context, row: sqlite3.Row) -> tuple[int, str] | None:
+    """`(episode id, business)` of the fact's source episode when it lies in another business.
+
+    `facts.forget` deletes the source episode only in the business it runs for: an episode id
+    counts the rows of one business file. A global fact can come from any business.
+    """
+    try:
+        source: Any = json.loads(str(row["source"]))
+    except ValueError:
+        return None
+    if not isinstance(source, dict):
+        return None
+    episode: Any = source.get("episode")  # pyright: ignore[reportUnknownMemberType]
+    origin: Any = source.get("episode_business")  # pyright: ignore[reportUnknownMemberType]
+    if isinstance(episode, bool) or not isinstance(episode, int) or not isinstance(origin, str):
+        return None
+    try:
+        origin = validate_business(origin)
+    except ConfigError:
+        return None
+    return None if origin == ctx.scope.business else (episode, origin)
+
+
+def _check_also_episode_in(
+    ctx: Context, fact_id: str, elsewhere: tuple[int, str] | None, requested: str
+) -> str:
+    """The business named by `--also-episode-in`, once it is the one the fact names.
+
+    Checked before anything is forgotten: a wrong name changes nothing.
+    """
+    target = validate_business(requested)
+    if elsewhere is None:
+        raise ValidationError(
+            f"{fact_id} names no source episode in another business, so --also-episode-in "
+            "has nothing to delete. Nothing was forgotten."
+        )
+    if elsewhere[1] != target:
+        raise ValidationError(
+            f"The source episode of {fact_id} is in business {elsewhere[1]}, not {target}. "
+            "Nothing was forgotten."
+        )
+    if not db_path(ctx.scope.home, target).is_file():
+        raise NotFoundError(
+            f"Business {target} has no database in {ctx.scope.home}. Nothing was forgotten."
+        )
+    return target
+
+
+def _forget_episode(episode_id: int, *, yes: bool, agent: str | None, business: str | None) -> None:
+    with _open(agent, business) as ctx:
+        episode = episodes.find(ctx, episode_id)
+        if episode is None:
+            raise NotFoundError(f"No episode e_{episode_id} in business {ctx.scope.business}.")
+        name = ctx.scope.business
+        if not yes:
+            typer.echo(
+                safe(f"e_{episode.id}  [episode]  {episode.agent}  {episode.created_at[:10]}")
+            )
+            typer.echo(f"    User: {shorten(episode.user_text, 200)}")
+            typer.echo(f"    Assistant: {shorten(episode.assistant_text, 200)}")
+            if not typer.confirm("Forget this episode for good? This cannot be undone."):
+                typer.echo("Nothing was forgotten.")
+                raise typer.Exit(1)
+        episodes.forget(ctx, episode_id)
+    typer.echo(f"Forgotten e_{episode_id} of business {name}. The captured turn is gone.")
 
 
 def _forget_note(note_id: int, *, yes: bool, agent: str | None, business: str | None) -> None:
