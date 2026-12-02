@@ -42,6 +42,10 @@ NO_OFFER_SOURCES = frozenset({"compact", "resume"})
 # Transcript fallback: read the file from the end in growing chunks up to this size.
 _TAIL_START = 256 * 1024
 _TAIL_MAX = 64 * 1024 * 1024
+# A prompt is cut to what is kept plus this margin before it is redacted, then to what is
+# kept: redaction never reads a huge paste, and a secret that straddles the cut is still
+# long enough to be recognised.
+_REDACT_MARGIN = 512
 
 
 # --------------------------------------------------------------------------- plumbing
@@ -144,7 +148,7 @@ def _user_prompt(payload: dict[str, Any], scope: Scope) -> str | None:
         scope.home.chmod(0o700)
         path.parent.chmod(0o700)
     _prune_pending(path.parent)
-    stored = redact(prompt)[: episodes.TRUNCATE_AT]
+    stored = redact(prompt[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[: episodes.TRUNCATE_AT]
     body = json.dumps({"prompt": stored, "ts": timeutil.iso(timeutil.now())}, ensure_ascii=False)
     fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp")
     try:
