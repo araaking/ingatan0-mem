@@ -370,4 +370,8 @@ INGATAN_TEST_MODEL_DIR=~/.ingatan/models python -m pytest tests/search/test_real
 ```
 
 `python -m evals --embeddings local` writes `evals/reports/latest-semantic.md`. Like the
-default run it fails if anything opens a socket.
+default run it fails if anything opens a socket. A scenario marked `xfail_embeddings` is an
+expected failure in this run only, for a limit of the model its reason names
+(`graph-01-dua-lompatan`: a fact the query does not ask about scores just above
+`recall_floor`, so it comes back as a result rather than as a related fact; see
+[evals/README.md](../evals/README.md)).

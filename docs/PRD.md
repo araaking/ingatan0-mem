@@ -104,7 +104,7 @@ Each requirement has one behaviour and one observable result. "Valid fact" means
 
 | ID | Requirement | Tag |
 |---|---|---|
-| FR-1 | The stdio MCP server lists exactly seven tools: `brief`, `recall`, `remember`, `supersede`, `confirm`, `forget`, `history`. No other tool is listed. | W1 |
+| FR-1 | The stdio MCP server lists exactly seven tools: `brief`, `recall`, `remember`, `supersede`, `confirm`, `forget`, `history`. No other tool is listed. As built: eight tools; `retract(id, reason)` withdraws a fact that was never true (`RETRACTION.md`). | W1 |
 | FR-2 | `brief()` returns facts in this section order: global, business, agent. Within each section facts are ordered by use (see FR-31). | W1 |
 | FR-3 | `brief()` output never exceeds the configured token budget. The default budget is 1,000 tokens and the config file can change it. Facts that do not fit stay reachable through `recall`. The harness reports the measured token count of every brief it builds. | W1 |
 | FR-4 | `brief()` states the number of pending proposals. | W1 |
@@ -301,15 +301,15 @@ These were gaps in `DESIGN.md`. The owner decided them on 2026-11-11. Decisions 
 | OQ-5 | Default `tier` | `agent`, the narrowest. | Provisional |
 | OQ-6 | When `use_count` and `last_used` change | When `recall` returns the fact. Appearing in a brief does not count. | Provisional |
 | OQ-7 | What "similar" means in `remember` | The top three FTS matches among valid facts that share at least one entity with the new fact. | Provisional |
-| OQ-8 | How a "possible conflict" pair ends | Two ways. `supersede` when one replaces the other. `confirm` with a reason that names the other fact when both are true. No eighth tool. | Decided |
-| OQ-9 | Changes to `business` and `global` facts | `supersede`: the new fact goes to the proposal queue and the old fact is shown as "check first" at once (FR-59). `confirm`: applied directly and logged (FR-60). `forget`: only through the CLI by the user (FR-61). An agent does not see pending proposals, its own included. | Decided |
+| OQ-8 | How a "possible conflict" pair ends | Two ways. `supersede` when one replaces the other. `confirm` with a reason that names the other fact when both are true. No eighth tool. As built: the eighth tool, `retract` (`RETRACTION.md`), is for a fact that was never true, not for ending a pair; retracting either fact resolves the pair as well. | Decided |
+| OQ-9 | Changes to `business` and `global` facts | `supersede`: the new fact goes to the proposal queue and the old fact is shown as "check first" at once (FR-59). `confirm`: applied directly and logged (FR-60). `forget`: only through the CLI by the user (FR-61). An agent does not see pending proposals, its own included. As built: this queue applies only with `require_approval = true`; by default `supersede` (and `retract`) of a `business`/`global` fact apply at once and are reversible with `ingatan undo` (write-then-undo). | Decided |
 | OQ-10 | How far `confirm` moves `review_after` | By the fact's original interval, counted from now. | Provisional |
 | OQ-11 | Brief token counting and overflow | Tokens are estimated as characters divided by four. Over budget, the least used facts are dropped first. The "check first" section is kept. | Provisional |
 | OQ-12 | Digest offer | Delivered inside the `brief` output. "At most three" counts episodes. | Provisional |
 | OQ-13 | Episode truncation and retention | 2,000 characters per message. Digested episodes are kept for 30 days, then deleted. As built: an undigested (pending) episode is deleted 30 days after it was captured. | Provisional |
 | OQ-14 | Redaction | A fixed pattern list: common key prefixes, JWTs, and `password=`-style assignments. Marker `[redacted]`. No allow-list in the MVP. | Provisional |
 | OQ-15 | What Markdown ingest produces | One document note per heading section. Notes are searchable through `recall` and labelled as document excerpts, not facts (FR-62). They skip the proposal queue because the user ran the command. A changed file replaces its notes. | Decided |
-| OQ-16 | Undo and diff | `undo` works on create, supersede, confirm and proposal approval. It refuses if the fact changed after that entry. `diff` shows one log entry. | Provisional |
+| OQ-16 | Undo and diff | `undo` works on create, supersede, confirm and proposal approval. It refuses if the fact changed after that entry. `diff` shows one log entry. As built: also on `retract` (which reopens the fact), `link`, `unlink`, `pin` and `conflict`. | Provisional |
 | OQ-17 | Forgetting a fact that superseded another | The older fact stays closed and its link points to the content-free entry. Backups the user made earlier are outside Ingatan's control, and the docs say so. | Provisional |
 | OQ-18 | Metric definitions | recall@5: share of scenarios whose expected fact is in the top five results. Stale rate: share of queries that return a closed or past-review fact as current. Leak rate: share of results from outside the caller's scope. Conflict share: computed from the audit log of real sessions. | Provisional |
 | OQ-19 | RAM and latency limits | Measure only. No threshold until the first numbers exist. | Provisional |

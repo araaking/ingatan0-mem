@@ -1,8 +1,11 @@
-# Retraction: a design for tombstones on wrong values
+# Retraction: tombstones for wrong values
 
-Status: **proposal, not built.** [ROADMAP.md](ROADMAP.md) §5 asks for this design to be written
-down and agreed before any code. Nothing here is implemented. The six questions at the end
-are the owner's to answer; everything above them is what the code will do once they are.
+Status: **built.** The roadmap asked for this design to be written down and agreed before
+any code. The owner answered the six questions at the end with their recommendations, and
+the code does what this page says, with the two differences listed under
+[Built differently](#built-differently). Code: `src/ingatan/facts/retract.py`, the check in
+`facts/create.py`, migration `0008_retraction.sql`, undo in `audit/_undo.py`, the approval
+in `proposals`, the MCP tool `retract` and the command `ingatan retract`.
 
 ## The problem
 
@@ -11,13 +14,14 @@ wrong source (an old document, an earlier conversation, an ingested note) and re
 again. Nothing stops it: the new fact is valid, and nobody is told that this exact statement
 was already withdrawn once.
 
-What exists today does not cover it:
+The other operations do not cover it:
 
 - `forget` removes the fact and every trace of it. That is its job, and it means the memory
   cannot know the statement was ever there.
 - `supersede(old, new)` closes the old fact and points it at the new one. A later `remember`
   of the old text creates a fresh valid fact. If it shares an entity and enough words with
-  the new one it is flagged `possible conflict`; otherwise it is simply saved.
+  the new one it is flagged `possible conflict`; otherwise it is simply saved (with one
+  sentence saying it was replaced, see question 5).
 - `ingatan undo` of a `create` closes the fact. It carries no reason and no later `remember`
   looks at it.
 
@@ -26,20 +30,25 @@ What exists today does not cover it:
 A separate operation on a fact that **stays in the file**: "this was recorded, and it was
 never true". It is not a softer `forget` and shares no code with it.
 
-`facts.retract(ctx, fact_id, reason)`:
+`facts.retract(ctx, fact_id, reason, *, by_user=False)`:
 
-1. requires a non-empty `reason` (redacted like any text), as `confirm` does;
+1. requires a non-empty `reason` (redacted like any text, at most 2,000 characters), as
+   `confirm` does;
 2. closes the fact (`valid_to = now`) and sets two new columns, `retracted_at` and
-   `retract_reason`, in one transaction;
+   `retract_reason`, in one transaction. Only an open fact can be retracted: a superseded,
+   expired or already retracted one is refused;
 3. resolves the fact's open conflict pairs (resolution `retract`): a withdrawn fact
    contradicts nothing any more;
 4. writes one log entry with a new op, `retract`, whose `before` holds the old `valid_to`.
 
 `ingatan undo` of that entry clears both columns, restores `valid_to` and reopens the pairs
-it resolved, the way undoing a `supersede` does today. So a retraction made by mistake is
-taken back like any other change.
+it resolved, the way undoing a `supersede` does. So a retraction made by mistake is taken
+back like any other change. A retraction applied by approving a proposal puts that proposal
+back in the queue, and the fact shows `check first` again until it is decided. While the
+fact is retracted, its earlier entries (its `create`) cannot be undone: the `retract` entry
+came later.
 
-Schema, as the next free migration:
+Schema, migration `0008_retraction.sql`:
 
 ```sql
 ALTER TABLE facts ADD COLUMN retracted_at TEXT;
@@ -57,28 +66,35 @@ tombstone can never be how a forgotten fact is remembered.
 
 With the tombstone being the row, there is nothing to get wrong: `forget` deletes the row
 (with `secure_delete` on, the FTS entries, the vector, the queue row and the log content
-going with it, as today), and the tombstone is gone because it never was anything else.
-After a `forget`, the same text can be remembered again and nothing says it was ever there.
+going with it), and the tombstone is gone because it never was anything else. A retraction
+still waiting for approval holds the reason in its proposal; `forget` empties that proposal
+and rejects it. After a `forget`, the same text can be remembered again and nothing says it
+was ever there.
 
 ## What a later `remember` does
 
-Before the repeat check that `remember` already makes, it looks for a retracted fact that
-says the same thing:
+Before the repeat check that `remember` already makes, and again under the write lock, it
+looks for a retracted fact that says the same thing:
 
 - same `text_key` (the text with case, spacing and trailing punctuation ignored),
 - same set of entities, same tier and category,
 - visible to the caller, with the visibility clause every query uses.
 
-That is exactly the test `_find_duplicate` applies to open facts, pointed at retracted ones.
-One index lookup, whatever the size of the store.
+That is exactly the test `_find_duplicate` applies to open facts, pointed at retracted ones
+(its `state` argument: `open`, `retracted` or `superseded`). One index lookup, whatever the
+size of the store. `withdrawn_statement(ctx, text, ...)` makes the same lookup for a caller
+that wants to know before it writes: the dry run of `ingatan import`, which counts such a
+record as "retracted before".
 
-If one is found, nothing is saved, and the result says so:
+If one is found, nothing is saved, as a fact or as a proposal, and the result says so:
 
 > Not saved. This was recorded before and withdrawn on 2026-11-20: "the supplier confirmed
 > the old price list was wrong" (f_3a9c…). If it is true after all, tell the user.
 
 `RememberResult.fact_id` and `proposal_id` are both `None`, and `similar` names the retracted
-fact, so the caller has an id to show.
+fact with the status `retracted`, so the caller has an id to show. An episode passed with
+`episode=<id>` is marked processed as it would be for a saved fact: what it said has been
+answered.
 
 ### Why the match is exact
 
@@ -107,10 +123,13 @@ the case this catches. An agent that rewords it does not get caught.
 - `recall(include_closed=true)` returns it with the status `retracted` (a third closed
   status beside `superseded` and `expired`), so the eval's stale check keeps working: a
   retracted fact shown as anything else is a stale result.
+- `recall(as_of=...)` never returns it (see [Built differently](#built-differently)).
 - `history(id)` shows `create` and then `retract` with its reason. `history(entity)` lists
   it with the entity's other facts.
 - `brief` never shows it.
-- `ingatan log` and `ingatan diff` show the entry like any other.
+- `ingatan log` and `ingatan diff` show the entry like any other (`log` sums it up as
+  "never true: " and the reason). `ingatan proposals list` shows a queued retraction as
+  "would retract f_…".
 
 ## What this deliberately leaves out
 
@@ -121,7 +140,10 @@ the case this catches. An agent that rewords it does not get caught.
 - **Nothing crosses a business.** The lookup runs in the caller's business file and
   `global.db`, like every other query.
 
-## How it will be tested
+## How it is tested
+
+`tests/facts/test_retract.py`, `tests/mcp/test_retract_tool.py`,
+`tests/cli/test_retract_command.py` and one eval scenario:
 
 - `retract` closes the fact, sets both columns, resolves its pairs, writes one entry; a
   missing reason is refused; a closed fact cannot be retracted twice.
@@ -131,47 +153,63 @@ the case this catches. An agent that rewords it does not get caught.
 - `undo` of a `retract` reopens the fact and its pairs, and the text can then be remembered
   as a repeat of the open fact.
 - `forget` of a retracted fact leaves no byte of its text or its reason in either database
-  file or its WAL (the byte-scan of `tests/facts/test_forget.py`), and the same text is then
-  saved without a word.
+  file or its WAL (a byte scan like the one in `tests/facts/test_forget.py`), also when the
+  retraction was approved from the queue, and the same text is then saved without a word.
 - `recall(include_closed=true)` shows `retracted`; default `recall` and `brief` do not show
   the fact.
-- Eval: a new category `retract` and `evals/scenarios/retract-01-nilai-salah-kembali.json`:
+- Eval: the category `retract` and `evals/scenarios/retract-01-nilai-salah-kembali.json`:
   a wrong price is remembered, retracted, and remembered again a week later by an agent that
-  reads the same source. The scenario needs two additions to the format: an op `retract`,
-  and on `remember` the expectation `expect_not_saved`.
+  reads the same source. The format gained an op `retract` and, on `remember`, the
+  expectation `expect_not_saved` ([evals/README.md](../evals/README.md)).
 
-## Questions for the owner
+## The owner's answers
 
-Each has a recommendation. The design above assumes the recommendations.
+Each question had a recommendation, and each recommendation was taken.
 
-1. **Refuse, or save and warn?** The roadmap says the later `remember` is "answered with
+1. **Refuse, or save and warn?** The roadmap said the later `remember` is "answered with
    'this was recorded before and withdrawn' instead of being saved silently". That allows
-   both. *Recommended: refuse.* A fact that is saved with a warning is valid, is recalled,
-   and the warning is read once by an agent and then gone.
+   both. *Answer: refuse.* A fact that is saved with a warning is valid, is recalled, and the
+   warning is read once by an agent and then gone.
 
 2. **How does a statement come back when it turns out to be true after all?** With a refusal
-   there must be a way. *Recommended: only the user, by `ingatan undo` of the retraction.*
-   An override parameter on `remember` would be used by exactly the agent this is meant to
-   stop: it reads the wrong source, is told no, and tries again with the flag.
+   there must be a way. *Answer: only the user, by `ingatan undo` of the retraction.*
+   `remember` has no override parameter: it would be used by exactly the agent this is meant
+   to stop, which reads the wrong source, is told no, and tries again with the flag.
 
-3. **Who may retract?** *Recommended: the rule `supersede` follows.* An agent retracts its own
+3. **Who may retract?** *Answer: the rule `supersede` follows.* An agent retracts its own
    `agent`-tier facts. For `business` and `global` facts it retracts directly in the default
-   write-then-undo mode, and queues the change for approval when `require_approval` is on.
-   The user retracts anything from the CLI.
+   write-then-undo mode, and queues the retraction as a proposal when `require_approval` is
+   on: the fact shows `check first` until the user decides, approving applies the
+   retraction, and rejecting leaves the fact open. A queued retraction and a queued
+   `supersede` of the same fact exclude each other: the second is refused until the first
+   is decided. The user retracts anything from the CLI, at once in either mode:
+   `ingatan retract <fact_id> --reason TEXT [--yes] [--agent NAME] [--business NAME]` shows
+   the fact and asks first unless `--yes` is given.
 
-4. **An eighth MCP tool, or CLI only?** Today there are seven tools and the README says so.
-   *Recommended: an eighth tool, `retract(fact_id, reason)`.* The person who notices a wrong
-   value usually says so to an agent in a conversation. If the agent has no tool for it, it
-   will reach for `forget` (which destroys the evidence, and works only on its own facts) or
-   leave the fact standing. The cost is one more tool description in every session's
-   context and a README that says eight.
+4. **An eighth MCP tool, or CLI only?** There were seven tools. *Answer: an eighth tool,
+   `retract(id, reason)`,* in the single-business and the multi-business server (which adds
+   `business`). `reason` is required; the schema bounds it to 2,000 characters and `id` to
+   64, as for `confirm`. The person who notices a wrong value usually says so to an agent in
+   a conversation. Without a tool for it, the agent would reach for `forget` (which destroys
+   the evidence, and works only on its own facts) or leave the fact standing. The cost is one
+   more tool description in every session's context.
 
 5. **Should a superseded text get a note as well?** `supersede` means "was true, then
-   changed", and values do go back to what they were, so refusing would be wrong.
-   *Recommended: save it as today, and add one sentence to the result:* "the same statement
-   was replaced by f_… on DATE". It costs one more index lookup per `remember` and no
-   schema change. It can also be left out of the first version entirely.
+   changed", and values do go back to what they were, so refusing would be wrong. *Answer:
+   save it as before, and add one sentence to the result:* "The same statement was replaced
+   by f_… on DATE." It costs one more index lookup per `remember` and no schema change.
 
 6. **Is the status name `retracted` right, and should the reason be shown in `recall`?**
-   *Recommended: `retracted`, and the reason only in `history`,* so that a closed fact's line
-   in `recall(include_closed=true)` stays one line.
+   *Answer: `retracted`, and the reason only in `history`,* so that a closed fact's line in
+   `recall(include_closed=true)` stays one line.
+
+## Built differently
+
+- **Time travel.** The design did not say what `recall(as_of=...)` does with a retracted
+  fact. It never returns it: a superseded fact was valid until it was replaced, but a
+  retracted fact was never true, so it was valid at no moment (`is_valid_sql` adds
+  `retracted_at IS NULL` for a time-travel query).
+- **`--agent` on the CLI.** "The user retracts anything from the CLI" needs a way to reach
+  another agent's private facts: the CLI opens the configured agent's context, so
+  `ingatan retract` takes `--agent NAME`, as `log`, `diff`, `undo` and `forget` do. The
+  visibility filter itself is not weakened.

@@ -1,7 +1,7 @@
 # Set up Ingatan in Hermes Agent
 
 Two pieces: a memory-provider plugin (captures turns, puts the brief in the system prompt)
-and the MCP server (the seven tools). Hermes allows one external memory provider at a time;
+and the MCP server (the eight tools). Hermes allows one external memory provider at a time;
 Ingatan takes that slot. The built-in `MEMORY.md` / `USER.md` memory stays on. The MCP server
 does not use the slot, so Ingatan keeps working through MCP alone if you ever switch provider.
 
@@ -101,7 +101,7 @@ mcp_servers:
     enabled: true
 ```
 
-If one Hermes agent works across several businesses and you want a single MCP server (7 tools instead of 7 × N), replace `INGATAN_BUSINESS` with a comma-separated `INGATAN_BUSINESSES` allowlist:
+If one Hermes agent works across several businesses and you want a single MCP server (8 tools instead of 8 × N), replace `INGATAN_BUSINESS` with a comma-separated `INGATAN_BUSINESSES` allowlist:
 
 ```yaml
 mcp_servers:
@@ -124,13 +124,14 @@ the file is YAML, and Ingatan carries no YAML parser to merge into it safely.
 
 Apply with `/reload-mcp` and test with `hermes mcp test ingatan`. The tools appear with a
 prefix: `mcp_ingatan_brief`, `mcp_ingatan_recall`, `mcp_ingatan_remember`,
-`mcp_ingatan_supersede`, `mcp_ingatan_confirm`, `mcp_ingatan_forget`, `mcp_ingatan_history`.
+`mcp_ingatan_supersede`, `mcp_ingatan_confirm`, `mcp_ingatan_retract`, `mcp_ingatan_forget`,
+`mcp_ingatan_history`.
 The plugin and the server must use the same business, agent and data folder: the plugin writes
 episodes, the server's `brief` and `remember(..., episode=<id>)` read and close them.
 
 ## What the plugin does (hybrid)
 
-The provider adds no tools — the seven tools come from the MCP server,
+The provider adds no tools — the eight tools come from the MCP server,
 so Ingatan stays usable from any MCP client, not only Hermes:
 
 - `sync_turn(user_content, assistant_content, ...)`: records one episode (redacted, cut at
