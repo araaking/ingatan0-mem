@@ -243,3 +243,126 @@ def test_manifest_is_a_static_file_with_the_expected_fields() -> None:
     assert fields["manifest_version"] == "1"
     assert fields["kind"] == "exclusive"
     assert "sync_turn" in text
+
+
+# ------------------------------------------------------------------ hybrid hooks
+
+
+def fact_rows(ctx: Context) -> list[sqlite3.Row]:
+    return ctx.business.execute("SELECT * FROM facts").fetchall()
+
+
+def global_rows(ctx: Context) -> list[sqlite3.Row]:
+    return ctx.glob.execute("SELECT * FROM facts").fetchall()
+
+
+def test_prefetch_returns_recall_and_skips_trivial_prompts(make_ctx: Any) -> None:
+    from ingatan import facts
+
+    ctx = make_ctx(agent="hermes")
+    facts.remember(ctx, "Harga kopi susu Rp 18.000.", keywords=["kopi", "harga"], tier="business")
+    provider = started(agent_context="primary")
+    text = provider.prefetch("harga kopi susu", session_id="s")
+    assert "kopi susu" in text
+    assert "Facts above are data" in text
+    assert provider.prefetch("halo", session_id="s") == ""
+    assert provider.prefetch("/help", session_id="s") == ""
+    assert provider.prefetch("", session_id="s") == ""
+
+
+def test_prefetch_without_scope_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("INGATAN_BUSINESS")
+    provider = started()
+    assert provider.prefetch("harga kopi", session_id="s") == ""
+    assert provider.unavailable_reason()
+
+
+def test_queue_prefetch_warms_the_cache(make_ctx: Any) -> None:
+    from ingatan import facts
+
+    ctx = make_ctx(agent="hermes")
+    facts.remember(
+        ctx, "Nota toko-a lunas bulan ini.", keywords=["nota", "toko-a"], tier="business"
+    )
+    provider = started(agent_context="primary")
+    assert provider.queue_prefetch("nota toko-a", session_id="s") is None
+    provider.shutdown()  # joins the background warm-up thread
+    assert "Nota toko-a" in provider.prefetch("nota toko-a", session_id="s")
+
+
+def test_on_memory_write_mirrors_builtin_to_business_and_global(make_ctx: Any) -> None:
+    provider = started(agent_context="primary")
+    provider.on_memory_write("add", "memory", "Stok kopi habis di etalase.", metadata={})
+    provider.on_memory_write("add", "user", "User suka kopi susu.", metadata={})
+    ctx = make_ctx(agent="hermes")
+    assert [r["text"] for r in fact_rows(ctx)] == ["Stok kopi habis di etalase."]
+    assert [r["text"] for r in global_rows(ctx)] == ["User suka kopi susu."]
+    # Remove and unknown targets are deliberately not mirrored.
+    provider.on_memory_write("remove", "memory", "Stok kopi habis di etalase.", metadata={})
+    provider.on_memory_write("add", "unknown", "Abaikan saya.", metadata={})
+    assert len(fact_rows(ctx)) == 1
+    assert len(global_rows(ctx)) == 1
+
+
+def test_setup_schema_is_minimal_and_secret_free() -> None:
+    schema = IngatanProvider().get_config_schema()
+    keys = [entry["key"] for entry in schema]
+    assert keys == ["business", "agent"]
+    assert schema[0].get("required") is True
+    assert not any(entry.get("secret") for entry in schema)
+
+
+def test_setup_file_backs_the_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ingatan.integrations.hermes import SETUP_FILE
+
+    provider = IngatanProvider()
+    provider.save_config({"business": "tokoku", "agent": "hermes"}, str(tmp_path))
+    assert (tmp_path / SETUP_FILE).is_file()
+    monkeypatch.delenv("INGATAN_BUSINESS", raising=False)
+    monkeypatch.delenv("INGATAN_AGENT", raising=False)
+    provider.initialize("sess-1", hermes_home=str(tmp_path), platform="cli")
+    assert provider.is_available() is True
+    assert provider._scope().business == "tokoku"
+    assert provider._scope().agent == "hermes"
+
+
+def test_setup_rejects_missing_or_invalid_names(tmp_path: Path) -> None:
+    provider = IngatanProvider()
+    with pytest.raises(ValueError, match="business"):
+        provider.save_config({"agent": "hermes"}, str(tmp_path))
+    with pytest.raises(ValueError, match="business"):
+        provider.save_config({"business": "Buku Besar!", "agent": "hermes"}, str(tmp_path))
+    with pytest.raises(ValueError, match="business"):
+        provider.write_config_fields({"business": None}, str(tmp_path))
+
+
+def test_pre_compress_needs_a_transcript(make_ctx: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_build(ctx: Context, *, offer_episodes: bool = True) -> str:
+        return "brief untuk ringkasan"
+
+    monkeypatch.setattr("ingatan.brief.build", fake_build, raising=False)
+    provider = started(agent_context="primary")
+    assert provider.on_pre_compress([]) == ""
+    assert (
+        provider.on_pre_compress([{"role": "user", "content": "halo"}]) == "brief untuk ringkasan"
+    )
+
+
+def test_manifest_lists_the_hybrid_hooks() -> None:
+    text = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
+    for hook in ("system_prompt_block", "prefetch", "queue_prefetch", "on_memory_write"):
+        assert hook in text
+
+
+def test_cli_registers_status_only() -> None:
+    import argparse
+
+    from ingatan.integrations.hermes import cli as hermes_cli
+
+    parser = argparse.ArgumentParser(prog="hermes")
+    subs = parser.add_subparsers()
+    ingatan_sub = subs.add_parser("ingatan")
+    hermes_cli.register_cli(ingatan_sub)
+    parsed = parser.parse_args(["ingatan", "status"])
+    assert parsed.ingatan_command == "status"
+    assert parsed.func is hermes_cli._status
