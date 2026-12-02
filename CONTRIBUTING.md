@@ -67,6 +67,7 @@ of importing upward. `mcp` and `cli` stay thin: no business logic that a test of
 | `src/ingatan/integrations/hermes/` | Hermes memory-provider plugin and `plugin.yaml` | `tests/integrations/test_hermes_plugin.py` |
 | `evals/` | Harness (`runner.py`, `driver.py`, `metrics.py`, `report.py`, `netguard.py`), scenarios, reports. Not shipped in the wheel | `tests/evals/` |
 | `scripts/measure_ram.py` | RAM measurement, appends to `docs/RAM.md` | none (run by hand) |
+| `scripts/render_eval_charts.py` | Draws the README eval charts in `assets/` from `evals/reports/latest.md` | `tests/test_eval_charts.py` |
 | `.github/workflows/` | `ci.yml` (checks and clean-install job), `release.yml` (PyPI on a `v*` tag) | the workflows themselves |
 | `docs/` | Design, PRD, plan, architecture, setup guides, findings | none |
 
@@ -89,7 +90,8 @@ steps and the checks are in [evals/README.md](evals/README.md).
 4. If it fails because of real product behaviour, keep it and add an `"xfail"` reason. Do not weaken
    it. A scenario that fails the leak check always fails the run.
 5. Run `python -m evals` without a filter and commit the new `evals/reports/latest.md`, then update
-   any README number that changed.
+   any README number that changed and redraw the charts with `python scripts/render_eval_charts.py`
+   (`tests/test_eval_charts.py` fails while they are out of date).
 
 ## Add an incident scenario
 

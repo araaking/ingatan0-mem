@@ -335,7 +335,7 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 ### Angka terukur
 
-Sumber: [evals/reports/latest.md](evals/reports/latest.md) (dijalankan 2026-11-28, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (dijalankan 2026-11-23), [docs/RAM.md](docs/RAM.md), dan [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
+Sumber: [evals/reports/latest.md](evals/reports/latest.md) (dijalankan 2026-12-02, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (dijalankan 2026-11-23), [docs/RAM.md](docs/RAM.md), dan [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
 
 Eval berisi 53 skenario berbahasa Indonesia (46 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Kolom model lokal berasal dari run sebelum skenario `usage`, `graph`, dan insiden terbaru ditambahkan; jalankan ulang `python -m evals --embeddings local` di mesin yang punya modelnya. Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), dan [CHANGELOG.md](CHANGELOG.md).
 
@@ -346,6 +346,50 @@ Eval berisi 53 skenario berbahasa Indonesia (46 berbasis pola + 7 skenario insid
 | Stale rate | 0,0% dari 81 pemeriksaan recall | 0,0% dari 74 pemeriksaan recall | di bawah 5% |
 | Leak rate | 0,0% (0 dari 114 hasil) | 0,0% (0 dari 111 hasil) | 0 |
 | Token per brief | rata-rata 77, maksimum 243 dari 21 brief | rata-rata 65, maksimum 260 dari 20 brief | sekitar 1.000 |
+
+Pemeriksaan kode, dijalankan 2026-12-02 di Linux dengan Python 3.13 (perintahnya ada di [Pengembangan](#id-pengembangan)):
+
+| Pemeriksaan | Hasil |
+|---|---|
+| Test (`pytest`) | 1.536 lulus, 5 dilewati (kelimanya butuh model embedding lokal) |
+| Lint dan format (`ruff check`, `ruff format --check`) | bersih |
+| Type check (`pyright`) | 0 error, 0 peringatan |
+| Eval (`python -m evals`) | 52 lulus, 1 dilewati, 0 gagal; 0 percobaan jaringan |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/eval-scenarios-dark.svg">
+  <img src="assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori. Lulus semua: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, graph 1. Dilewati: semantic 1.">
+</picture>
+
+<details>
+<summary>Data grafik: skenario per kategori</summary>
+
+| Kategori | Skenario | Pola | Insiden | Lulus | Dilewati |
+|---|---|---|---|---|---|
+| inflection | 8 | 8 | 0 | 8 | 0 |
+| brief | 6 | 4 | 2 | 6 | 0 |
+| conflict | 5 | 3 | 2 | 5 | 0 |
+| proposal | 5 | 5 | 0 | 5 | 0 |
+| leak-agent | 4 | 4 | 0 | 4 | 0 |
+| leak-business | 4 | 4 | 0 | 4 | 0 |
+| partial-word | 4 | 3 | 1 | 4 | 0 |
+| stale | 4 | 4 | 0 | 4 | 0 |
+| forget | 3 | 3 | 0 | 3 | 0 |
+| supersede | 3 | 3 | 0 | 3 | 0 |
+| usage | 3 | 2 | 1 | 3 | 0 |
+| noise | 2 | 1 | 1 | 2 | 0 |
+| graph | 1 | 1 | 0 | 1 | 0 |
+| semantic | 1 | 1 | 0 | 0 | 1 |
+| **Total** | **53** | **46** | **7** | **52** | **1** |
+
+</details>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/eval-briefs-dark.svg">
+  <img src="assets/eval-briefs-light.svg" width="720" alt="Grafik batang ukuran tiap brief sebagai porsi dari anggaran tokennya. Tiga brief dengan anggaran ketat memakai 81%, 77%, dan 52% anggarannya; 18 brief lainnya memakai kurang dari 16% dari anggaran 1.000 token. Tidak ada yang melebihi anggaran.">
+</picture>
+
+Angka tiap brief (token dan anggarannya) ada di tabel *Briefs measured* di [evals/reports/latest.md](evals/reports/latest.md). Kedua grafik digambar oleh `scripts/render_eval_charts.py` dari laporan itu; sebuah test gagal bila grafik tertinggal dari laporannya.
 
 Ekstraksi fakta opsional (`ingatan extract`) **belum diukur**: `python -m evals.extraction` menghitung berapa bagian dari fakta hasil ekstraksi yang benar, berapa yang salah, dan berapa yang tidak ada di daftar jawaban (bisa benar, bisa karangan: penilainya tidak bisa membedakan), pada 7 kasus dengan jawaban yang sudah diketahui, tetapi butuh model yang kamu atur di `[llm]`. Sampai ada laporan di `evals/reports/latest-extraction.md`, README ini tidak menyebut angka apa pun untuknya.
 
@@ -398,7 +442,7 @@ src/ingatan/
 evals/           harness dan 53 skenario
 tests/           satu folder per modul
 docs/            desain, PRD, rencana, kontrak, embedding, RAM, panduan setup
-scripts/         pengukuran: RAM, kecepatan, kalibrasi embedding
+scripts/         pengukuran: RAM, kecepatan, kalibrasi embedding; grafik eval
 ```
 
 <a id="id-pengembangan"></a>
@@ -412,6 +456,7 @@ uv run ruff check .
 uv run ruff format --check .
 uv run python -m pyright
 uv run python -m evals
+uv run python scripts/render_eval_charts.py
 ```
 
 Peta modul, aturan lapisan, cara menambah skenario eval, dan cara menambah migrasi ada di [CONTRIBUTING.md](CONTRIBUTING.md). Dokumen lain: [DESIGN](docs/DESIGN.md) (alasan), [PRD](docs/PRD.md) (persyaratan), [PLAN](docs/PLAN.md) (tugas), [ARCHITECTURE](docs/ARCHITECTURE.md) (kontrak), [HOOK_FINDINGS](docs/HOOK_FINDINGS.md), [evals/README](evals/README.md).
@@ -719,7 +764,7 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 ### Measured numbers
 
-Sources: [evals/reports/latest.md](evals/reports/latest.md) (run on 2026-11-28, no LLM, no network) and [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (run on 2026-11-23), [docs/RAM.md](docs/RAM.md) and [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
+Sources: [evals/reports/latest.md](evals/reports/latest.md) (run on 2026-12-02, no LLM, no network) and [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (run on 2026-11-23), [docs/RAM.md](docs/RAM.md) and [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
 
 The eval contains 53 scenarios in Indonesian (46 pattern-based + 7 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. The local-model column is from a run made before the `usage`, `graph`, and recent incident scenarios were added; run `python -m evals --embeddings local` again on a machine that has the model. These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [CHANGELOG.md](CHANGELOG.md).
 
@@ -730,6 +775,50 @@ The eval contains 53 scenarios in Indonesian (46 pattern-based + 7 anonymized in
 | Stale rate | 0.0% over 81 recall checks | 0.0% over 74 recall checks | under 5% |
 | Leak rate | 0.0% (0 of 114 results) | 0.0% (0 of 111 results) | 0 |
 | Tokens per brief | mean 77, max 243 over 21 briefs | mean 65, max 260 over 20 briefs | about 1,000 |
+
+Code checks, run on 2026-12-02 on Linux with Python 3.13 (the commands are under [Development](#en-development)):
+
+| Check | Result |
+|---|---|
+| Tests (`pytest`) | 1,536 pass, 5 skipped (all five need the local embedding model) |
+| Lint and format (`ruff check`, `ruff format --check`) | clean |
+| Type check (`pyright`) | 0 errors, 0 warnings |
+| Evals (`python -m evals`) | 52 pass, 1 skipped, 0 fail; 0 network attempts |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/eval-scenarios-dark.svg">
+  <img src="assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category. All pass: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, graph 1. Skipped: semantic 1.">
+</picture>
+
+<details>
+<summary>Chart data: scenarios per category</summary>
+
+| Category | Scenarios | Pattern | Incident | Pass | Skipped |
+|---|---|---|---|---|---|
+| inflection | 8 | 8 | 0 | 8 | 0 |
+| brief | 6 | 4 | 2 | 6 | 0 |
+| conflict | 5 | 3 | 2 | 5 | 0 |
+| proposal | 5 | 5 | 0 | 5 | 0 |
+| leak-agent | 4 | 4 | 0 | 4 | 0 |
+| leak-business | 4 | 4 | 0 | 4 | 0 |
+| partial-word | 4 | 3 | 1 | 4 | 0 |
+| stale | 4 | 4 | 0 | 4 | 0 |
+| forget | 3 | 3 | 0 | 3 | 0 |
+| supersede | 3 | 3 | 0 | 3 | 0 |
+| usage | 3 | 2 | 1 | 3 | 0 |
+| noise | 2 | 1 | 1 | 2 | 0 |
+| graph | 1 | 1 | 0 | 1 | 0 |
+| semantic | 1 | 1 | 0 | 0 | 1 |
+| **Total** | **53** | **46** | **7** | **52** | **1** |
+
+</details>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/eval-briefs-dark.svg">
+  <img src="assets/eval-briefs-light.svg" width="720" alt="Bar chart of each brief's size as a share of its token budget. The three briefs with tight budgets use 81%, 77% and 52% of them; the other 18 use under 16% of a 1,000-token budget. None is over budget.">
+</picture>
+
+The figures for each brief (tokens and budget) are in the *Briefs measured* table of [evals/reports/latest.md](evals/reports/latest.md). Both charts are drawn by `scripts/render_eval_charts.py` from that report; a test fails when a chart falls behind it.
 
 The optional fact extraction (`ingatan extract`) is **not measured yet**: `python -m evals.extraction` counts how much of what a model extracts is correct, how much is wrong, and how much is not on the list of answers (true or invented: the judge cannot tell), on 7 cases with a known answer, but it needs the model you configure under `[llm]`. Until there is a report in `evals/reports/latest-extraction.md`, this README states no figure for it.
 
@@ -782,7 +871,7 @@ src/ingatan/
 evals/           harness and 53 scenarios
 tests/           one folder per module
 docs/            design, PRD, plan, contract, embeddings, RAM, setup guides
-scripts/         measurements: RAM, speed, embedding calibration
+scripts/         measurements: RAM, speed, embedding calibration; eval charts
 ```
 
 <a id="en-development"></a>
@@ -796,6 +885,7 @@ uv run ruff check .
 uv run ruff format --check .
 uv run python -m pyright
 uv run python -m evals
+uv run python scripts/render_eval_charts.py
 ```
 
 The module map, the layering rule, how to add an eval scenario and how to add a migration are in [CONTRIBUTING.md](CONTRIBUTING.md). Other documents: [DESIGN](docs/DESIGN.md) (why), [PRD](docs/PRD.md) (requirements), [PLAN](docs/PLAN.md) (tasks), [ARCHITECTURE](docs/ARCHITECTURE.md) (contract), [HOOK_FINDINGS](docs/HOOK_FINDINGS.md), [evals/README](evals/README.md).
