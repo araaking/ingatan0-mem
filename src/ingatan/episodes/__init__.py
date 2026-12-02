@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
-from ingatan import timeutil
+from ingatan import audit, timeutil
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.redact import redact
@@ -24,9 +25,12 @@ __all__ = [
     "Episode",
     "capture",
     "count_failure",
+    "find",
+    "forget",
     "left_out",
     "mark_processed",
     "offer",
+    "parse_episode_id",
     "pending",
     "purge",
     "record",
@@ -235,3 +239,52 @@ def purge(ctx: Context) -> int:
             {"agent": ctx.scope.agent, "cutoff": cutoff},
         )
     return cursor.rowcount
+
+
+# ---- forgetting one episode (the user, through the CLI) ------------------------------------
+
+_EPISODE_ID = re.compile(r"e_([1-9][0-9]{0,18})")
+
+
+def parse_episode_id(value: str) -> int | None:
+    """The number in an episode id such as `e_17`, or None when `value` is not one."""
+    match = _EPISODE_ID.fullmatch(value.strip())
+    return int(match.group(1)) if match else None
+
+
+def find(ctx: Context, episode_id: int) -> Episode | None:
+    """One episode of this business, whichever agent captured it (for the user)."""
+    row = ctx.business.execute("SELECT * FROM episodes WHERE id = ?", (episode_id,)).fetchone()
+    return None if row is None else _episode(row)
+
+
+def forget(ctx: Context, episode_id: int) -> Episode | None:
+    """Delete one captured turn of this business for good, whichever agent captured it.
+
+    For the user only (the CLI): an agent's own turns are retired by `offer` and `purge`.
+    The row is deleted with `secure_delete` on, one content-free `forget` entry is written
+    (an episode's text is never copied into the log or a search index), and the write-ahead
+    log is checkpointed so no page image of the text stays on disk. Returns the episode that
+    was deleted, or None when there was none with that id.
+    """
+    # Imported here, not at the top: the capture hook imports this module on every turn and
+    # has no use for `facts` (which sits below this module, so the import is allowed).
+    from ingatan.facts.forget import purge_freed_bytes
+
+    episode = find(ctx, episode_id)
+    if episode is None:
+        return None
+    with transaction(ctx.business):
+        ctx.business.execute("DELETE FROM episodes WHERE id = ?", (episode_id,))
+        audit.write(
+            ctx.business,
+            agent=ctx.scope.agent,
+            op="forget",
+            fact_id=f"e_{episode_id}",
+            tier="business",
+            owner=episode.agent,
+            before=None,
+            after=None,
+        )
+    purge_freed_bytes(ctx.business, "The episode")
+    return episode
