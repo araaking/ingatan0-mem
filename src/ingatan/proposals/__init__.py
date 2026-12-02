@@ -1,7 +1,7 @@
 """The proposal queue: business and global facts wait here until the user decides.
 
-`pending`, `approve` and `reject` are for the CLI only. The MCP layer never calls them,
-and an agent never sees a pending proposal (OQ-9).
+`pending`, `approve`, `reject` and `purge` are for the CLI only. The MCP layer never calls
+them, and an agent never sees a pending proposal (OQ-9).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts import RELATIONS, create_fact, link_facts
 from ingatan.facts._util import is_closed, new_id, now_iso, resolve_conflicts
+from ingatan.facts.forget import purge_freed_bytes
 from ingatan.scope import Context, find_fact
 from ingatan.search import embed as embed_store
 from ingatan.search import similar_facts
@@ -26,6 +27,8 @@ __all__ = [
     "approve_all",
     "pending",
     "pending_count",
+    "purge",
+    "purge_rejected",
     "reject",
     "reject_all",
     "skipped_links",
@@ -92,6 +95,19 @@ def _load_pending(ctx: Context, proposal_id: str) -> tuple[sqlite3.Connection, s
     raise NotFoundError(f"No proposal {proposal_id}.")
 
 
+def _claim(conn: sqlite3.Connection, proposal_id: str) -> None:
+    """Check, under the write lock, that the proposal is still pending.
+
+    `_load_pending` looked before the lock was taken; another process may have approved or
+    rejected the proposal since. Deciding it twice would create the fact twice.
+    """
+    row = conn.execute("SELECT status FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+    if row is None:
+        raise NotFoundError(f"No proposal {proposal_id}.")
+    if row["status"] != "pending":
+        raise ValidationError(f"Proposal {proposal_id} is already {row['status']}.")
+
+
 def approve(ctx: Context, proposal_id: str) -> str:
     """Create the proposed fact in its tier (or retire a superseded fact). Returns the fact id.
 
@@ -152,6 +168,7 @@ def approve(ctx: Context, proposal_id: str) -> str:
             wanted_links.append((target_id, relation))
 
     with transaction(ctx.business), transaction(conn):
+        _claim(conn, proposal_id)
         fields: dict[str, Any] = dict(proposal.payload)
         fields.pop("origin_fact", None)
         fields.pop("links", None)
@@ -230,9 +247,22 @@ def skipped_links(ctx: Context, fact_id: str) -> list[str]:
 def _approve_retire(
     ctx: Context, conn: sqlite3.Connection, proposal: Proposal, retire_to: str, now: str
 ) -> str:
-    """Approve a retire-only supersede proposal pointing to an already-valid shared fact."""
+    """Approve a retire-only supersede proposal pointing to an already-valid shared fact.
+
+    The fact to keep must still exist and be open when the proposal is approved. Otherwise
+    approving would point the retired fact at a fact that is gone, or close the last fact
+    of a cycle (retire A for B, then B for A), after which neither is valid.
+    """
     target = proposal.supersedes
     with transaction(ctx.business), transaction(conn):
+        _claim(conn, proposal.id)
+        keep = conn.execute("SELECT * FROM facts WHERE id = ?", (retire_to,)).fetchone()
+        if keep is None or is_closed(keep):
+            state = "no longer exists" if keep is None else "is closed"
+            raise ValidationError(
+                f"Proposal {proposal.id} would retire {target} in favour of {retire_to}, "
+                f"which {state}. Reject it with `ingatan proposals reject {proposal.id}`."
+            )
         extra: dict[str, Any] = {"proposal_id": proposal.id, "retire_only": True, "id": retire_to}
         affects: list[str] = []
         if target is not None:
@@ -306,8 +336,10 @@ def reject(ctx: Context, proposal_id: str) -> None:
     """Throw a proposal away. The fact it wanted to replace loses its 'check first' mark."""
     conn, row = _load_pending(ctx, proposal_id)
     now = now_iso()
-    target = row["supersedes"]
     with transaction(conn):
+        _claim(conn, proposal_id)
+        row = conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+        target = row["supersedes"]
         conn.execute(
             "UPDATE proposals SET status = 'rejected', decided_at = ? WHERE id = ?",
             (now, proposal_id),
@@ -330,3 +362,76 @@ def reject(ctx: Context, proposal_id: str) -> None:
             before={"status": "pending", "supersedes": target, "pending_proposal": proposal_id},
             after={"status": "rejected", "pending_proposal": None, "affects": affects},
         )
+
+
+def _find(ctx: Context, proposal_id: str) -> tuple[sqlite3.Connection, sqlite3.Row]:
+    for conn in ctx.connections():
+        row = conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+        if row is not None:
+            return conn, row
+    raise NotFoundError(f"No proposal {proposal_id}.")
+
+
+def _purge_row(ctx: Context, conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Empty one rejected proposal and the content of its log entries. In a transaction."""
+    if row["payload"] == "{}":
+        return False
+    conn.execute(
+        "UPDATE proposals SET payload = '{}', similar = '[]' WHERE id = ? AND status = 'rejected'",
+        (row["id"],),
+    )
+    audit.scrub(conn, str(row["id"]))
+    audit.write(
+        conn,
+        agent=ctx.scope.agent,
+        op="forget",
+        fact_id=str(row["id"]),
+        tier=str(row["tier"]),
+        owner=str(row["agent"]),
+        before=None,
+        after=None,
+    )
+    return True
+
+
+def purge(ctx: Context, proposal_id: str) -> bool:
+    """Remove the text of a rejected proposal for good, down to the bytes on disk.
+
+    A rejected proposal keeps its text (so a model is not shown the same proposal twice),
+    and nothing else would ever remove it. This empties its payload and the content of its
+    log entries the way `forget` does for a fact, and leaves a content-free `forget` entry.
+    It cannot be undone. A pending proposal is rejected first; an approved one holds the
+    text of a fact, which `forget` of that fact removes. Returns False when there was
+    nothing left to remove.
+    """
+    conn, row = _find(ctx, proposal_id)
+    if row["status"] != "rejected":
+        raise ValidationError(
+            f"Proposal {proposal_id} is {row['status']}. Only a rejected proposal can be "
+            "purged: reject a pending one first, and forget the fact an approved one made."
+        )
+    with transaction(conn):
+        row = conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+        done = _purge_row(ctx, conn, row)
+    if done:
+        purge_freed_bytes(conn, "The proposal")
+    return done
+
+
+def purge_rejected(ctx: Context) -> list[str]:
+    """`purge` every rejected proposal of this business and of the global tier."""
+    done: list[str] = []
+    for conn in ctx.connections():
+        touched = False
+        with transaction(conn):
+            rows = conn.execute(
+                "SELECT * FROM proposals WHERE status = 'rejected' AND payload != '{}' "
+                "ORDER BY created_at, id"
+            ).fetchall()
+            for row in rows:
+                if _purge_row(ctx, conn, row):
+                    done.append(str(row["id"]))
+                    touched = True
+        if touched:
+            purge_freed_bytes(conn, "The proposal")
+    return done

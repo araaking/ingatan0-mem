@@ -425,3 +425,170 @@ def test_a_hand_made_link_still_declares_two_similar_facts_complementary(
     statuses = {hit.id: hit.status for hit in search.recall(ctx, "ongkir Bandung").facts}
     assert statuses == {old: "valid", fact_id: "valid"}
     assert proposals.skipped_links(ctx, fact_id) == []
+
+
+# ---- retire-only proposals are checked when they are approved ------------------------
+
+
+def test_two_retire_proposals_cannot_form_a_supersede_cycle(
+    make_ctx: MakeContext, ctx: Context
+) -> None:
+    direct = make_ctx()
+    a = facts.remember(direct, "Jam buka toko 08.00 sampai 17.00", tier="business").fact_id
+    b = facts.remember(direct, "Jam buka toko 09.00 sampai 18.00", tier="business").fact_id
+    assert a is not None and b is not None
+    retire_a = facts.supersede(ctx, a, b).proposal_id
+    retire_b = facts.supersede(ctx, b, a).proposal_id
+    assert retire_a is not None and retire_b is not None
+    proposals.approve(ctx, retire_a)
+    with pytest.raises(ValidationError, match="is closed"):
+        proposals.approve(ctx, retire_b)
+    # One fact stays the current one, and the refused proposal is still there to reject.
+    assert row(ctx, a)["superseded_by"] == b
+    assert row(ctx, b)["superseded_by"] is None and row(ctx, b)["valid_to"] is None
+    assert [p.id for p in proposals.pending(ctx)] == [retire_b]
+
+
+def test_forgetting_the_fact_to_keep_rejects_the_retire_proposal(
+    make_ctx: MakeContext, ctx: Context
+) -> None:
+    direct = make_ctx()
+    old = facts.remember(direct, "Gudang di Jalan Mawar nomor 3", tier="business").fact_id
+    keep = facts.remember(direct, "Gudang di Jalan Melati nomor 7", tier="business").fact_id
+    assert old is not None and keep is not None
+    retire = facts.supersede(ctx, old, keep).proposal_id
+    assert row(ctx, old)["pending_proposal"] == retire
+
+    facts.forget(ctx, keep, by_user=True)
+
+    status = ctx.business.execute("SELECT status FROM proposals WHERE id = ?", (retire,))
+    assert status.fetchone()["status"] == "rejected"
+    assert row(ctx, old)["pending_proposal"] is None
+    assert row(ctx, old)["superseded_by"] is None
+
+
+def test_retire_proposal_to_a_fact_that_is_gone_is_refused(
+    make_ctx: MakeContext, ctx: Context
+) -> None:
+    direct = make_ctx()
+    old = facts.remember(direct, "Gudang di Jalan Mawar nomor 3", tier="business").fact_id
+    keep = facts.remember(direct, "Gudang di Jalan Melati nomor 7", tier="business").fact_id
+    assert old is not None and keep is not None
+    retire = facts.supersede(ctx, old, keep).proposal_id
+    assert retire is not None
+    # Gone by a path that does not clean up after it (a row deleted by hand).
+    ctx.business.execute("DELETE FROM facts WHERE id = ?", (keep,))
+    with pytest.raises(ValidationError, match="no longer exists"):
+        proposals.approve(ctx, retire)
+    assert row(ctx, old)["superseded_by"] is None
+
+
+# ---- a proposal is decided once, also when two processes try -------------------------
+
+
+def test_a_proposal_approved_meanwhile_by_another_process_is_not_approved_twice(
+    make_ctx: MakeContext, ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = make_ctx(require_approval=True)  # its own connections, like a second process
+    pid = propose(ctx, "Diskon member 10 persen setiap Jumat", keywords=["diskon"])
+    real_similar = proposals.similar_facts
+    raced: list[bool] = []
+
+    def similar_then_race(*args: Any, **kwargs: Any) -> Any:
+        # Runs between the first look at the proposal and the write lock.
+        if not raced:
+            raced.append(True)
+            proposals.approve(other, pid)
+        return real_similar(*args, **kwargs)
+
+    monkeypatch.setattr(proposals, "similar_facts", similar_then_race)
+    with pytest.raises(ValidationError, match="already approved"):
+        proposals.approve(ctx, pid)
+    texts = ctx.business.execute("SELECT count(*) FROM facts WHERE text LIKE 'Diskon member%'")
+    assert texts.fetchone()[0] == 1
+    approvals = ctx.business.execute("SELECT count(*) FROM log WHERE op = 'approve'")
+    assert approvals.fetchone()[0] == 1
+
+
+def test_a_proposal_rejected_meanwhile_is_not_rejected_twice(
+    make_ctx: MakeContext, ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = make_ctx(require_approval=True)
+    pid = propose(ctx, "Diskon member 10 persen setiap Jumat", keywords=["diskon"])
+    real_now = proposals.now_iso
+    raced: list[bool] = []
+
+    def now_then_race() -> str:
+        # Runs after `reject` looked at the proposal and before it takes the write lock.
+        if not raced:
+            raced.append(True)
+            proposals.reject(other, pid)
+        return real_now()
+
+    monkeypatch.setattr(proposals, "now_iso", now_then_race)
+    with pytest.raises(ValidationError, match="already rejected"):
+        proposals.reject(ctx, pid)
+    rejections = ctx.business.execute("SELECT count(*) FROM log WHERE op = 'reject'")
+    assert rejections.fetchone()[0] == 1
+
+
+# ---- purging a rejected proposal ------------------------------------------------------
+
+
+def _on_disk(ctx: Context, marker: str) -> bool:
+    home = ctx.scope.home
+    return any(
+        marker.encode() in path.read_bytes()
+        for path in home.iterdir()
+        if path.is_file() and path.name.endswith((".db", ".db-wal"))
+    )
+
+
+def test_purge_removes_the_text_of_a_rejected_proposal_from_disk(ctx: Context) -> None:
+    pid = propose(ctx, "PIN brankas kantor zzbrankaszz 4417", keywords=["brankas"])
+    proposals.reject(ctx, pid)
+    assert _on_disk(ctx, "zzbrankaszz")  # the test guards itself
+
+    assert proposals.purge(ctx, pid) is True
+
+    assert not _on_disk(ctx, "zzbrankaszz")
+    stored = ctx.business.execute("SELECT status, payload FROM proposals WHERE id = ?", (pid,))
+    assert tuple(stored.fetchone()) == ("rejected", "{}")
+    entries = ctx.business.execute(
+        "SELECT op, change FROM log WHERE fact_id = ? ORDER BY id", (pid,)
+    ).fetchall()
+    assert [(e["op"], e["change"]) for e in entries] == [
+        ("propose", None),
+        ("reject", None),
+        ("forget", None),
+    ]
+    with pytest.raises(ValidationError, match="cannot be undone"):
+        audit.undo(ctx, int(ctx.business.execute("SELECT max(id) FROM log").fetchone()[0]))
+    assert proposals.purge(ctx, pid) is False  # nothing left: no second entry
+    assert ctx.business.execute("SELECT count(*) FROM log WHERE op = 'forget'").fetchone()[0] == 1
+
+
+def test_purge_refuses_pending_and_approved_proposals(ctx: Context) -> None:
+    waiting = propose(ctx, "Retur maksimal 7 hari", keywords=["retur"])
+    with pytest.raises(ValidationError, match="Only a rejected proposal"):
+        proposals.purge(ctx, waiting)
+    proposals.approve(ctx, waiting)
+    with pytest.raises(ValidationError, match="Only a rejected proposal"):
+        proposals.purge(ctx, waiting)
+    with pytest.raises(NotFoundError):
+        proposals.purge(ctx, "p_000000000000")
+
+
+def test_purge_rejected_empties_every_rejected_proposal_of_both_files(ctx: Context) -> None:
+    first = propose(ctx, "Teks zzsatuzz", keywords=["satu"])
+    second = propose(ctx, "Teks zzduazz", "global", keywords=["dua"])
+    kept = propose(ctx, "Teks zztigazz", keywords=["tiga"])
+    proposals.reject(ctx, first)
+    proposals.reject(ctx, second)
+
+    assert sorted(proposals.purge_rejected(ctx)) == sorted([first, second])
+
+    assert not _on_disk(ctx, "zzsatuzz") and not _on_disk(ctx, "zzduazz")
+    assert _on_disk(ctx, "zztigazz")
+    assert [p.id for p in proposals.pending(ctx)] == [kept]
+    assert proposals.purge_rejected(ctx) == []
