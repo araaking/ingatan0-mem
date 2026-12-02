@@ -1,4 +1,4 @@
-"""HTTP mode (FR-58): the same seven tools over MCP streamable HTTP, one scope per token.
+"""HTTP mode (FR-58): the same eight tools over MCP streamable HTTP, one scope per token.
 
 An outer ASGI app authenticates each request to `/mcp`, resolves the bearer token to a
 `Scope` and hands the request to the MCP server of that scope. Those servers are built

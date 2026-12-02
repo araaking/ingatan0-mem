@@ -24,12 +24,14 @@ from ingatan import audit, brief, facts, search
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.facts import backfill
 from ingatan.scope import (
+    DEFAULT_EPISODE_SHARE,
     Context,
     EmbeddingConfig,
     Scope,
     load_embeddings,
     open_context,
     resolve_allowed_businesses,
+    resolve_episode_share,
     resolve_scope,
 )
 from ingatan.search.local import limit_math_threads
@@ -524,6 +526,7 @@ def build_multi_server(
     token_budget: int = 1000,
     require_approval: bool = False,
     embeddings: EmbeddingConfig | None = None,
+    episode_share: float = DEFAULT_EPISODE_SHARE,
 ) -> tuple[MCPServer, dict[str, Context]]:
     """Build one MCP server serving an explicit allowlist of businesses (no cross-business search).
 
@@ -555,6 +558,7 @@ def build_multi_server(
                     token_budget=token_budget,
                     require_approval=require_approval,
                     embeddings=resolved_embeddings,
+                    episode_share=episode_share,
                 )
                 ctx = opened[name] = _open_with_retry(scope)
                 if scope.embeddings.defer:
@@ -856,6 +860,7 @@ def run() -> None:
         businesses, agent, home, budget, require_approval = multi
         try:
             embeddings = load_embeddings()
+            episode_share = resolve_episode_share()
         except IngatanError as exc:
             print(f"ingatan: {exc.message}", file=sys.stderr)
             raise SystemExit(1) from exc
@@ -866,6 +871,7 @@ def run() -> None:
             token_budget=budget,
             require_approval=require_approval,
             embeddings=embeddings,
+            episode_share=episode_share,
         )
         try:
             with background_fill():

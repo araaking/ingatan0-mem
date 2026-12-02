@@ -804,8 +804,10 @@ def forget(
         if found is None:
             raise NotFoundError(f"No fact {fact_id}.")
         row = found[1]
-        # Read before the fact is gone: where its source episode is, if not in this business.
+        # Read before the fact is gone: where its source episode is, if not in this business,
+        # and the text that turns there may quote.
         elsewhere = _episode_elsewhere(ctx, row)
+        fact_text = str(row["text"])
         target = None
         if also_episode_in is not None:
             target = _check_also_episode_in(ctx, fact_id, elsewhere, also_episode_in)
@@ -813,7 +815,15 @@ def forget(
             typer.echo(safe(f"{fact_id}  [{row['tier']}]  {row['agent']}"))
             typer.echo(f"    {shorten(str(row['text']), 300)}")
             if target is not None and elsewhere is not None:
-                typer.echo(f"    and its source episode e_{elsewhere[0]} in business {target}")
+                typer.echo(
+                    f"    and its source episode e_{elsewhere[0]} in business {target}, with "
+                    "any other turn there that quotes the fact"
+                )
+            elif elsewhere is not None:
+                typer.echo(
+                    f"    (its source episode e_{elsewhere[0]} is in business {elsewhere[1]} "
+                    f"and is kept; add --also-episode-in {elsewhere[1]} to delete it too)"
+                )
             if not typer.confirm("Forget this fact for good? This cannot be undone."):
                 typer.echo("Nothing was forgotten.")
                 raise typer.Exit(1)
@@ -831,12 +841,18 @@ def forget(
         return
     with open_context(other_scope) as other:
         gone = episodes.forget(other, episode)
+        quoting = episodes.forget_quoting(other, fact_text)
     if gone is None:
         typer.echo(
             f"Episode e_{episode} is no longer in business {origin}: nothing more to delete."
         )
     else:
         typer.echo(f"Forgotten e_{episode} of business {origin}, the episode it came from.")
+    if quoting:
+        typer.echo(
+            f"Forgotten {len(quoting)} other turn(s) of business {origin} that quoted the "
+            f"fact: {', '.join(f'e_{i}' for i in quoting)}."
+        )
 
 
 def _episode_elsewhere(ctx: Context, row: sqlite3.Row) -> tuple[int, str] | None:
@@ -1286,9 +1302,16 @@ def _already_imported(ctx: Context, rec: _ImportRecord) -> bool:
 
 
 def _import_outcome(ctx: Context, rec: _ImportRecord) -> str:
-    """What importing `rec` would do: `skip`, `propose`, `refresh` or `create`."""
+    """What importing `rec` would do: `skip`, `withdrawn`, `propose`, `refresh` or `create`."""
     if _already_imported(ctx, rec):
         return "skip"
+    if (
+        facts.withdrawn_statement(
+            ctx, rec.text, tier=rec.tier, category=rec.category, entities=rec.entities
+        )
+        is not None
+    ):
+        return "withdrawn"
     if rec.tier != "agent" and ctx.scope.require_approval:
         return "propose"
     if rec.dedup and rec.valid_from is None and _same_fact_exists(ctx, rec, dated=False):
@@ -1344,10 +1367,15 @@ def import_facts(
             )
             if outcomes.count("skip"):
                 summary += f", {outcomes.count('skip')} already imported (skipped)"
+            if outcomes.count("withdrawn"):
+                summary += (
+                    f", {outcomes.count('withdrawn')} retracted before (would be refused, "
+                    "see `ingatan history`)"
+                )
             typer.echo(summary + ".")
             return
 
-        imported = refreshed = proposed = skipped = 0
+        imported = refreshed = proposed = skipped = withdrawn = 0
 
         def details() -> str:
             parts = [
@@ -1356,6 +1384,7 @@ def import_facts(
                     (refreshed, "refreshed"),
                     (proposed, "queued as proposal(s)"),
                     (skipped, "already imported (skipped)"),
+                    (withdrawn, "refused: retracted before, see `ingatan history`"),
                 )
                 if count
             ]
@@ -1399,6 +1428,9 @@ def import_facts(
                 raise typer.Exit(1) from exc
             if res.proposal_id is not None:
                 proposed += 1
+            elif res.fact_id is None:
+                # Not saved: the statement was retracted before (`remember` said so).
+                withdrawn += 1
             elif "(refreshed)" in res.message:
                 refreshed += 1
             else:

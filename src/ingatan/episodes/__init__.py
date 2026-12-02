@@ -258,6 +258,46 @@ def find(ctx: Context, episode_id: int) -> Episode | None:
     return None if row is None else _episode(row)
 
 
+# The shortest fact text whose quotation marks a turn for deletion, as in `facts.forget`.
+QUOTE_MIN_CHARS = 12
+
+
+def forget_quoting(ctx: Context, text: str) -> list[int]:
+    """Delete every captured turn of this business that quotes `text` word for word.
+
+    What `facts.forget` does in the business it runs for, here for the user only (the CLI's
+    `--also-episode-in`): a forgotten global fact may also be quoted by turns of the business
+    it came from. The same rule: the whole text as an exact substring, at least
+    `QUOTE_MIN_CHARS` long. Each turn deleted gets a content-free `forget` entry, and the
+    freed bytes are purged. Returns the ids deleted.
+    """
+    from ingatan.facts.forget import purge_freed_bytes
+
+    if len(text.strip()) < QUOTE_MIN_CHARS:
+        return []
+    with transaction(ctx.business):
+        rows = ctx.business.execute(
+            "SELECT id, agent FROM episodes "
+            "WHERE instr(user_text, ?) > 0 OR instr(assistant_text, ?) > 0 ORDER BY id",
+            (text, text),
+        ).fetchall()
+        for row in rows:
+            ctx.business.execute("DELETE FROM episodes WHERE id = ?", (row["id"],))
+            audit.write(
+                ctx.business,
+                agent=ctx.scope.agent,
+                op="forget",
+                fact_id=f"e_{row['id']}",
+                tier="business",
+                owner=str(row["agent"]),
+                before=None,
+                after=None,
+            )
+    if rows:
+        purge_freed_bytes(ctx.business, "The episodes")
+    return [int(row["id"]) for row in rows]
+
+
 def forget(ctx: Context, episode_id: int) -> Episode | None:
     """Delete one captured turn of this business for good, whichever agent captured it.
 
