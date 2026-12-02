@@ -44,6 +44,7 @@ CATEGORIES = (
     "filter",
     "accent",
     "ranking",
+    "retract",
 )
 SOURCES = ("pattern", "incident")
 NEEDS = ("keywords", "trigram", "embeddings")
@@ -52,6 +53,7 @@ OPS = (
     "remember",
     "supersede",
     "confirm",
+    "retract",
     "forget",
     "approve",
     "reject",
@@ -73,10 +75,11 @@ _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _FIELDS: dict[str, tuple[set[str], set[str]]] = {
     "remember": (
         {"text", "keywords"},
-        {"key", "entities", "tier", "kind", "review_in_days", "category"},
+        {"key", "entities", "tier", "kind", "review_in_days", "category", "expect_not_saved"},
     ),
     "supersede": ({"old", "new"}, {"as"}),
     "confirm": ({"key", "reason"}, set()),
+    "retract": ({"key", "reason"}, {"by_user", "as"}),
     "forget": ({"key"}, {"by_user"}),
     "approve": ({"key"}, set()),
     "reject": ({"key"}, set()),
@@ -231,7 +234,7 @@ def parse_scenario(
                 isinstance(s, dict)
                 and (
                     s.get("op") in ("approve", "reject")
-                    or (s.get("op") == "supersede" and "as" in s)
+                    or (s.get("op") in ("supersede", "retract") and "as" in s)
                     or (s.get("op") == "brief" and int(s.get("expect_pending", 0) or 0) > 0)
                 )
                 for s in raw_steps  # pyright: ignore[reportUnknownVariableType]
@@ -350,7 +353,13 @@ def _validate_step(
         days = body.get("review_in_days")
         if days is not None and (isinstance(days, bool) or not isinstance(days, int)):
             raise _fail(at, "'review_in_days' must be an integer")
-        if expect_error is None:
+        if "expect_not_saved" in body:
+            # The statement was retracted before: nothing is saved, so nothing gets a key.
+            if body["expect_not_saved"] is not True:
+                raise _fail(at, "'expect_not_saved' must be true (leave it out otherwise)")
+            if "key" in body or expect_error is not None:
+                raise _fail(at, "a step with 'expect_not_saved' has no 'key' and no 'expect_error'")
+        elif expect_error is None:
             if "key" not in body:
                 raise _fail(at, "'key' is required (a name to refer to the fact later)")
             is_prop = require_approval and body.get("tier", "agent") != "agent"
@@ -369,6 +378,14 @@ def _validate_step(
         for ref in re.findall(r"\{(\w+)\}", body["reason"]):
             if ref not in keys:
                 raise _fail(at, f"'reason' mentions unknown key '{{{ref}}}'")
+    elif op == "retract":
+        known("key", fact=True)
+        if not isinstance(body["reason"], str) or not body["reason"].strip():
+            raise _fail(at, "'reason' must be a non-empty string")
+        if not isinstance(body.get("by_user", False), bool):
+            raise _fail(at, "'by_user' must be true or false")
+        if "as" in body:
+            define(body["as"], "proposal")
     elif op == "forget":
         known("key", fact=True)
         if not isinstance(body.get("by_user", False), bool):

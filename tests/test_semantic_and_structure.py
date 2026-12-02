@@ -798,7 +798,7 @@ def test_cli_alias_link_pin_reindex_import_and_doctor(ingatan_home: Path, tmp_pa
     assert runner.invoke(app, ["unlink", f_rule, f_proc, "-b", "tokoku"]).exit_code == 0
 
 
-def test_mcp_server_still_exactly_seven_tools_with_phase2_params(ctx: Context) -> None:
+def test_mcp_server_still_exactly_eight_tools_with_phase2_params(ctx: Context) -> None:
     server = build_server(ctx)
     tools = {t.name: t for t in server._tool_manager.list_tools()}  # type: ignore[attr-defined]
     assert set(tools) == {
@@ -807,6 +807,7 @@ def test_mcp_server_still_exactly_seven_tools_with_phase2_params(ctx: Context) -
         "remember",
         "supersede",
         "confirm",
+        "retract",
         "forget",
         "history",
     }

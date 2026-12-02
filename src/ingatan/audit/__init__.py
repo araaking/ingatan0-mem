@@ -29,6 +29,7 @@ OPS = frozenset(
         "pin",
         "undo",
         "conflict",
+        "retract",
     }
 )
 
@@ -165,8 +166,9 @@ def diff(ctx: Context, log_id: int) -> Diff:
 def undo(ctx: Context, log_id: int) -> int:
     """Reverse one entry and return the id of the new `undo` entry (OQ-16).
 
-    Handles create, supersede, confirm and approve. Refuses a forget ("a forget cannot be
-    undone"), an entry with later changes to the same fact, and every other op.
+    Handles create, supersede, confirm, approve, retract, link, unlink, pin and conflict.
+    Refuses a forget ("a forget cannot be undone"), an entry with later changes to the same
+    fact, and every other op.
     """
     from ingatan.audit._undo import undo_entry  # lazy: _undo imports this package
 

@@ -1,0 +1,190 @@
+"""`retract`: "this was recorded, and it was never true" (docs/RETRACTION.md).
+
+A retracted fact is closed (`valid_to`) and stays in the file as a tombstone: `retracted_at`
+says when it was withdrawn and `retract_reason` why. `remember` of the same statement is
+then answered and not saved. It is not a softer `forget` and shares no code with it: the
+tombstone is the fact row, so `forget` deletes it with the row and nothing remembers a
+forgotten fact.
+
+Who may retract follows `supersede`: an agent retracts its own agent facts; a business or
+global fact is retracted at once in the default write-then-undo mode, and queued as a
+proposal when `require_approval` is on (approving the proposal applies the retraction,
+rejecting it leaves the fact open). The user retracts any fact from the CLI (`by_user`).
+`ingatan undo` of the `retract` entry brings the statement back.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from typing import Any
+
+from ingatan import audit
+from ingatan.db import transaction
+from ingatan.errors import NotFoundError, ValidationError
+from ingatan.facts._util import clean_text, is_closed, now_iso, reload_open, resolve_conflicts
+from ingatan.facts.change import MAX_REASON_CHARS
+from ingatan.facts.create import insert_proposal
+from ingatan.scope import Context, find_fact
+
+__all__ = ["RetractResult", "apply_retraction", "retract"]
+
+
+@dataclass(frozen=True)
+class RetractResult:
+    fact_id: str
+    retracted: bool  # False when the retraction waits in the proposal queue
+    proposal_id: str | None
+    message: str
+
+
+def _clean_reason(reason: str) -> str:
+    raw = reason or ""
+    if len(raw) > MAX_REASON_CHARS:
+        raise ValidationError(
+            f"The reason is too long ({len(raw)} characters). Maximum is {MAX_REASON_CHARS}."
+        )
+    cleaned = clean_text(raw)
+    if not cleaned:
+        raise ValidationError(
+            "retract needs a reason: say why the fact was never true (who said so, which "
+            "source was wrong)."
+        )
+    return cleaned
+
+
+def retract(ctx: Context, fact_id: str, reason: str, *, by_user: bool = False) -> RetractResult:
+    """Withdraw a fact that was never true. See the module docstring for who may do it.
+
+    The cheap checks come first: the fact must exist and be visible, and the reason must be
+    at most `MAX_REASON_CHARS` long before any work is done on its text. A closed fact
+    (superseded, expired or already retracted) cannot be retracted.
+    """
+    found = find_fact(ctx, fact_id)
+    if found is None:
+        raise NotFoundError(f"No fact {fact_id}.")
+    clean_reason = _clean_reason(reason)
+    conn, row = found
+    if is_closed(row):
+        raise ValidationError(
+            f"Fact {fact_id} is already closed (superseded, expired or retracted)."
+        )
+    if row["tier"] != "agent" and ctx.scope.require_approval and not by_user:
+        return _queue_retraction(ctx, conn, fact_id, clean_reason)
+    with transaction(ctx.business), transaction(conn):
+        apply_retraction(ctx, conn, fact_id, clean_reason)
+    return RetractResult(
+        fact_id,
+        True,
+        None,
+        f"Retracted {fact_id}. It is closed, and remembering the same statement again is "
+        "refused. The user can take this back with `ingatan undo`.",
+    )
+
+
+def apply_retraction(
+    ctx: Context,
+    conn: sqlite3.Connection,
+    fact_id: str,
+    reason: str,
+    *,
+    proposal_id: str | None = None,
+) -> int:
+    """Close the fact as retracted, resolve its open pairs and write the `retract` entry.
+
+    Runs inside `transaction(ctx.business)` and `transaction(conn)`; the fact is read again
+    under that lock. `proposal_id` names the approved proposal that asked for it: the
+    entry carries it, and undoing the entry puts the proposal back in the queue. Returns
+    the id of the log entry.
+    """
+    row = reload_open(conn, fact_id)
+    now = now_iso()
+    # The mark of the retraction's own proposal goes; any other mark stays as it is.
+    mark = row["pending_proposal"]
+    new_mark = None if proposal_id is not None and mark == proposal_id else mark
+    conn.execute(
+        "UPDATE facts SET valid_to = ?, retracted_at = ?, retract_reason = ?, "
+        "pending_proposal = ? WHERE id = ?",
+        (now, now, reason, new_mark, fact_id),
+    )
+    resolved = resolve_conflicts(ctx, fact_id, "retract")
+    after: dict[str, Any] = {
+        "valid_to": now,
+        "retracted_at": now,
+        "retract_reason": reason,
+        "pending_proposal": new_mark,
+        "resolved_conflicts": resolved,
+    }
+    if proposal_id is not None:
+        after["proposal_id"] = proposal_id
+    return audit.write(
+        conn,
+        agent=ctx.scope.agent,
+        op="retract",
+        fact_id=fact_id,
+        tier=str(row["tier"]),
+        owner=str(row["agent"]),
+        before={
+            "valid_to": row["valid_to"],
+            "retracted_at": None,
+            "retract_reason": None,
+            "pending_proposal": mark,
+        },
+        after=after,
+    )
+
+
+def _queue_retraction(
+    ctx: Context, conn: sqlite3.Connection, fact_id: str, reason: str
+) -> RetractResult:
+    """Approval mode: the retraction of a shared fact waits for the user, like a supersede.
+
+    The fact is marked `check first` until the proposal is decided. Everything is checked
+    under the write lock, so two agents cannot queue two changes for the same fact.
+    """
+    with transaction(conn):
+        row = reload_open(conn, fact_id)
+        waiting = conn.execute(
+            "SELECT id FROM proposals WHERE status = 'pending' "
+            "AND (supersedes = :fact OR id = :mark) ORDER BY created_at, id LIMIT 1",
+            {"fact": fact_id, "mark": row["pending_proposal"]},
+        ).fetchone()
+        if waiting is not None:
+            raise ValidationError(
+                f"Fact {fact_id} already has a change waiting for approval ({waiting['id']}). "
+                "The user has to approve or reject it first."
+            )
+        payload = {
+            "retract": fact_id,
+            "reason": reason,
+            "text": f"Retract {fact_id}: {reason}",
+        }
+        proposal_id = insert_proposal(
+            conn, ctx, tier=str(row["tier"]), payload=payload, similar=[], supersedes=fact_id
+        )
+        conn.execute("UPDATE facts SET pending_proposal = ? WHERE id = ?", (proposal_id, fact_id))
+        audit.write(
+            conn,
+            agent=ctx.scope.agent,
+            op="propose",
+            fact_id=proposal_id,
+            tier=str(row["tier"]),
+            owner=ctx.scope.agent,
+            before=None,
+            after={
+                "id": proposal_id,
+                "status": "pending",
+                "supersedes": fact_id,
+                "similar": [],
+                "payload": payload,
+                # The fact's `check first` mark is part of this change.
+                "affects": [fact_id],
+            },
+        )
+    return RetractResult(
+        fact_id,
+        False,
+        proposal_id,
+        f"{fact_id} is a {row['tier']} fact, so the retraction waits for the user's approval "
+        f"({proposal_id}). Until then it is shown as 'check first'.",
+    )
