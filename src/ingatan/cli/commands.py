@@ -670,6 +670,49 @@ def proposals_reject(
             typer.echo(f"Rejected {pid}. No fact was created.")
 
 
+@proposals_app.command("purge")
+@cli_command
+def proposals_purge(
+    proposal_ids: Annotated[
+        list[str] | None,
+        typer.Argument(help="One or more rejected proposal ids (omit with --all)."),
+    ] = None,
+    purge_all_flag: Annotated[
+        bool, typer.Option("--all", help="Purge every rejected proposal.")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
+    business: BusinessOption = None,
+    agent: AgentOption = None,
+) -> None:
+    """Remove the text of rejected proposals for good. This cannot be undone.
+
+    A model may propose a purged text again, since nothing of it is kept to compare with.
+    """
+    ids = list(proposal_ids or [])
+    if purge_all_flag and ids:
+        raise ValidationError("Pass either proposal ids or --all, not both.")
+    if not purge_all_flag and not ids:
+        raise ValidationError("Pass at least one proposal id, or use --all.")
+    if not yes and not typer.confirm(
+        "Remove the text of these rejected proposals for good? This cannot be undone."
+    ):
+        typer.echo("Nothing was purged.")
+        raise typer.Exit(1)
+    with _open(agent, business) as ctx:
+        if purge_all_flag:
+            done = proposals.purge_rejected(ctx)
+            if not done:
+                typer.echo("No rejected proposals to purge.")
+            for pid in done:
+                typer.echo(f"Purged {pid}. Its text is gone from the database and the log.")
+            return
+        for pid in ids:
+            if proposals.purge(ctx, pid):
+                typer.echo(f"Purged {pid}. Its text is gone from the database and the log.")
+            else:
+                typer.echo(f"{pid} was already purged.")
+
+
 @app.command()
 @cli_command
 def forget(

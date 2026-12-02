@@ -13,7 +13,11 @@ Decisions:
   with resolution `undo`.
 - An entry can only be undone while nothing built on it: no later entry may mention the
   same fact or a fact/proposal the entry touched. Later entries that were themselves
-  undone do not count, so changes can be unwound newest first.
+  undone do not count, so changes can be unwound newest first. Across the two files only
+  the timestamp orders entries, and it counts whole seconds, so an entry of the other file
+  written in the same second counts as later.
+- Every check is made under the write lock of the undo itself, so the same entry cannot
+  be undone twice by two processes.
 - One new `undo` entry is written, in the file of the entry it reverses. The old entry is
   never edited.
 """
@@ -57,20 +61,19 @@ def undo_entry(ctx: Context, log_id: int) -> int:
     before: dict[str, Any] = change.get("before") or {}
     after: dict[str, Any] = change.get("after") or {}
 
-    already = _undone_by(ctx, log_id)
-    if already is not None:
-        raise ValidationError(f"Log entry {log_id} was already undone by entry {already}.")
-    related = _related_ids(entry.op, entry.fact_id, before, after)
-    blocking = _later_entries(ctx, conn, entry.id, entry.ts, related)
-    if blocking:
-        listed = ", ".join(f"{e_id} ({op})" for e_id, op in blocking)
-        raise ValidationError(
-            f"Log entry {log_id} cannot be undone: later entries changed the same fact: "
-            f"{listed}. Undo those first, newest first."
-        )
-
     # Conflict pairs live in the business file, even for a global fact.
     with transaction(ctx.business), transaction(conn):
+        already = _undone_by(ctx, log_id)
+        if already is not None:
+            raise ValidationError(f"Log entry {log_id} was already undone by entry {already}.")
+        related = _related_ids(entry.op, entry.fact_id, before, after)
+        blocking = _later_entries(ctx, conn, entry.id, entry.ts, related)
+        if blocking:
+            listed = ", ".join(f"{e_id} ({op})" for e_id, op in blocking)
+            raise ValidationError(
+                f"Log entry {log_id} cannot be undone: later entries changed the same fact: "
+                f"{listed}. Undo those first, newest first."
+            )
         undo_before, undo_after = _HANDLERS[entry.op](ctx, conn, entry, before, after)
         undo_after = {**undo_after, "undoes": entry.id, "undone_op": entry.op}
         return audit.write(
@@ -152,8 +155,10 @@ def _later_entries(
     found: list[tuple[int, str, str | None]] = []
     undone: set[int] = set()
     for other in ctx.connections():
-        # Ids order entries inside one file. Across files only the timestamp can.
-        later = "id > :id" if other is conn else "ts > :ts"
+        # Ids order entries inside one file. Across files only the timestamp can, and it
+        # counts whole seconds: an entry of the same second may have been written after
+        # this one, so it counts as later (refusing is safe, undoing past it is not).
+        later = "id > :id" if other is conn else "ts >= :ts"
         for row in other.execute(
             f"SELECT id, op, change FROM log WHERE {later} AND ({mentions})",
             {"id": log_id, "ts": ts, "ids": ids},
@@ -209,6 +214,24 @@ def _reopen_pairs(ctx: Context, pair_ids: Any, resolution: str) -> list[int]:
     return reopened
 
 
+def _remove_created_links(ctx: Context, fact_id: str, after: dict[str, Any]) -> list[list[str]]:
+    """Delete the edges a create or an approval made (`after.links.created`). Returns them."""
+    links: Any = after.get("links")
+    created: Any = links.get("created") if isinstance(links, dict) else None  # pyright: ignore[reportUnknownMemberType]
+    removed: list[list[str]] = []
+    for item in created if isinstance(created, list) else []:  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(item, list) or len(item) != 2:  # pyright: ignore[reportUnknownArgumentType]
+            continue
+        dst_id, relation = str(item[0]), str(item[1])  # pyright: ignore[reportUnknownArgumentType]
+        cursor = ctx.business.execute(
+            "DELETE FROM edges WHERE src_id = ? AND dst_id = ? AND relation = ?",
+            (fact_id, dst_id, relation),
+        )
+        if cursor.rowcount:
+            removed.append([dst_id, relation])
+    return removed
+
+
 def _close(conn: sqlite3.Connection, row: sqlite3.Row, what: str, now: str) -> None:
     if row["superseded_by"] is not None or (row["valid_to"] is not None and row["valid_to"] <= now):
         raise ValidationError(
@@ -225,10 +248,11 @@ def _undo_create(
     row = _fact(conn, entry.fact_id)
     _close(conn, row, "create", now)
     resolved = _resolve_pairs(ctx, entry.fact_id, now)
-    return (
-        {"valid_to": row["valid_to"]},
-        {"valid_to": now, "resolved_conflicts": resolved},
-    )
+    undo_after: dict[str, Any] = {"valid_to": now, "resolved_conflicts": resolved}
+    unlinked = _remove_created_links(ctx, entry.fact_id, after)
+    if unlinked:
+        undo_after["removed_links"] = unlinked
+    return ({"valid_to": row["valid_to"]}, undo_after)
 
 
 def _undo_approve(
@@ -283,6 +307,9 @@ def _undo_approve(
         "proposal_status": "pending",
         "resolved_conflicts": resolved,
     }
+    unlinked = [] if retire_only else _remove_created_links(ctx, entry.fact_id, after)
+    if unlinked:
+        undo_after["removed_links"] = unlinked
     if not retire_only:
         undo_after["valid_to"] = now
     if reopened_conflicts:
@@ -319,9 +346,19 @@ def _undo_supersede(
         promoted_before_valid_to = promoted_row["valid_to"]
         _close(conn, promoted_row, "supersede", now)
         promoted_resolved = _resolve_pairs(ctx, promoted_id, now)
+    # The supersede also cleared the fact's `check first` mark. It comes back only while
+    # the proposal it named still waits: a decided proposal has nothing left to mark.
+    pending_mark = row["pending_proposal"]
+    if before.get("pending_proposal"):
+        waiting = conn.execute(
+            "SELECT 1 FROM proposals WHERE id = ? AND status = 'pending'",
+            (before["pending_proposal"],),
+        ).fetchone()
+        if waiting is not None:
+            pending_mark = before["pending_proposal"]
     conn.execute(
-        "UPDATE facts SET valid_to = ?, superseded_by = ? WHERE id = ?",
-        (before.get("valid_to"), before.get("superseded_by"), row["id"]),
+        "UPDATE facts SET valid_to = ?, superseded_by = ?, pending_proposal = ? WHERE id = ?",
+        (before.get("valid_to"), before.get("superseded_by"), pending_mark, row["id"]),
     )
     reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "supersede")
     undo_before: dict[str, Any] = {
@@ -333,6 +370,9 @@ def _undo_supersede(
         "superseded_by": before.get("superseded_by"),
         "reopened_conflicts": reopened,
     }
+    if pending_mark != row["pending_proposal"]:
+        undo_before["pending_proposal"] = row["pending_proposal"]
+        undo_after["pending_proposal"] = pending_mark
     if promoted_id is not None:
         undo_before["promoted_valid_to"] = promoted_before_valid_to
         undo_after["closed_promoted"] = promoted_id
@@ -380,7 +420,14 @@ def _undo_confirm(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     assert entry.fact_id is not None
     row = _fact(conn, entry.fact_id)
-    if row["review_after"] != after.get("review_after"):
+    changed = row["review_after"] != after.get("review_after")
+    # A repeated `remember` also merged keywords and entities and may have pinned the fact
+    # (its entry holds them); a plain confirm changed none of them.
+    restore = [key for key in ("keywords", "entities", "pinned") if key in before]
+    for key in restore:
+        current: Any = json.loads(row[key]) if key != "pinned" else bool(row[key])
+        changed = changed or current != after.get(key)
+    if changed:
         raise ValidationError(
             f"Fact {row['id']} changed since the confirm, so it cannot be undone."
         )
@@ -388,15 +435,26 @@ def _undo_confirm(
         "UPDATE facts SET review_after = ?, pending_proposal = ? WHERE id = ?",
         (before.get("review_after"), before.get("pending_proposal"), row["id"]),
     )
-    reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "confirm")
-    return (
-        {"review_after": row["review_after"], "pending_proposal": row["pending_proposal"]},
-        {
-            "review_after": before.get("review_after"),
-            "pending_proposal": before.get("pending_proposal"),
-            "reopened_conflicts": reopened,
-        },
+    undo_before: dict[str, Any] = {
+        "review_after": row["review_after"],
+        "pending_proposal": row["pending_proposal"],
+    }
+    undo_after: dict[str, Any] = {
+        "review_after": before.get("review_after"),
+        "pending_proposal": before.get("pending_proposal"),
+    }
+    for key in restore:
+        value: Any = before[key]
+        stored: Any = (
+            (1 if value else 0) if key == "pinned" else json.dumps(value, ensure_ascii=False)
+        )
+        conn.execute(f"UPDATE facts SET {key} = ? WHERE id = ?", (stored, row["id"]))
+        undo_before[key] = after.get(key)
+        undo_after[key] = value
+    undo_after["reopened_conflicts"] = _reopen_pairs(
+        ctx, after.get("resolved_conflicts"), "confirm"
     )
+    return undo_before, undo_after
 
 
 def _find_raw_fact(ctx: Context, fact_id: str) -> sqlite3.Row | None:
