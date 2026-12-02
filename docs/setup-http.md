@@ -8,9 +8,10 @@ The design is in [HTTP_MODE.md](HTTP_MODE.md) (FR-58). Stdio mode stays the defa
 unchanged: `ingatan serve` with no flag still starts the stdio server.
 
 Marks used below follow the other setup guides: **verified** means a test in this repository
-exercises it (the HTTP tests drive the server in process, with no real socket). **not
-verified** means nobody ran it end to end yet: no real client, reverse proxy or Tailscale
-network has been used with this server.
+exercises it (the HTTP tests drive the server in process plus one real loopback socket
+round-trip in `tests/mcp/test_http_socket.py`: connect, initialize, tools/list and
+remember/recall over TCP). **not verified** means nobody ran it end to end yet: no real
+client, reverse proxy or Tailscale network has been used with this server.
 
 ## 1. Install and create a token
 
@@ -65,8 +66,10 @@ ingatan serve --http --host 0.0.0.0 --port 9000   # all interfaces
 - The server makes no outbound network call, unless a remote embedding provider
   (`ollama`, `openai`, `gemini`) is configured in `[embeddings]`.
 
-Run it under your service manager so that it restarts, for example a systemd unit whose
-`ExecStart` is `ingatan serve --http` (*not verified*).
+Run it under your service manager so that it restarts, for example the systemd
+unit in `deploy/ingatan.service` (copy it to `/etc/systemd/system/`, adjust
+`User`, `INGATAN_HOME` and the binary path, then `enable --now`). The unit
+binds Ingatan to loopback only; TLS belongs to the proxy in §3.
 
 ## 3. Encryption: reverse proxy or private network
 
@@ -78,7 +81,8 @@ be read by anyone on the path. Use one of these:
   Nothing is exposed to the public internet. (*not verified*)
 - **Reverse proxy with TLS.** Keep Ingatan on `127.0.0.1` and put Caddy, nginx or similar in
   front. The proxy must pass the path `/mcp` through unchanged and must forward the
-  `Authorization` header. A minimal Caddyfile: (*not verified*)
+  `Authorization` header. Ready-to-adapt examples:
+  `deploy/Caddyfile` and `deploy/nginx-ingatan.conf`. A minimal Caddyfile: (*not verified*)
 
   ```
   memory.example.net {
@@ -105,9 +109,16 @@ MCP server. (*not verified*: the flags follow the Claude Code documentation; no 
 has used this server yet.)
 
 Any other MCP client that supports streamable HTTP and a custom `Authorization` header works
-the same way: URL `.../mcp`, header `Authorization: Bearer <token>`.
+the same way: URL `.../mcp`, header `Authorization: Bearer <token>`. For Codex see
+[`docs/setup-codex.md`](setup-codex.md).
 
 The agent has to call `brief` itself at the start of a session, as the tool description says.
+
+## Backup and upgrades
+
+What to copy and in what order (stop servers first, or use `sqlite3 .backup`),
+how `doctor` confirms a restore, and how to upgrade and restart:
+[`docs/backup-restore.md`](backup-restore.md).
 
 ## What does not work yet
 

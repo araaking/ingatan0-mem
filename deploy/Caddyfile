@@ -1,0 +1,9 @@
+# Caddy reverse proxy for Ingatan HTTP mode (loopback-only backend).
+# Keep Ingatan on 127.0.0.1:8765 behind this proxy; the proxy preserves the
+# /mcp path and forwards the Authorization header. Adjust the hostname and
+# the Ingatan port to your setup. Reload with: systemctl reload caddy
+memory.example.net {
+    reverse_proxy 127.0.0.1:8765
+    header X -Server
+    log
+}

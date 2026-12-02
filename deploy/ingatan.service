@@ -1,0 +1,30 @@
+# Ingatan HTTP server as a systemd unit. Example: adapt User/paths, then
+# copy to /etc/systemd/system/ingatan.service and run:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ingatan
+# This is configuration, not code: TLS is terminated by the reverse proxy,
+# Ingatan itself binds loopback only (see deploy/Caddyfile / deploy/nginx-ingatan.conf).
+[Unit]
+Description=Ingatan MCP server (HTTP mode, loopback only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ingatan
+Group=ingatan
+WorkingDirectory=/srv/ingatan
+Environment="INGATAN_HOME=/srv/ingatan/data"
+ExecStart=/usr/local/bin/ingatan serve --http --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=3
+# No shell, no root; the data folder is owner-only (0700/0600) by Ingatan itself.
+CapabilityBoundingSet=
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# WritablePaths must match INGATAN_HOME; add the path if you move the data folder.
+ReadWritePaths=/srv/ingatan/data
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
