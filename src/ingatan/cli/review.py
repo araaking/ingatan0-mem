@@ -9,11 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ingatan.cli.render import one_line, safe
-from ingatan.facts._util import loads_dict
+from ingatan.facts._util import is_closed, loads_dict
 from ingatan.facts.review import OpenConflict
 from ingatan.scope import Context, find_fact
 
-__all__ = ["ANSWERS", "MENU", "Answer", "describe", "parse_answer", "parse_side"]
+__all__ = ["ANSWERS", "MENU", "Answer", "describe", "parse_answer", "parse_side", "still_open"]
 
 # The letters that resolve a pair, and the action of `facts.review.ACTIONS` each stands for.
 ANSWERS = {"k": "keep_both", "d": "dismiss", "n": "keep_newer", "o": "keep_older"}
@@ -53,6 +53,24 @@ def describe(ctx: Context, pair: OpenConflict, position: int, total: int) -> lis
         lines.append(f"{head}  ({safe(fact_id)})")
         lines.append(f"      {one_line(str(row['text']))}")
     return lines
+
+
+def still_open(ctx: Context, pair: OpenConflict) -> bool:
+    """Whether `pair` is still open: its row unresolved and both facts there and open.
+
+    A few lookups for this one pair, where listing every open pair again would read every
+    valid fact of the store once per pair of the pass.
+    """
+    row = ctx.business.execute(
+        "SELECT 1 FROM conflicts WHERE id = ? AND resolved_at IS NULL", (pair.id,)
+    ).fetchone()
+    if row is None:
+        return False
+    for fact_id in (pair.newer_id, pair.older_id):
+        found = find_fact(ctx, fact_id)
+        if found is None or is_closed(found[1]):
+            return False
+    return True
 
 
 def parse_answer(raw: str) -> Answer | None:

@@ -17,6 +17,7 @@ import os
 import sqlite3
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, TypeVar
 
@@ -870,15 +871,83 @@ def _load_import_records(path: Path) -> list[dict[str, Any]]:
     return records
 
 
+@dataclass(frozen=True)
+class _ImportRecord:
+    """One record of an import file, checked, in the form `facts.remember` takes it."""
+
+    index: int
+    text: str
+    clean_text: str
+    tier: str
+    kind: str | None
+    category: str
+    pinned: bool
+    dedup: bool
+    keywords: list[str]
+    entities: list[str]
+    review_after: str | None
+    valid_from: str | None
+    source: dict[str, Any]
+    related_to: list[str]
+    part_of: list[str]
+
+
+def _record_flag(rec: dict[str, Any], name: str, default: bool, idx: int) -> bool:
+    value = rec.get(name)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    raise ValidationError(f"Record #{idx}: `{name}` must be true or false.")
+
+
+def _record_list(rec: dict[str, Any], label: str, idx: int) -> list[str]:
+    value = rec.get(label)
+    if value is None:
+        return []
+    if not isinstance(value, (str, list, tuple)):
+        raise ValidationError(f"Record #{idx}: `{label}` must be a string or list.")
+    items: list[Any] = [value] if isinstance(value, str) else list(value)  # pyright: ignore[reportUnknownArgumentType]
+    if len(items) > MAX_FIELDS_PER_CALL:
+        raise ValidationError(f"Record #{idx}: too many {label} (max {MAX_FIELDS_PER_CALL}).")
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, bool) or not isinstance(item, (str, int, float)):
+            raise ValidationError(f"Record #{idx}: `{label}` entries must be text.")
+        if len(str(item)) > MAX_FIELD_CHARS:
+            raise ValidationError(
+                f"Record #{idx}: a {label} entry exceeds {MAX_FIELD_CHARS} characters."
+            )
+        out.append(str(item))
+    return out
+
+
+def _record_date(value: Any, name: str, idx: int) -> str | None:
+    """A date or ISO timestamp in the stored form, or None when the field is empty."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str):
+        raise ValidationError(
+            f"Record #{idx}: `{name}` must be a date (YYYY-MM-DD) or an ISO timestamp, as text."
+        )
+    try:
+        return timeutil.normalize(value.strip())
+    except ValidationError as exc:
+        raise ValidationError(f"Record #{idx}: `{name}`: {exc.message}") from exc
+
+
 def _validate_import_records(
     ctx: Context, records: list[dict[str, Any]], default_tier: str
-) -> list[tuple[str, str, str, dict[str, Any], str | None]]:
-    """Validate all import records upfront before mutating the store."""
+) -> list[_ImportRecord]:
+    """Check every record before anything is written, and put each in the exact form
+    `facts.remember` takes: what passes here cannot be refused there for its fields."""
     if default_tier not in TIERS:
         raise ValidationError(
             f"Unknown default tier '{default_tier}'. Use agent, business or global."
         )
-    prepared: list[tuple[str, str, str, dict[str, Any], str | None]] = []
+    prepared: list[_ImportRecord] = []
     for idx, rec in enumerate(records, start=1):
         raw_val = rec.get("text")
         if raw_val is not None and not isinstance(raw_val, str):
@@ -894,66 +963,141 @@ def _validate_import_records(
                 f"Record #{idx}: fact text is too long ({len(clean_text)} chars; "
                 f"max {MAX_FACT_CHARS})."
             )
-        tier = str(rec.get("tier") or default_tier)
+        tier = rec.get("tier") or default_tier
         if tier not in TIERS:
             raise ValidationError(f"Record #{idx}: unknown tier '{tier}'.")
         kind = rec.get("kind")
         if kind is not None and kind not in KINDS:
             raise ValidationError(f"Record #{idx}: unknown kind '{kind}'.")
-        category = str(rec.get("category") or "fact")
+        category = rec.get("category") or "fact"
         if category not in search.CATEGORIES:
             raise ValidationError(f"Record #{idx}: unknown category '{category}'.")
-        for label in ("keywords", "entities"):
-            field_val = rec.get(label)
-            if field_val is None:
-                continue
-            if not isinstance(field_val, (str, list, tuple)):
-                raise ValidationError(f"Record #{idx}: `{label}` must be a string or list.")
-            items = [field_val] if isinstance(field_val, str) else list(field_val)
-            if len(items) > MAX_FIELDS_PER_CALL:
-                raise ValidationError(
-                    f"Record #{idx}: too many {label} (max {MAX_FIELDS_PER_CALL})."
-                )
-            for item in items:
-                if len(str(item)) > MAX_FIELD_CHARS:
-                    raise ValidationError(
-                        f"Record #{idx}: a {label} entry exceeds {MAX_FIELD_CHARS} characters."
-                    )
+        keywords = _record_list(rec, "keywords", idx)
+        entities = _record_list(rec, "entities", idx)
+        relations: dict[str, list[str]] = {}
         for rel_label in ("related_to", "part_of"):
             rel_val = rec.get(rel_label)
+            relations[rel_label] = []
             if rel_val is None:
                 continue
             if not isinstance(rel_val, (list, tuple)):
                 raise ValidationError(f"Record #{idx}: `{rel_label}` must be a list of fact ids.")
-            for target_id in rel_val:
+            for target_id in rel_val:  # pyright: ignore[reportUnknownVariableType]
                 if not isinstance(target_id, str):
                     raise ValidationError(
                         f"Record #{idx}: `{rel_label}` entries must be fact id strings."
                     )
                 tid = target_id.strip()
-                if tid and find_fact(ctx, tid) is None:
+                if not tid:
+                    continue
+                if find_fact(ctx, tid) is None:
                     raise NotFoundError(f"Record #{idx}: no related fact {tid}.")
+                relations[rel_label].append(tid)
         src = rec.get("source")
         if src is not None and not isinstance(src, (dict, str)):
             raise ValidationError(f"Record #{idx}: `source` must be a string or object.")
         source_dict: dict[str, Any] = (
-            dict(src)
+            dict(src)  # pyright: ignore[reportUnknownArgumentType]
             if isinstance(src, dict)
             else ({"document": src} if isinstance(src, str) and src else {})
         )
-        raw_date = rec.get("date") or source_dict.get("date")
-        if isinstance(raw_date, str) and raw_date.strip():
-            timeutil.parse(raw_date.strip())
+        record_date = rec.get("date")
+        if record_date is not None and not isinstance(record_date, str):
+            _record_date(record_date, "date", idx)  # raises: a date is written as text
+        raw_date = record_date or source_dict.get("date")
+        date = _record_date(raw_date, "date", idx) if isinstance(raw_date, str) else None
+        if date is not None and isinstance(raw_date, str):
             source_dict["date"] = raw_date.strip()
-        if rec.get("valid_from"):
-            timeutil.normalize(str(rec["valid_from"]))
-        if rec.get("review_after"):
-            timeutil.normalize(str(rec["review_after"]))
-        valid_from = rec.get("valid_from") or (
-            raw_date.strip() if isinstance(raw_date, str) and raw_date.strip() else None
+        valid_from = _record_date(rec.get("valid_from"), "valid_from", idx) or date
+        prepared.append(
+            _ImportRecord(
+                index=idx,
+                text=raw_text,
+                clean_text=clean_text,
+                tier=str(tier),
+                kind=None if kind is None else str(kind),
+                category=str(category),
+                pinned=_record_flag(rec, "pinned", False, idx),
+                dedup=_record_flag(rec, "dedup", True, idx),
+                keywords=keywords,
+                entities=entities,
+                review_after=_record_date(rec.get("review_after"), "review_after", idx),
+                valid_from=valid_from,
+                source=source_dict,
+                related_to=relations["related_to"],
+                part_of=relations["part_of"],
+            )
         )
-        prepared.append((raw_text, clean_text, tier, source_dict, valid_from))
     return prepared
+
+
+def _same_fact_exists(ctx: Context, rec: _ImportRecord, *, dated: bool) -> bool:
+    """Whether an open fact says what `rec` says, word for word, with the same entities.
+
+    `dated`: also with the same `valid_from`, and still open whether or not that date has
+    come. A dated record is never refreshed by `remember`, so this is what keeps a second
+    run of the same file from writing it twice.
+    """
+    conn = ctx.conn_for_tier(rec.tier)
+    if dated:
+        open_sql = "valid_from = :vf AND (valid_to IS NULL OR valid_to > :now) "
+        open_sql += "AND superseded_by IS NULL"
+    else:
+        open_sql = search.is_valid_sql()
+    where = (
+        f"text_key = :key AND tier = :tier AND category = :cat AND {open_sql} "
+        f"AND {ctx.visible_sql(conn)}"
+    )
+    if rec.tier == "agent":
+        where += " AND agent = :agent"
+    ent_set = {e.casefold() for e in clean_list(rec.entities)}
+    norm = normalize_fact_text(rec.clean_text)
+    params = {
+        "key": fact_text_key(rec.clean_text),
+        "tier": rec.tier,
+        "cat": rec.category,
+        "vf": rec.valid_from,
+        "now": now_iso(),
+        **ctx.params,
+    }
+    for existing in conn.execute(f"SELECT text, entities FROM facts WHERE {where}", params):
+        existing_ents = {e.casefold() for e in loads_list(str(existing["entities"]))}
+        if normalize_fact_text(str(existing["text"])) == norm and existing_ents == ent_set:
+            return True
+    return False
+
+
+def _same_proposal_pending(ctx: Context, rec: _ImportRecord) -> bool:
+    conn = ctx.conn_for_tier(rec.tier)
+    row = conn.execute(
+        "SELECT 1 FROM proposals WHERE status = 'pending' AND tier = :tier "
+        "AND json_extract(payload, '$.text') = :text "
+        "AND coalesce(json_extract(payload, '$.valid_from'), '') = :vf LIMIT 1",
+        {"tier": rec.tier, "text": rec.clean_text, "vf": rec.valid_from or ""},
+    ).fetchone()
+    return row is not None
+
+
+def _already_imported(ctx: Context, rec: _ImportRecord) -> bool:
+    """Whether `rec` is in the store already in a form `remember` would not notice: a dated
+    fact (never refreshed) or a pending proposal (never compared). An undated repeat is
+    `remember`'s to refresh."""
+    if not rec.dedup:
+        return False
+    if rec.tier != "agent" and ctx.scope.require_approval:
+        return _same_proposal_pending(ctx, rec)
+    return rec.valid_from is not None and _same_fact_exists(ctx, rec, dated=True)
+
+
+def _import_outcome(ctx: Context, rec: _ImportRecord) -> str:
+    """What importing `rec` would do: `skip`, `propose`, `refresh` or `create`."""
+    if _already_imported(ctx, rec):
+        return "skip"
+    if rec.tier != "agent" and ctx.scope.require_approval:
+        return "propose"
+    if rec.dedup and rec.valid_from is None and _same_fact_exists(ctx, rec, dated=False):
+        return "refresh"
+    return "create"
 
 
 @app.command("import")
@@ -980,7 +1124,12 @@ def import_facts(
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
-    """Bulk-import facts from a JSONL or JSON file, preserving original dates."""
+    """Bulk-import facts from a JSONL or JSON file, preserving original dates.
+
+    Every record is checked before anything is written. A record that is already in the
+    store (the same text, entities and date, or the same pending proposal) is not written
+    again, so a run that stopped part way can simply be repeated.
+    """
     if not path.is_file():
         raise NotFoundError(f"No such file: {path}")
     records = _load_import_records(path)
@@ -990,90 +1139,76 @@ def import_facts(
     with _open(agent, business) as ctx:
         prepared = _validate_import_records(ctx, records, default_tier)
         if dry_run:
-            now = now_iso()
-            would_create = would_refresh = would_propose = 0
-            for rec, (_, clean_text, tier, _, valid_from) in zip(records, prepared, strict=True):
-                category = str(rec.get("category") or "fact")
-                if tier != "agent" and ctx.scope.require_approval:
-                    would_propose += 1
-                    continue
-                dedup_flag = bool(rec.get("dedup", True))
-                is_dup = False
-                if dedup_flag and valid_from is None:
-                    conn = ctx.conn_for_tier(tier)
-                    raw_ents = rec.get("entities")
-                    ent_list = clean_list([raw_ents] if isinstance(raw_ents, str) else raw_ents)
-                    ent_set = {e.casefold() for e in ent_list}
-                    norm = normalize_fact_text(clean_text)
-                    where = (
-                        f"text_key = :key AND tier = :tier AND category = :cat "
-                        f"AND {search.is_valid_sql()} AND {ctx.visible_sql(conn)}"
-                    )
-                    if tier == "agent":
-                        where += " AND agent = :agent"
-                    for existing in conn.execute(
-                        f"SELECT text, entities FROM facts WHERE {where}",
-                        {
-                            "key": fact_text_key(clean_text),
-                            "tier": tier,
-                            "cat": category,
-                            "now": now,
-                            **ctx.params,
-                        },
-                    ):
-                        existing_ents = {
-                            e.casefold() for e in loads_list(str(existing["entities"]))
-                        }
-                        if (
-                            normalize_fact_text(str(existing["text"])) == norm
-                            and existing_ents == ent_set
-                        ):
-                            is_dup = True
-                            break
-                if is_dup:
-                    would_refresh += 1
-                else:
-                    would_create += 1
-            typer.echo(
+            outcomes = [_import_outcome(ctx, rec) for rec in prepared]
+            summary = (
                 f"Dry run ({ctx.scope.business}): {len(records)} record(s) valid — "
-                f"{would_create} new, {would_refresh} exact duplicate(s) to refresh, "
-                f"{would_propose} proposal(s)."
+                f"{outcomes.count('create')} new, "
+                f"{outcomes.count('refresh')} exact duplicate(s) to refresh, "
+                f"{outcomes.count('propose')} proposal(s)"
             )
+            if outcomes.count("skip"):
+                summary += f", {outcomes.count('skip')} already imported (skipped)"
+            typer.echo(summary + ".")
             return
 
-        imported = refreshed = proposed = 0
-        for rec, (text, _, tier, source_dict, valid_from) in zip(records, prepared, strict=True):
-            res = facts.remember(
-                ctx,
-                text,
-                keywords=rec.get("keywords"),
-                entities=rec.get("entities"),
-                tier=tier,
-                kind=rec.get("kind"),
-                category=str(rec.get("category") or "fact"),
-                pinned=bool(rec.get("pinned", False)),
-                review_after=rec.get("review_after"),
-                source=source_dict or None,
-                valid_from=valid_from,
-                check_conflicts=check_conflicts and not scan,
-                related_to=rec.get("related_to"),
-                dedup=bool(rec.get("dedup", True)),
-            )
+        imported = refreshed = proposed = skipped = 0
+
+        def details() -> str:
+            parts = [
+                f"{count} {label}"
+                for count, label in (
+                    (refreshed, "refreshed"),
+                    (proposed, "queued as proposal(s)"),
+                    (skipped, "already imported (skipped)"),
+                )
+                if count
+            ]
+            return f" ({', '.join(parts)})" if parts else ""
+
+        for rec in prepared:
+            try:
+                if _already_imported(ctx, rec):
+                    skipped += 1
+                    continue
+                res = facts.remember(
+                    ctx,
+                    rec.text,
+                    keywords=rec.keywords,
+                    entities=rec.entities,
+                    tier=rec.tier,
+                    kind=rec.kind,
+                    category=rec.category,
+                    pinned=rec.pinned,
+                    review_after=rec.review_after,
+                    source=rec.source or None,
+                    valid_from=rec.valid_from,
+                    check_conflicts=check_conflicts and not scan,
+                    related_to=rec.related_to,
+                    part_of=rec.part_of,
+                    dedup=rec.dedup,
+                )
+            except Exception as exc:
+                message = exc.message if isinstance(exc, IngatanError) else f"{exc}"
+                written = imported + refreshed + proposed
+                typer.echo(
+                    f"ingatan: record #{rec.index} was not imported: {one_line(message)}", err=True
+                )
+                typer.echo(
+                    f"ingatan: {written} record(s) before it were written and stay in "
+                    f"{ctx.scope.business}{details()}. Fix the record and run the same import "
+                    "again: a record that is already there is not written twice "
+                    '(unless it says "dedup": false).',
+                    err=True,
+                )
+                raise typer.Exit(1) from exc
             if res.proposal_id is not None:
                 proposed += 1
             elif "(refreshed)" in res.message:
                 refreshed += 1
             else:
                 imported += 1
-        summary = f"Imported {imported + refreshed + proposed} fact(s) into {ctx.scope.business}."
-        details: list[str] = []
-        if refreshed:
-            details.append(f"{refreshed} refreshed")
-        if proposed:
-            details.append(f"{proposed} queued as proposal(s)")
-        if details:
-            summary += f" ({', '.join(details)})"
-        typer.echo(summary)
+        total = imported + refreshed + proposed
+        typer.echo(f"Imported {total} fact(s) into {ctx.scope.business}.{details()}")
         if scan:
             res_scan = scan_conflicts(ctx)
             typer.echo(
@@ -1313,7 +1448,7 @@ def conflicts_review(
         if for_the_rest is None:
             typer.echo(review_ui.MENU)
         for position, pair in enumerate(pairs, start=1):
-            if pair.id not in {open_pair.id for open_pair in review_logic.open_pairs(ctx)}:
+            if not review_ui.still_open(ctx, pair):
                 typer.echo(f"Pair #{pair.id} was settled by an earlier answer.")
                 continue
             typer.echo("")
