@@ -1,26 +1,63 @@
-"""Plain-text rendering of log entries and diffs for the CLI."""
+"""Plain-text rendering of log entries and diffs for the CLI.
+
+Everything the CLI prints that an agent, a model or a file wrote goes through `safe`,
+`one_line` or `shorten`. Stored text is data: a control character in it must not move the
+cursor, erase a line, change colours or set the terminal title, and a bidi override must not
+reorder what the user reads, or the text a reviewer approves would not be the text shown.
+"""
 
 from __future__ import annotations
 
 import json
+import unicodedata
 from typing import Any
 
 from ingatan.audit import Diff, LogEntry
 
-__all__ = ["format_value", "log_line", "render_diff", "shorten"]
+__all__ = ["format_value", "log_line", "one_line", "render_diff", "safe", "shorten"]
 
 NO_CONTENT = "(no content: the fact was forgotten)"
 
+# Characters that change the order in which text is displayed (Unicode bidi controls).
+_BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def _escape(char: str) -> str:
+    code = ord(char)
+    return f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}"
+
+
+def safe(text: str, *, keep_newlines: bool = False) -> str:
+    """`text` with every control character (C0, DEL, C1, ESC included) and every bidi
+    control written as a visible escape such as `\\x1b` or `\\u202e`.
+
+    With `keep_newlines`, a line feed stays a line break (for multi-line messages).
+    """
+    out: list[str] = []
+    for char in text:
+        if keep_newlines and char == "\n":
+            out.append(char)
+        elif char in _BIDI or unicodedata.category(char) == "Cc":
+            out.append(_escape(char))
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def one_line(text: str) -> str:
+    """`text` on one line, whitespace runs as one space, and nothing in it left active."""
+    return safe(" ".join(text.split()))
+
 
 def shorten(text: str, width: int = 70) -> str:
-    flat = " ".join(text.split())
+    flat = one_line(text)
     return flat if len(flat) <= width else flat[: width - 3] + "..."
 
 
 def format_value(value: Any) -> str:
     if isinstance(value, str):
-        return value
-    return json.dumps(value, ensure_ascii=False)
+        return safe(value)
+    return safe(json.dumps(value, ensure_ascii=False))
 
 
 def _summary(entry: LogEntry) -> str:
@@ -35,38 +72,38 @@ def _summary(entry: LogEntry) -> str:
         return "reason: " + shorten(str(after["reason"]))
     if entry.op == "supersede":
         if after.get("superseded_by"):
-            return f"superseded by {after['superseded_by']}"
+            return one_line(f"superseded by {after['superseded_by']}")
         if after.get("pending_proposal"):
-            return f"change waits for approval ({after['pending_proposal']})"
+            return one_line(f"change waits for approval ({after['pending_proposal']})")
     if entry.op == "link" and after.get("dst_id"):
         relation = after.get("relation") or "related_to"
-        return f"linked to {after['dst_id']} ({relation})"
+        return one_line(f"linked to {after['dst_id']} ({relation})")
     if entry.op == "unlink" and after.get("dst_id"):
         relation = after.get("relation")
         suffix = f" ({relation})" if relation else ""
-        return f"unlinked from {after['dst_id']}{suffix}"
+        return one_line(f"unlinked from {after['dst_id']}{suffix}")
     if entry.op == "pin":
         return "pinned" if after.get("pinned") else "unpinned"
     if entry.op == "conflict":
         others = ", ".join(str(other) for other in after.get("conflicts_with") or [])
-        return f"possible conflict with {others} (found once the vector arrived)"
+        return one_line(f"possible conflict with {others} (found once the vector arrived)")
     if entry.op == "undo":
-        return f"undoes entry {after.get('undoes')} ({after.get('undone_op')})"
+        return one_line(f"undoes entry {after.get('undoes')} ({after.get('undone_op')})")
     return ""
 
 
 def log_line(entry: LogEntry) -> str:
     target = entry.fact_id or "-"
     tier = entry.tier or "-"
-    head = f"#{entry.id}  {entry.ts}  {entry.agent}  {entry.op}  {target}  [{tier}]"
+    head = safe(f"#{entry.id}  {entry.ts}  {entry.agent}  {entry.op}  {target}  [{tier}]")
     summary = _summary(entry)
     return f"{head}  {summary}" if summary else head
 
 
 def render_diff(diff: Diff, entry: LogEntry) -> str:
     lines = [
-        f"Log entry #{entry.id}: {entry.op} of {entry.fact_id or '-'}",
-        f"When: {entry.ts}   By: {entry.agent}   Tier: {entry.tier or '-'}",
+        safe(f"Log entry #{entry.id}: {entry.op} of {entry.fact_id or '-'}"),
+        safe(f"When: {entry.ts}   By: {entry.agent}   Tier: {entry.tier or '-'}"),
         "",
     ]
     if diff.before is None and diff.after is None:
@@ -89,12 +126,12 @@ def render_diff(diff: Diff, entry: LogEntry) -> str:
         if old_present and new_present and old == new:
             unchanged.append(key)
             continue
-        lines.append(f"{key}:")
+        lines.append(f"{safe(key)}:")
         if old_present:
             lines.append(f"  - {format_value(old)}")
         if new_present:
             lines.append(f"  + {format_value(new)}")
     if unchanged:
         lines.append("")
-        lines.append("Unchanged: " + ", ".join(unchanged))
+        lines.append("Unchanged: " + safe(", ".join(unchanged)))
     return "\n".join(lines)
