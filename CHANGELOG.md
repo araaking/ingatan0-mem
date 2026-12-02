@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 General usability, search precision, and operational improvements based on real-world multi-project agent usage and a full codebase audit.
 
+### Docs (remaining work made explicit)
+- **Status text corrected:** the README no longer claims GitHub CI has never run (recent pushes to `main` are green), and both status sections now list what is still unverified in one place: PyPI release pending a trusted publisher, HTTP behind reverse proxy/private network and via a real client, the Hermes plugin and Claude Code hooks in live sessions, the Codex guide, and self-host deployment on a real VPS. Loopback-only HTTP is automated in `tests/mcp/test_http_socket.py`.
+
 ### Added
 - **Hermes hybrid memory provider completed:** the `IngatanProvider` now prefetches per-turn recall (`prefetch`/`queue_prefetch`, skipped for trivial prompts), mirrors built-in `MEMORY.md` / `USER.md` writes into Ingatan (`on_memory_write`: `memory` to business tier, `user` to global tier), supplies the durable brief for `on_pre_compress`, and supports `hermes memory setup` (`get_config_schema`/`save_config` to `$HERMES_HOME/ingatan.json`). Tools stay on the MCP server, so the same store remains usable from any MCP client, not only Hermes. Adds optional `hermes ingatan status` (`cli.py`) and expanded `plugin.yaml` hooks.
 - **Self-host deployment package (docs + artifacts only, package still 0.1.0, not on PyPI):** `docs/setup-codex.md` (stdio and HTTP MCP for Codex), `docs/backup-restore.md` (backup/upgrade runbook), `deploy/` (systemd unit, Caddyfile, nginx), and a real loopback-socket HTTP round-trip test (`tests/mcp/test_http_socket.py`). Reverse proxy / Tailscale / Hermes-plugin live verification still open.
