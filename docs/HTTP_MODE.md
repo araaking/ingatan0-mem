@@ -71,7 +71,7 @@ ingatan token revoke <token-id>
 - Failed-auth throttling trusts `X-Forwarded-For` from configured proxy IPs
   (`--forwarded-allow-ips` / `INGATAN_HTTP_FORWARDED_ALLOW_IPS`, defaulting to `127.0.0.1,::1`).
 - The token is never written to a log, an error message or stderr.
-- A valid token routes the request to the MCP server of its scope. The seven tools, their
+- A valid token routes the request to the MCP server of its scope. The eight tools, their
   descriptions and their results are identical to stdio mode. No tool gains a scope
   parameter.
 - Two tokens for the same business and different agents see the same business and global
@@ -113,7 +113,7 @@ ingatan token revoke <token-id>
   without auth; a full `initialize` + `tools/list` + `remember` + `recall` round trip with a
   valid token; two tokens with different agents do not see each other's agent facts; two
   tokens with different businesses do not see each other's business facts; a revoked token
-  gets 401 on the next request; 413 for an oversized body; exactly seven tools.
+  gets 401 on the next request; 413 for an oversized body; exactly eight tools.
 - `tests/cli/`: `serve --http` with no token exits non-zero and names `ingatan token add`;
   `token add` output contains the token once; `token list` output does not contain it.
 

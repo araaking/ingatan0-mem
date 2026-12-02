@@ -1,7 +1,7 @@
 # Ingatan eval report
 
 Date: 2026-12-02  
-Result: 53 scenarios: 52 pass, 0 fail, 0 xfail, 0 xpass, 1 skipped  
+Result: 57 scenarios: 56 pass, 0 fail, 0 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
 
@@ -9,10 +9,10 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 100.0% (58 checks) | over 80% |
-| stale rate | 0.0% (81 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 114 results) | 0 |
-| tokens per brief | mean 77, max 243 (21 briefs) | about 1,000 |
+| recall@5 | 100.0% (62 checks) | over 80% |
+| stale rate | 0.0% (88 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 128 results) | 0 |
+| tokens per brief | mean 76, max 243 (22 briefs) | about 1,000 |
 
 Definitions are in `evals/README.md`.
 
@@ -20,6 +20,7 @@ Definitions are in `evals/README.md`.
 
 | Scenario | Category | Source | Status | First problem |
 |---|---|---|---|---|
+| accent-01-menu-beraksen-dicari-tanpa-aksen | accent | pattern | PASS |  |
 | brief-01-check-first-terpisah | brief | pattern | PASS |  |
 | brief-02-confirm-keluar-dari-check-first | brief | pattern | PASS |  |
 | brief-03-anggaran-token-dan-pemangkasan | brief | pattern | PASS |  |
@@ -31,6 +32,7 @@ Definitions are in `evals/README.md`.
 | conflict-03-nilai-berubah-tetap-tersimpan | conflict | pattern | PASS |  |
 | conflict-incident-01-entitas-umum-tidak-konflik | conflict | incident | PASS |  |
 | conflict-incident-02-snapshot-beda-tanggal-tidak-konflik | conflict | incident | PASS |  |
+| filter-01-aturan-ongkir-di-bawah-banyak-tarif | filter | pattern | PASS |  |
 | forget-01-fakta-agen-sendiri | forget | pattern | PASS |  |
 | forget-02-fakta-bisnis-tidak-bisa-dihapus-agen | forget | pattern | PASS |  |
 | forget-03-fakta-bisnis-dihapus-oleh-user | forget | pattern | PASS |  |
@@ -62,6 +64,8 @@ Definitions are in `evals/README.md`.
 | proposal-03-ditolak-tidak-pernah-muncul | proposal | pattern | PASS |  |
 | proposal-04-supersede-fakta-bisnis-menunggu-persetujuan | proposal | pattern | PASS |  |
 | proposal-05-supersede-ditolak-fakta-kembali-valid | proposal | pattern | PASS |  |
+| ranking-01-fakta-global-tidak-kalah-karena-filenya-kecil | ranking | pattern | PASS |  |
+| retract-01-nilai-salah-kembali | retract | pattern | PASS |  |
 | semantic-01-konflik-entitas-sama-kata-berbeda | semantic | pattern | SKIP | needs an embedding model: skipped (run `python -m evals --embeddings local` to include it) |
 | stale-01-ongkir-lewat-31-hari | stale | pattern | PASS |  |
 | stale-02-jadwal-review-eksplisit | stale | pattern | PASS |  |
@@ -100,6 +104,7 @@ None.
 | proposal-01-pengusul-tidak-melihat-usulannya | tokoku/seo-agent | 20 | 1000 |
 | proposal-02-setelah-disetujui-terlihat-agen-lain | tokoku/seo-agent | 61 | 1000 |
 | proposal-03-ditolak-tidak-pernah-muncul | tokoku/seo-agent | 20 | 1000 |
+| retract-01-nilai-salah-kembali | tokoku/admin | 59 | 1000 |
 | stale-04-fakta-stabil-tidak-basi | tokoku/asisten | 55 | 1000 |
 | supersede-02-rantai-tiga-versi | tokoku/penulis | 58 | 1000 |
 

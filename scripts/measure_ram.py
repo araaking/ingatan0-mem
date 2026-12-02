@@ -225,7 +225,7 @@ class Server:
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         tools = self.request("tools/list", {})["tools"]
-        assert len(tools) == 7, f"expected seven tools, got {len(tools)}"
+        assert len(tools) == 8, f"expected eight tools, got {len(tools)}"
 
     def call(self, tool: str, **arguments: Any) -> str:
         result = self.request("tools/call", {"name": tool, "arguments": arguments})

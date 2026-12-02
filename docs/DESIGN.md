@@ -97,7 +97,7 @@ Hook findings so far:
   checked against Hermes itself. **Implemented as a hybrid (2026-12-02):** the
   Ingatan provider in `src/ingatan/integrations/hermes/` does capture,
   brief injection, per-turn prefetch and built-in-write mirroring, while the
-  seven tools stay on the MCP server so the store is usable from any client.
+  memory tools (eight since `retract`) stay on the MCP server so the store is usable from any client.
   `docs/HOOK_FINDINGS.md` addendum and `docs/setup-hermes.md` describe it.
 - **Claude Code** has a `Stop` hook, but it fires after every turn, not once per
   session. Not yet checked whether it can hand work back to the agent.
