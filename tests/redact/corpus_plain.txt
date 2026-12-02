@@ -28,3 +28,17 @@ Email supplier: sales@gulaaren.example, balas sebelum Jumat.
 Jumlah pesanan 1.250 gelas per minggu, naik 12% dari bulan lalu.
 Tokenizer di SQLite memecah kata menjadi potongan tiga huruf.
 Kata kunci pencarian: kopi, susu, aren, gula.
+Alamat toko-a: Jl. Merdeka 10, kode pos 40115.
+Kode pos 12345 untuk pengiriman ke toko-b.
+Kode produk KP-0012 untuk kopi susu aren.
+Kode akun 1101 untuk Kas di laporan keuangan.
+Kode HS 0901.21 dipakai untuk kopi sangrai.
+Kode SKU 889900 sudah habis di gudang.
+Kode warna #FF0000 untuk logo toko.
+Token budget: 1000 for the session brief.
+Spin 2000 rpm untuk mesin cuci di laundry.
+Day pass: Rp50.000 per orang untuk taman.
+Paket basic plan 2024 sudah aktif.
+Server lokal ada di http://localhost:8080/admin@toko untuk tes.
+The input_tokens: 1200 and output_tokens: 300 for that call.
+Pinned: ya, untuk catatan stok 2026.

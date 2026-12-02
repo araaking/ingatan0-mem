@@ -1,16 +1,28 @@
 """Replace secrets (API keys, tokens, passwords) with a marker before anything is stored.
 
 The marker is the literal text `[redacted]` (constant `MARKER`). Provider keys, JWTs,
-PEM private keys and bearer tokens are replaced whole. In assignments such as
+PEM/PGP private keys and bearer tokens are replaced whole. In assignments such as
 `password=hunter2` or `kata sandi: rahasia` the key name stays and only the value is
-replaced. The pattern list is fixed (no allow-list in the MVP), so a sentence like
-`token: habis` is redacted too.
+replaced; in a URL such as `postgres://app:pw@host` only the password is replaced. The
+pattern list is fixed (no allow-list in the MVP), so a sentence like `token: habis` is
+redacted too.
 
 Forms covered:
-- `key: value`, `key=value`, `key = value` (value runs to the next comma,
-  semicolon or end of line, so `api-key: abcd efgh` redacts both tokens).
+- `key: value`, `key=value`, `key = value` (value runs to the end of the line or to a
+  comma or semicolon followed by a space, so `api-key: abcd efgh` redacts both tokens
+  and `password=abc,def1` redacts the whole password).
 - `key value` where *value* looks secret-like (contains a digit), so ordinary
   prose such as `Token listrik habis` or `secret santa` is left alone.
+- `scheme://user:password@host` and `Authorization: Basic <credentials>`.
+
+Short or everyday key words only count as a word of their own: `pin` does not match
+inside `spin`; `kode` only with a word that makes it a secret (`kode akses`, `kode OTP`,
+not `kode pos` or `kode produk`); `pwd`, `pass` and `auth` only in a config shape
+(`pass=...`, `db_pass: ...`, a line that starts with `pass:`); and `token` not when it is
+an amount of model tokens (`token budget: 1000`).
+
+Every pattern runs in time linear in the length of the text: none of them scans an
+unbounded stretch of text again from each position where it could start.
 
 Not covered (documented limits): secrets split across lines, base64-encoded
 blobs, or a secret whose value contains no digit introduced only by a space
@@ -27,8 +39,9 @@ __all__ = ["MARKER", "redact"]
 MARKER = "[redacted]"
 
 _WHOLE_PATTERNS = [
-    # PEM private key blocks, including a block that was cut off before its END line.
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|[\s\S]*\Z)",
+    # PEM and PGP private key blocks, including a block that was cut off before its END line.
+    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*\Z)",
     # JWT: three base64url parts, header and payload start with "eyJ" ({"...).
     r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}",
     # Provider key prefixes.
@@ -42,6 +55,12 @@ _WHOLE_PATTERNS = [
     r"\bglpat-[A-Za-z0-9_-]{20,}",
     r"\bhf_[A-Za-z0-9]{30,}",
     r"\b(?:sk|rk|pk)_live_[A-Za-z0-9]{16,}",
+    r"\bnpm_[A-Za-z0-9]{36,}",
+    r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}",
+    # Ingatan's own HTTP access token (`ingatan token add`): `igt_` + 43 base64url chars.
+    r"\bigt_[A-Za-z0-9_-]{40,}",
+    # Slack incoming webhook: the path after /services/ is the secret.
+    r"\bhooks\.slack\.com/services/[A-Za-z0-9/_-]{10,}",
     # Other common provider prefixes (same shape, no live keys here).
     r"\bpplx-[A-Za-z0-9_-]{20,}",
     r"\bgsk_[A-Za-z0-9_-]{20,}",
@@ -62,30 +81,79 @@ _BEARER = re.compile(
     re.IGNORECASE,
 )
 
-_KEY_WORDS = (
-    r"password|passwd|passcode|secret|token|api[_-]?key|access[_-]?key|"
-    r"private[_-]?key|credential|sandi|kunci|pin|kode|rahasia"
+# `Authorization: Basic <base64 user:password>`. Only after an Authorization header name,
+# so prose such as "basic plan 2024" is left alone. The scheme name stays.
+_BASIC = re.compile(
+    r"(\bauthorization[\"']?[ \t]*[:=][ \t]*[\"']?Basic[ \t]+)[A-Za-z0-9+/=._~-]{8,}",
+    re.IGNORECASE,
 )
 
-# key (name stays) + separator + value (replaced). The value runs to the next
-# comma, semicolon or end of line, so a space-separated secret value is fully
-# removed (`api-key: abcd efgh` -> `api-key: [redacted]`). Quoted values keep
-# their quotes handled first so JSON stays readable.
+# A password inside a URL: `postgres://user:password@host`, `redis://:password@host`.
+# The scheme, the user name and the host stay. The password stops at `/`, so a port
+# followed by a path (`http://host:8080/a@b`) is not mistaken for one.
+_URL_PASSWORD = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,19}://[^\s:/@?#]{0,256}:)[^\s@/?#]+(?=@)")
+
+# Key words that are unambiguous wherever they appear in an identifier (`db_password`,
+# `GITHUB_TOKEN`, `clientSecret`, `katasandi`). `token` is not a key when it names an
+# amount of model tokens (`token budget: 1000`).
+_TOKEN_WORD = r"token(?![ \t_-]*(?:budget|limit|count|usage|window)\b)"
+_LONG_KEYS = (
+    r"password|passwd|passcode|secret|" + _TOKEN_WORD + r"|api[_-]?key|access[_-]?key|"
+    r"private[_-]?key|credential|sandi"
+)
+_LONG_SPACE_KEYS = r"password|passwd|passcode|secret|" + _TOKEN_WORD + r"|api[_-]?key|sandi"
+# Everyday words: only as a word of their own (start of a word, after `_`, `.` or `-`, or
+# a camelCase hump), so `spin 2000` is not a PIN. `kode` (code) only with a word that makes
+# it a secret: `kode akses 884211`, not `kode pos 40115` or `kode produk KP-12`.
+_OWN_WORD = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
+_SECRET_KODE = (
+    r"kode[ \t_-]?(?:akses|otp|verifikasi|rahasia|keamanan|pin|aktivasi|login|masuk|"
+    r"brankas|pintu|gembok)\b"
+)
+_SHORT_KEYS = _OWN_WORD + r"(?:" + _SECRET_KODE + r"|pin|kunci|rahasia)"
+
+_KEY_WORDS = r"(?:" + _LONG_KEYS + r"|" + _SHORT_KEYS + r")"
+_SPACE_KEY_WORDS = r"(?:" + _LONG_SPACE_KEYS + r"|" + _SHORT_KEYS + r")"
+
+# The value of an assignment: a quoted string, or text up to the end of the line or to a
+# comma or semicolon followed by a space or a quote (as between JSON fields). A comma inside
+# a value (`password=abc,def1`) stays part of it.
+_VALUE = r"(?:\"[^\"\n]*\"|'[^'\n]*'|(?:[^\n,;]|[,;](?=[^\s,;\"']))+)"
+
+# key (name stays) + separator + value (replaced). The match starts at the key word; what
+# comes before it in the same identifier is left as it is anyway. Starting there keeps the
+# match linear: a lazy `[\w.-]*?` prefix in front of the key word was tried from every word
+# start of a long `a.b.c.d...` run and scanned the rest of the run each time (quadratic).
 _ASSIGNMENT = re.compile(
-    r"(?P<key>\b[\w.-]*?(?:" + _KEY_WORDS + r"))"
+    r"(?P<key>" + _KEY_WORDS + r")"
     r"(?P<sep>[\"']?[ \t]*[:=][ \t]*)"
-    r"(?P<value>\"[^\"\n]*\"|'[^'\n]*'|[^\n,;]+)",
+    r"(?P<value>" + _VALUE + r")",
     re.IGNORECASE,
+)
+
+# `pwd`, `pass` and `auth` are everyday words, so only in a config or query-string shape:
+# right before `=` (`pass=...`), as the last part of an identifier (`db_pass: ...`), at the
+# start of a line (`pass: ...`, `- auth: ...`) or right after `{ , ; & ? " '` (JSON, query
+# strings). `Day pass: Rp50.000` is left alone.
+_SHORT_KEYS_CFG = r"pwd|pass|auth"
+_SHORT_ASSIGNMENT = re.compile(
+    r"(?P<key>(?:^[ \t]*(?:[-*][ \t]+)?|(?<=[_.\-{,;&?\"'])|(?<![A-Za-z0-9])(?=(?:"
+    + _SHORT_KEYS_CFG
+    + r")=))"
+    r"(?:" + _SHORT_KEYS_CFG + r"))"
+    r"(?P<sep>[\"']?[ \t]*[:=][ \t]*)"
+    r"(?P<value>" + _VALUE + r")",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # Longer key phrases: `kunci server saya: abcd12345`. The keyword is at the
 # start, up to three ordinary words follow before the separator. Only when the
-# value carries a digit and its first token is at least 4 chars, so
-# `Kata kunci pencarian: kopi` and `Kode gudang 77` are left alone.
+# value carries a digit (in its first 256 characters) and its first token is at least
+# 4 chars, so `Kata kunci pencarian: kopi` and `Kode gudang 77` are left alone.
 _ASSIGNMENT_WORDY = re.compile(
-    r"(?P<key>\b[\w.-]*?(?:" + _KEY_WORDS + r")(?:[ \t]+[\w.-]+){1,3})"
+    r"(?P<key>" + _KEY_WORDS + r"(?:[ \t]+[\w.-]+){1,3})"
     r"(?P<sep>[\"']?[ \t]*[:=][ \t]*)"
-    r"(?P<value>(?=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\n,;]*\d))(?=\S{4,})[^\n,;]+)",
+    r"(?P<value>(?=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\n,;]{0,256}?\d))(?=\S{4,})" + _VALUE + r")",
     re.IGNORECASE,
 )
 
@@ -94,19 +162,29 @@ _ASSIGNMENT_WORDY = re.compile(
 # survives. `password hunter2` is caught directly; `pin ATM 123456` via the
 # optional middle word (`ATM`).
 _SPACE_ASSIGNMENT = re.compile(
-    r"(?P<key>\b[\w.-]*?(?:password|passwd|passcode|secret|token|api[_-]?key|sandi|kunci|pin|kode|rahasia))"
+    r"(?P<key>" + _SPACE_KEY_WORDS + r")"
     r"(?P<sep>[ \t]{1,3}(?:[^\s\"']+[ \t]+)?)"
     r"(?P<value>(?=[^\s\"']*\d)[^\s\"']{4,})",
     re.IGNORECASE,
 )
 
 
+def _keep_key(match: re.Match[str]) -> str:
+    return f"{match.group('key')}{match.group('sep')}{MARKER}"
+
+
+def _keep_prefix(match: re.Match[str]) -> str:
+    return f"{match.group(1)}{MARKER}"
+
+
 def redact(text: str) -> str:
     """Return `text` with every secret-looking part replaced by `MARKER`."""
     text = _WHOLE.sub(MARKER, text)
-    text = _BEARER.sub(lambda m: f"{m.group(1)}{MARKER}", text)
-    # Trim trailing spaces that a greedy value would swallow before the marker.
-    text = _ASSIGNMENT.sub(lambda m: f"{m.group('key')}{m.group('sep')}{MARKER}", text)
-    text = _ASSIGNMENT_WORDY.sub(lambda m: f"{m.group('key')}{m.group('sep')}{MARKER}", text)
-    text = _SPACE_ASSIGNMENT.sub(lambda m: f"{m.group('key')}{m.group('sep')}{MARKER}", text)
+    text = _URL_PASSWORD.sub(_keep_prefix, text)
+    text = _BEARER.sub(_keep_prefix, text)
+    text = _BASIC.sub(_keep_prefix, text)
+    text = _ASSIGNMENT.sub(_keep_key, text)
+    text = _SHORT_ASSIGNMENT.sub(_keep_key, text)
+    text = _ASSIGNMENT_WORDY.sub(_keep_key, text)
+    text = _SPACE_ASSIGNMENT.sub(_keep_key, text)
     return text

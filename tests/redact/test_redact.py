@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -86,3 +87,54 @@ def test_space_separator_and_indonesian_keys() -> None:
     assert redact("Password manager yang dipakai tim") == "Password manager yang dipakai tim"
     assert redact("Kode gudang 77") == "Kode gudang 77"
     assert redact("Kata kunci pencarian: kopi, susu") == "Kata kunci pencarian: kopi, susu"
+
+
+def test_url_password_keeps_scheme_user_and_host() -> None:
+    assert (
+        redact("DB: postgres://app:S3cret9@db.example.com:5432/toko")
+        == f"DB: postgres://app:{MARKER}@db.example.com:5432/toko"
+    )
+    # A port followed by a path with an @ in it is not a password.
+    assert redact("http://localhost:8080/admin@toko") == "http://localhost:8080/admin@toko"
+
+
+def test_basic_auth_keeps_the_scheme_name() -> None:
+    assert redact("Authorization: Basic YWRtaW46cGFzczEyMw==") == f"Authorization: Basic {MARKER}"
+
+
+def test_a_comma_followed_by_a_space_still_ends_the_value() -> None:
+    assert redact("password: abc1, user: budi") == f"password: {MARKER}, user: budi"
+    assert redact('{"pin": 1234,"nama":"Budi"}') == '{"pin": ' + MARKER + ',"nama":"Budi"}'
+
+
+def test_short_key_words_only_count_as_their_own_word() -> None:
+    assert redact("db_pin=5521") == f"db_pin={MARKER}"
+    assert redact("atmPin: 5521") == f"atmPin: {MARKER}"
+    assert redact("Spin 2000 rpm") == "Spin 2000 rpm"
+    assert redact("kode akses 884211") == f"kode akses {MARKER}"
+    assert redact("Kode pos 40115") == "Kode pos 40115"
+    assert redact("Day pass: Rp50.000") == "Day pass: Rp50.000"
+    assert redact("pass: Kopi123") == f"pass: {MARKER}"
+
+
+# Before the fix, the three key=value patterns let a lazy `[\w.-]*?` reach the key word
+# from every word start of a long `a.b.c...` run, which made redaction quadratic: 8,000
+# characters took about 8 seconds and froze an HTTP server holding the GIL.
+ADVERSARIAL = [
+    "a." * 6000,
+    ".".join(["10"] * 4000),
+    "x-" * 6000,
+    "kunci a: " * 1500,
+    "pin " * 3000,
+    "password " * 1500,
+    "a://b:" * 2000,
+    "Bearer a" * 1500,
+    "\npass:" * 2000,
+]
+
+
+def test_redaction_is_linear_on_adversarial_text() -> None:
+    started = time.perf_counter()
+    for text in ADVERSARIAL:
+        redact(text)
+    assert time.perf_counter() - started < 2.0
