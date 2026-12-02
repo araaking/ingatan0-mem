@@ -42,8 +42,9 @@ tokens exist (zero is fine).
 ## 2. Start the server
 
 ```
-ingatan serve --http                              # 127.0.0.1:8765, this machine only
-ingatan serve --http --host 0.0.0.0 --port 9000   # all interfaces
+ingatan serve --http                                    # 127.0.0.1:8765, this machine only
+ingatan serve --http --host 0.0.0.0 --port 9000         # all interfaces
+ingatan serve --http --forwarded-allow-ips 10.0.0.0/8   # trust X-Forwarded-For from a non-loopback proxy
 ```
 
 - The MCP endpoint is `/mcp`. `GET /healthz` answers `200 {"status": "ok"}` without a token
@@ -62,7 +63,11 @@ ingatan serve --http --host 0.0.0.0 --port 9000   # all interfaces
   model (automatically unloaded after `idle_unload_seconds`, default 300s), instead of
   loading one copy per stdio agent process. See [EMBEDDINGS.md](EMBEDDINGS.md).
 - Requests above 1 MiB are refused with `413`. A missing, malformed or unknown token gets
-  `401` with `WWW-Authenticate: Bearer`; the body does not say which of the three it was.
+  `401` with `WWW-Authenticate: Bearer`; the body does not say which of the three it was. If
+  opening a scope's SQLite database fails, `/mcp` answers `503 {"error": "service unavailable"}`.
+- Failed authentication throttling uses the peer IP (`X-Forwarded-For` is honored from trusted
+  proxies via `proxy_headers=True`; defaults to loopback `127.0.0.1,::1`, configurable with
+  `--forwarded-allow-ips` or `INGATAN_HTTP_FORWARDED_ALLOW_IPS`).
 - The server makes no outbound network call, unless a remote embedding provider
   (`ollama`, `openai`, `gemini`) is configured in `[embeddings]`.
 
@@ -80,15 +85,20 @@ be read by anyone on the path. Use one of these:
   network layer reach it, or bind to the address of the private interface with `--host`.
   Nothing is exposed to the public internet. (*not verified*)
 - **Reverse proxy with TLS.** Keep Ingatan on `127.0.0.1` and put Caddy, nginx or similar in
-  front. The proxy must pass the path `/mcp` through unchanged and must forward the
-  `Authorization` header. Ready-to-adapt examples:
-  `deploy/Caddyfile` and `deploy/nginx-ingatan.conf`. A minimal Caddyfile: (*not verified*)
+  front. The proxy must pass `/mcp` and `/healthz` through unchanged, disable response
+  buffering for streamable HTTP, and forward the `Authorization` header. Ready-to-adapt
+  examples: `deploy/Caddyfile` and `deploy/nginx-ingatan.conf`. A minimal Caddyfile:
+  (*not verified*)
 
   ```
   memory.example.net {
       reverse_proxy 127.0.0.1:8765
   }
   ```
+
+  If your reverse proxy sits on another host or container bridge (not `127.0.0.1` / `::1`),
+  pass `--forwarded-allow-ips <proxy-ip-or-cidr>` (or set `INGATAN_HTTP_FORWARDED_ALLOW_IPS`)
+  so failed-auth throttling distinguishes individual clients instead of throttling the proxy IP.
 
 The SDK's own Host and Origin check (DNS-rebinding protection) is switched off on purpose,
 because the real hostname is not known to Ingatan and every request to `/mcp` already needs

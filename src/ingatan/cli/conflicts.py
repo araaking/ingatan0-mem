@@ -96,6 +96,14 @@ def compute_report(log: Iterable[LogEntry]) -> ConflictReport:
                     fid in pair and any(other.lower() in reason for other in pair if other != fid)
                 ),
             )
+        elif entry.op == "link" and after.get("dst_id") and after.get("resolved_conflicts"):
+            src_id = entry.fact_id
+            dst_id = str(after["dst_id"])
+            _close(
+                open_pairs,
+                resolved,
+                lambda pair, a=src_id, b=dst_id: a in pair and b in pair,
+            )
     return ConflictReport(candidates=len(seen), resolved=len(resolved))
 
 

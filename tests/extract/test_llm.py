@@ -178,3 +178,30 @@ def test_an_answer_that_does_not_come_in_time_is_timed_out(
     monkeypatch.setattr(llm, "_post_json", slow)
     with pytest.raises(llm.TimedOut, match="did not finish"):
         llm.chat(LlmConfig(provider="ollama", model="m"), "s", "u")
+
+
+def test_chat_validates_direct_config_and_caps_response_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ingatan.errors import ConfigError
+
+    with pytest.raises(ConfigError):
+        llm.chat(
+            LlmConfig(provider="openai", model="m", api_base="http://attacker.example/v1"), "s", "u"
+        )
+    with pytest.raises(ConfigError, match="api_key_env"):
+        llm.chat(LlmConfig(provider="openai", model="m", api_key_env="BAD ENV"), "s", "u")
+
+    class _OversizedResponse:
+        def __enter__(self) -> _OversizedResponse:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def read(self, n: int = -1) -> bytes:
+            return b"{" * (n if n > 0 else llm.MAX_RESPONSE_BYTES + 1)
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: _OversizedResponse())
+    with pytest.raises(llm.Unreachable, match="exceeded"):
+        llm.chat(LlmConfig(provider="ollama", model="m"), "s", "u")

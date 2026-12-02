@@ -557,3 +557,26 @@ def test_session_start_with_the_real_brief_when_it_exists(
     context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
     assert "Harga kopi susu 18000 rupiah" in context
     assert "zzepisodeunikzz" not in context
+
+
+def test_user_prompt_writes_pending_file_with_private_permissions(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    project: Path,
+    ingatan_home: Path,
+) -> None:
+    import os
+
+    code, _, _ = call(
+        monkeypatch,
+        capsys,
+        "user-prompt",
+        {"cwd": str(project), "session_id": SESSION, "prompt": "Catatan privat"},
+    )
+    assert code == 0
+    pending_dir = ingatan_home / "pending"
+    pending_file = pending_dir / f"{SESSION}.json"
+    assert pending_file.is_file()
+    if os.name == "posix":
+        assert (pending_dir.stat().st_mode & 0o777) == 0o700
+        assert (pending_file.stat().st_mode & 0o777) == 0o600

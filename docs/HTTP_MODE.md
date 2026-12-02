@@ -23,9 +23,10 @@ token; it does not need the `ingatan` package installed.
 ### Starting the server
 
 ```
-ingatan serve                      # stdio, unchanged
-ingatan serve --http               # 127.0.0.1:8765
+ingatan serve                                                # stdio, unchanged
+ingatan serve --http                                         # 127.0.0.1:8765
 ingatan serve --http --host 0.0.0.0 --port 9000
+ingatan serve --http --forwarded-allow-ips 10.0.0.0/8        # proxy trust allowlist
 ```
 
 - Transport: MCP streamable HTTP from the `mcp` SDK, at path `/mcp`.
@@ -50,10 +51,11 @@ ingatan token revoke <token-id>
 ```
 
 - `add` prints the token once. Format: `igt_` followed by 32 bytes from `secrets`, URL-safe
-  base64 without padding. Only its SHA-256 hash is stored.
+  base64 without padding. Only its SHA-256 hash is stored. Operations acquire both a thread
+  lock and an advisory lock outside `<INGATAN_HOME>` so concurrent CLI calls never lose updates.
 - Storage: `<INGATAN_HOME>/tokens.json`, written atomically (temp file, then `os.replace`),
-  mode `0600` where the platform supports it. Each record: `id` (`t_` + 8 hex chars),
-  `hash`, `business`, `agent`, `label`, `created`.
+  mode `0600` (`0700` parent folder) where the platform supports it. Each record: `id`
+  (`t_` + 8 hex chars), `hash`, `business`, `agent`, `label`, `created`.
 - `business` and `agent` pass `validate_business` / `validate_agent`.
 - `list` shows id, business, agent, label, created. Never the token or the hash.
 - `revoke` removes the record. A running server stops accepting the token on the next
@@ -66,20 +68,26 @@ ingatan token revoke <token-id>
 - Missing, malformed or unknown token: `401` with `WWW-Authenticate: Bearer` and a JSON body
   `{"error": "unauthorized"}`. The body does not say which of the three it was. Token lookup
   is by hash, compared with `hmac.compare_digest`.
+- Failed-auth throttling trusts `X-Forwarded-For` from configured proxy IPs
+  (`--forwarded-allow-ips` / `INGATAN_HTTP_FORWARDED_ALLOW_IPS`, defaulting to `127.0.0.1,::1`).
 - The token is never written to a log, an error message or stderr.
 - A valid token routes the request to the MCP server of its scope. The seven tools, their
   descriptions and their results are identical to stdio mode. No tool gains a scope
   parameter.
 - Two tokens for the same business and different agents see the same business and global
   facts and their own agent notes, exactly like two local agents today.
-- Request bodies above 1 MiB are refused with `413`.
+- Request bodies above 1 MiB are refused with `413`. If opening a scope database fails, `/mcp`
+  answers `503 {"error": "service unavailable"}`.
 
 ### Concurrency
 
-- One process, one event loop. A `Context` is opened per scope on first use, on the
-  event-loop thread, and reused. Contexts are closed on shutdown.
-- All SQLite work stays on the event-loop thread (the tools are `async def` for this
-  reason; keep it).
+- One process, one asyncio event loop. A `Context` is opened per scope on first use and cached
+  until shutdown, config reload, or token revocation.
+- Connections use `check_same_thread=False` paired with a per-`Context` `RLock` (`ctx.lock`),
+  and tool calls execute via `asyncio.to_thread` so blocking SQLite or embedding calls never
+  freeze the event loop while preserving serialized connection access.
+- Replacing or evicting a `_ScopeServer` tracks active requests (`_acquire_server` /
+  `_release_server`) and drains in-flight work before stopping the session manager or closing DBs.
 - The CLI on the same machine may run while the server runs (WAL already allows it).
 
 ## Code layout
@@ -87,11 +95,12 @@ ingatan token revoke <token-id>
 - `src/ingatan/tokens/__init__.py`: `Token` record, `add`, `list_tokens`, `revoke`,
   `TokenStore` with `lookup(raw) -> Scope | None` and mtime-based reload. No import of
   `mcp`, `starlette` or `pydantic`.
-- `src/ingatan/mcp/http.py`: `build_app(home) -> ASGI app` and `run_http(host, port)`.
-  Auth, `/healthz`, body limit, per-scope server cache. `mcp/server.py` keeps `build_server`
-  and stdio `run` as they are.
-- `src/ingatan/cli/commands.py`: `--http/--host/--port` on `serve`, and the `token`
-  sub-commands.
+- `src/ingatan/mcp/http.py`: `build_app(home) -> ASGI app` and
+  `run_http(host, port, forwarded_allow_ips=None)`. Auth, `/healthz`, body limit,
+  in-flight draining per-scope server cache. `mcp/server.py` keeps `build_server` and
+  `build_multi_server` for stdio and HTTP.
+- `src/ingatan/cli/commands.py`: `--http/--host/--port/--forwarded-allow-ips` on `serve`, and
+  the `token` sub-commands.
 - `ingatan doctor`: one new line that reports the number of tokens (0 is fine and is not an
   error).
 

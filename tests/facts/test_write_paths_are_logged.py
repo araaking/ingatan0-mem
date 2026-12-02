@@ -152,7 +152,29 @@ CASES: dict[str, tuple[Callable[[Context], Any], Callable[[Context, Any], object
         lambda ctx, s: proposals.reject(ctx, s),
         "glob",
     ),
+    "link two business facts": (
+        lambda ctx: (approved(ctx, "business"), approved(ctx, "business")),
+        lambda ctx, s: facts.link_facts(ctx, s[0], s[1]),
+        "business",
+    ),
+    "unlink two business facts": (
+        lambda ctx: _linked_pair(ctx),
+        lambda ctx, s: facts.unlink_facts(ctx, s[0], s[1]),
+        "business",
+    ),
+    "pin a business fact": (
+        lambda ctx: approved(ctx, "business"),
+        lambda ctx, s: facts.set_pinned(ctx, s, True),
+        "business",
+    ),
 }
+
+
+def _linked_pair(ctx: Context) -> tuple[str, str]:
+    a = approved(ctx, "business")
+    b = approved(ctx, "business")
+    facts.link_facts(ctx, a, b, _audit=False)
+    return a, b
 
 
 def _queued_replacement(ctx: Context, tier: str) -> str:

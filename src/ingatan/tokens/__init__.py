@@ -15,6 +15,8 @@ import json
 import os
 import secrets
 import tempfile
+import threading
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -44,6 +46,43 @@ __all__ = [
 
 TOKEN_PREFIX = "igt_"
 FILE_NAME = "tokens.json"
+
+_LOCK_MAP_GUARD = threading.Lock()
+_PATH_LOCKS: dict[Path, threading.Lock] = {}
+
+
+@contextlib.contextmanager
+def _tokens_lock(home: Path) -> Iterator[None]:
+    """Serialize `tokens.json` read-modify-write cycles across threads and POSIX processes."""
+    key = tokens_path(home).resolve()
+    with _LOCK_MAP_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PATH_LOCKS[key] = lock
+    lock.acquire()
+    fd: int | None = None
+    try:
+        if os.name == "posix":
+            import fcntl
+
+            digest = hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:16]
+            lock_path = Path(tempfile.gettempdir()) / f"ingatan-tokens-{digest}.lock"
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fd is not None and os.name == "posix":
+                import fcntl
+
+                with contextlib.suppress(OSError):
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        lock.release()
 
 
 @dataclass(frozen=True)
@@ -104,6 +143,8 @@ def _write(path: Path, records: list[Token]) -> None:
     `mkstemp` creates the file with mode 0600 on POSIX; Windows has no such mode bits.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        path.parent.chmod(0o700)
     payload = json.dumps(
         {"tokens": [asdict(r) for r in records]}, ensure_ascii=False, indent=2, sort_keys=True
     )
@@ -113,6 +154,8 @@ def _write(path: Path, records: list[Token]) -> None:
             handle.write(payload + "\n")
             handle.flush()
             os.fsync(handle.fileno())
+        with contextlib.suppress(OSError):
+            os.chmod(temp_name, 0o600)
         os.replace(temp_name, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -131,22 +174,23 @@ def add(home: Path, business: str, agent: str, label: str = "") -> tuple[str, To
     business = validate_business(business)
     agent = validate_agent(agent)
     path = tokens_path(home)
-    records = _read(path)
-    taken = {r.id for r in records}
-    token_id = f"t_{secrets.token_hex(4)}"
-    while token_id in taken:  # pragma: no cover - 1 in 4 billion
+    with _tokens_lock(home):
+        records = _read(path)
+        taken = {r.id for r in records}
         token_id = f"t_{secrets.token_hex(4)}"
-    raw = new_secret()
-    record = Token(
-        id=token_id,
-        hash=hash_token(raw),
-        business=business,
-        agent=agent,
-        label=label.strip(),
-        created=timeutil.iso(timeutil.now()),
-    )
-    _write(path, [*records, record])
-    return raw, record
+        while token_id in taken:  # pragma: no cover - 1 in 4 billion
+            token_id = f"t_{secrets.token_hex(4)}"
+        raw = new_secret()
+        record = Token(
+            id=token_id,
+            hash=hash_token(raw),
+            business=business,
+            agent=agent,
+            label=label.strip(),
+            created=timeutil.iso(timeutil.now()),
+        )
+        _write(path, [*records, record])
+        return raw, record
 
 
 def list_tokens(home: Path) -> list[Token]:
@@ -156,13 +200,14 @@ def list_tokens(home: Path) -> list[Token]:
 def revoke(home: Path, token_id: str) -> Token:
     """Remove a record. Raises `NotFoundError` for an unknown id."""
     path = tokens_path(home)
-    records = _read(path)
-    kept = [r for r in records if r.id != token_id]
-    if len(kept) == len(records):
-        raise NotFoundError(f"No token {token_id}. Run `ingatan token list` to see the ids.")
-    removed = next(r for r in records if r.id == token_id)
-    _write(path, kept)
-    return removed
+    with _tokens_lock(home):
+        records = _read(path)
+        kept = [r for r in records if r.id != token_id]
+        if len(kept) == len(records):
+            raise NotFoundError(f"No token {token_id}. Run `ingatan token list` to see the ids.")
+        removed = next(r for r in records if r.id == token_id)
+        _write(path, kept)
+        return removed
 
 
 class TokenStore:

@@ -167,3 +167,50 @@ def test_doctor_fails_on_a_corrupt_token_file(invoke: Invoke, ingatan_home: Path
     result = invoke("doctor")
     assert result.exit_code == 1
     assert re.search(r"^\[FAIL\] tokens:", result.stdout, re.MULTILINE)
+
+
+def test_serve_http_passes_forwarded_allow_ips_and_requires_http(
+    invoke: Invoke, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_http_module(monkeypatch)
+    res = invoke("serve", "--http", "--forwarded-allow-ips", "10.0.0.0/8")
+    assert res.exit_code == 0, res.output
+    assert calls == [{"forwarded_allow_ips": "10.0.0.0/8"}]
+
+    bad = invoke("serve", "--forwarded-allow-ips", "*")
+    assert bad.exit_code == 1 and "--http" in bad.output
+
+
+def test_run_http_configures_proxy_headers_and_forwarded_allow_ips(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uvicorn
+
+    from ingatan.mcp.http import run_http
+
+    tokens.add(ingatan_home, "kopi", "claude-mac")
+    configs: list[dict[str, Any]] = []
+
+    class _FakeConfig:
+        def __init__(self, app: Any, **kwargs: Any) -> None:
+            configs.append({"app": app, **kwargs})
+
+    class _FakeServer:
+        def __init__(self, config: Any) -> None:
+            self.config = config
+
+        def run(self) -> None:
+            return None
+
+    monkeypatch.setattr(uvicorn, "Config", _FakeConfig)
+    monkeypatch.setattr(uvicorn, "Server", _FakeServer)
+    monkeypatch.delenv("INGATAN_HTTP_FORWARDED_ALLOW_IPS", raising=False)
+    monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+
+    run_http()
+    assert configs[-1]["proxy_headers"] is True
+    assert configs[-1]["forwarded_allow_ips"] == "127.0.0.1,::1"
+
+    monkeypatch.setenv("INGATAN_HTTP_FORWARDED_ALLOW_IPS", "10.20.0.0/16")
+    run_http()
+    assert configs[-1]["forwarded_allow_ips"] == "10.20.0.0/16"

@@ -14,16 +14,18 @@ import asyncio
 import contextlib
 import ipaddress
 import json
+import os
+import sqlite3
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 
-from ingatan.errors import ConfigError
+from ingatan.errors import ConfigError, IngatanError
 from ingatan.facts import backfill
 from ingatan.mcp.server import build_server
 from ingatan.scope import Context, Scope, data_home, open_context
@@ -117,6 +119,12 @@ class _ScopeServer:
     manager: StreamableHTTPSessionManager
     stop: asyncio.Event
     task: asyncio.Task[None]
+    active_requests: int = 0
+    idle: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def __post_init__(self) -> None:
+        if self.active_requests == 0:
+            self.idle.set()
 
 
 class HTTPApp:
@@ -126,6 +134,7 @@ class HTTPApp:
     # client IP per minute gets 429. Tokens are 256-bit, so this is a brake,
     # not the lock.
     MAX_FAILED_AUTH_PER_MINUTE = 30
+    DRAIN_TIMEOUT_SECONDS = 10.0
 
     def __init__(self, home: Path) -> None:
         self.home = home
@@ -170,14 +179,20 @@ class HTTPApp:
         await send({"type": "lifespan.shutdown.complete"})
 
     async def _close_server(self, server: _ScopeServer) -> None:
+        # Wait for in-flight requests on this scope server to finish before closing its DBs.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(server.idle.wait(), timeout=self.DRAIN_TIMEOUT_SECONDS)
         server.stop.set()
         await asyncio.gather(server.task, return_exceptions=True)
         server.context.close()
 
-    async def _server_for(self, scope: Scope) -> _ScopeServer:
+    async def _get_or_start(self, scope: Scope, *, acquire: bool) -> _ScopeServer:
         key = (scope.business, scope.agent)
         found = self._servers.get(key)
         if found is not None and found.context.scope == scope:
+            if acquire:
+                found.active_requests += 1
+                found.idle.clear()
             return found
         lock = self._lock
         if lock is None:
@@ -186,17 +201,36 @@ class HTTPApp:
         async with lock:
             found = self._servers.get(key)
             if found is not None and found.context.scope == scope:
+                if acquire:
+                    found.active_requests += 1
+                    found.idle.clear()
                 return found
             if found is not None:
                 stale = found
             found = await self._start(scope)
+            if acquire:
+                found.active_requests += 1
+                found.idle.clear()
             self._servers[key] = found
         if stale is not None:
             await self._close_server(stale)
         return found
 
+    async def _server_for(self, scope: Scope) -> _ScopeServer:
+        return await self._get_or_start(scope, acquire=False)
+
+    async def _acquire_server(self, scope: Scope) -> _ScopeServer:
+        return await self._get_or_start(scope, acquire=True)
+
+    @staticmethod
+    def _release_server(server: _ScopeServer) -> None:
+        if server.active_requests > 0:
+            server.active_requests -= 1
+            if server.active_requests == 0:
+                server.idle.set()
+
     async def _start(self, scope: Scope) -> _ScopeServer:
-        # On the event-loop thread, like every tool call: the SQLite connections belong here.
+        # `check_same_thread=False` + `context.lock` allow tool execution off the event loop.
         context = open_context(scope)
         if scope.embeddings.defer:
             backfill.notify(scope)  # catch up on what an earlier run left queued
@@ -293,9 +327,16 @@ class HTTPApp:
             await self._evict_revoked_scopes()
             await _unauthorized(send)
             return
-        server = await self._server_for(who)
-        # The SDK refuses bodies above MAX_BODY_BYTES with 413 before parsing them.
-        await server.manager.handle_request(scope, receive, send)
+        try:
+            server = await self._acquire_server(who)
+        except (IngatanError, sqlite3.Error):
+            await _respond(send, 503, {"error": "service unavailable"})
+            return
+        try:
+            # The SDK refuses bodies above MAX_BODY_BYTES with 413 before parsing them.
+            await server.manager.handle_request(scope, receive, send)
+        finally:
+            self._release_server(server)
 
     async def _evict_revoked_scopes(self) -> None:
         """Close cached scope servers whose `(business, agent)` no longer has any valid token."""
@@ -315,7 +356,11 @@ def build_app(home: Path) -> HTTPApp:
     return HTTPApp(home)
 
 
-def run_http(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
+def run_http(
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    forwarded_allow_ips: str | list[str] | None = None,
+) -> None:
     """Serve HTTP until interrupted. Refuses to start when no token exists."""
     limit_math_threads()
     home = data_home()
@@ -332,7 +377,23 @@ def run_http(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
         )
     import uvicorn
 
+    env_forwarded = (
+        os.environ.get("INGATAN_HTTP_FORWARDED_ALLOW_IPS")
+        or os.environ.get("FORWARDED_ALLOW_IPS")
+        or ""
+    ).strip()
+    allow_forwarded = (
+        forwarded_allow_ips
+        if forwarded_allow_ips is not None
+        else (env_forwarded or "127.0.0.1,::1")
+    )
     config = uvicorn.Config(
-        build_app(home), host=host, port=port, log_level="warning", server_header=False
+        build_app(home),
+        host=host,
+        port=port,
+        log_level="warning",
+        server_header=False,
+        proxy_headers=True,
+        forwarded_allow_ips=allow_forwarded,
     )
     uvicorn.Server(config).run()
