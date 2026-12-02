@@ -394,7 +394,7 @@ def test_prefetch_cache_is_bounded_and_finished_threads_pruned(
     for i in range(MAX_PREFETCH_CACHE + 25):
         assert provider.prefetch(f"kueri memori {i}", session_id="s") == f"res:kueri memori {i}"
     assert len(provider._prefetch_cache) == MAX_PREFETCH_CACHE
-    assert "s:kueri memori 0" not in provider._prefetch_cache
+    assert provider._prefetch_key("s", "kueri memori 0") not in provider._prefetch_cache
 
     finished = threading.Thread(target=lambda: None)
     finished.start()
@@ -403,3 +403,77 @@ def test_prefetch_cache_is_bounded_and_finished_threads_pruned(
     provider.queue_prefetch("kueri lanjutan baru", session_id="s")
     assert finished not in provider._prefetch_threads
     provider.shutdown()
+
+
+# ---- the setup file is read before `initialize()` (Hermes asks `is_available()` first) ----
+
+
+def _setup_only(monkeypatch: pytest.MonkeyPatch, folder: Path, business: str = "tokoku") -> None:
+    """Scope only from `<folder>/ingatan.json`, as `hermes memory setup` leaves it."""
+    IngatanProvider().save_config({"business": business, "agent": "hermes"}, str(folder))
+    monkeypatch.delenv("INGATAN_BUSINESS", raising=False)
+    monkeypatch.delenv("INGATAN_AGENT", raising=False)
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.delitem(sys.modules, "hermes_constants", raising=False)
+
+
+def test_setup_file_in_hermes_home_is_found_before_initialize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_only(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    provider = IngatanProvider()  # no initialize(): the order Hermes uses
+    assert provider.is_available() is True
+    assert provider.unavailable_reason() == ""
+    assert provider._scope().business == "tokoku"
+
+
+def test_setup_file_location_comes_from_hermes_constants_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / "profiles" / "kerja"
+    _setup_only(monkeypatch, profile, business="toko-a")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "elsewhere"))
+    fake = types.ModuleType("hermes_constants")
+    fake.get_hermes_home = lambda: profile  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "hermes_constants", fake)
+    assert IngatanProvider()._scope().business == "toko-a"
+
+
+def test_setup_file_in_the_default_hermes_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup_only(monkeypatch, Path.home() / ".hermes")  # HOME is a temporary folder in tests
+    assert IngatanProvider().is_available() is True
+
+
+def test_folder_from_initialize_wins_over_the_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_only(monkeypatch, tmp_path / "a", business="toko-a")
+    IngatanProvider().save_config({"business": "toko-b", "agent": "hermes"}, str(tmp_path / "b"))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "a"))
+    provider = IngatanProvider()
+    assert provider._scope().business == "toko-a"
+    provider.initialize("sess-1", hermes_home=str(tmp_path / "b"))
+    assert provider._scope().business == "toko-b"
+
+
+def test_cli_status_finds_the_setup_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ingatan.integrations.hermes import cli as hermes_cli
+
+    _setup_only(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    hermes_cli._status(None)
+    assert "Ingatan: tokoku / hermes" in capsys.readouterr().out
+
+
+def test_prefetch_cache_key_covers_the_whole_query(
+    make_ctx: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_ctx(agent="hermes")
+    provider = started(agent_context="primary")
+    monkeypatch.setattr(provider, "_recall_text", lambda _s, q: f"res:{q[-6:]}")
+    shared = "kopi " * 120  # 600 characters in common
+    assert provider.prefetch(shared + "satu", session_id="s") == "res:i satu"
+    assert provider.prefetch(shared + "dua!", session_id="s") == "res:i dua!"

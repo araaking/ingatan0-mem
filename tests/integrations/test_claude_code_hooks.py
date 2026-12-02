@@ -244,6 +244,28 @@ def test_secret_in_prompt_is_redacted_in_pending_file_and_episode(
     assert "[redacted]" in row["user_text"]
 
 
+def test_a_huge_prompt_is_cut_before_it_is_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    project: Path,
+    ingatan_home: Path,
+) -> None:
+    seen: list[int] = []
+    real = hooks.redact
+
+    def measuring(text: str) -> str:
+        seen.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(hooks, "redact", measuring)
+    base = {"session_id": SESSION, "cwd": str(project)}
+    huge = "x" * 1_000_000 + f" {KEY}"
+    call(monkeypatch, capsys, "user-prompt", {**base, "prompt": f"kunci saya {KEY} " + huge})
+    assert seen and max(seen) <= episodes.TRUNCATE_AT + 512
+    pending = (ingatan_home / "pending" / f"{SESSION}.json").read_text(encoding="utf-8")
+    assert KEY not in pending
+
+
 def test_overlong_text_is_truncated(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

@@ -26,6 +26,7 @@ setup`), then `<INGATAN_HOME>/config.toml` (`default_agent`); data lives in
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib
 import json
 import os
@@ -100,6 +101,30 @@ def _spawn_context_thread(
     return thread
 
 
+def _default_hermes_home() -> Path | None:
+    """Hermes' home folder before `initialize(hermes_home=...)` has named it, or None.
+
+    Hermes asks `is_available()` before it calls `initialize()`, so the setup file written by
+    `hermes memory setup` must be found without that argument: Hermes' own
+    `hermes_constants.get_hermes_home()` (it knows the active profile) when it can be
+    imported, else `HERMES_HOME`, else `~/.hermes`. Never raises.
+    """
+    try:
+        getter = importlib.import_module("hermes_constants").get_hermes_home
+        home = str(getter() or "").strip()
+        if home:
+            return Path(home).expanduser()
+    except Exception:
+        pass
+    env_home = os.environ.get("HERMES_HOME", "").strip()
+    if env_home:
+        return Path(env_home).expanduser()
+    try:
+        return Path.home() / ".hermes"
+    except Exception:
+        return None
+
+
 def _read_setup_file(hermes_home: Path | None) -> dict[str, str]:
     """`$HERMES_HOME/ingatan.json` written by `save_config`, or `{}`. Never raises."""
     if hermes_home is None:
@@ -147,6 +172,10 @@ class IngatanProvider(_Base):
         so episodes captured by the plugin match the agent name used by the
         MCP server. Setup-file values only fill gaps, so they never outrank
         an explicit environment variable or project config.
+
+        The setup file is looked up in the folder `initialize()` named, or, when Hermes asks
+        before `initialize()` (it calls `is_available()` first), in `_default_hermes_home()`.
+        The fallback is not stored, so the folder from `initialize()` always wins.
         """
         try:
             from ingatan.errors import ConfigError
@@ -156,7 +185,7 @@ class IngatanProvider(_Base):
             try:
                 return resolve_scope(None, env)
             except ConfigError:
-                setup = _read_setup_file(self._hermes_home)
+                setup = _read_setup_file(self._hermes_home or _default_hermes_home())
                 if setup:
                     env.setdefault("INGATAN_BUSINESS", setup.get("business", ""))
                     env.setdefault("INGATAN_AGENT", setup.get("agent", ""))
@@ -252,7 +281,10 @@ class IngatanProvider(_Base):
     # ------------------------------------------------------------------ recall
 
     def _prefetch_key(self, session: str, query: str) -> str:
-        return f"{session}:{query[:500]}"
+        # The whole query, hashed: two long prompts that share a beginning are different
+        # questions and must not share a cached answer.
+        digest = hashlib.sha256(query.encode("utf-8", errors="replace")).hexdigest()
+        return f"{session}:{digest}"
 
     def _recall_text(self, scope: Any, query: str) -> str:
         """Formatted recall for `query`, or "" on any failure. Reads are short-lived contexts."""
