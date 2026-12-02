@@ -223,8 +223,8 @@ Size: M
 - [ ] A failing hook does not interrupt the session.
 
 ### T-20: Hermes plugin (capture and inject)
-Write the Hermes memory provider plugin: `sync_turn` for capture, `system_prompt_block()` or `prefetch()` for injection. Verify on the VPS. Shape depends on T-2 and OQ-1.
-Satisfies: FR-45, FR-48, NFR-13 (Hermes), NFR-14
+Write the Hermes memory provider plugin: `sync_turn` for capture, `system_prompt_block()` or `prefetch()` for injection. Verify on the VPS. Shape depends on T-2 and OQ-1. **Implemented as a hybrid (2026-12-02):** provider does capture, brief injection, per-turn prefetch and built-in-write mirroring; tools stay on the MCP server (FR-53..FR-55). Verification on the VPS and on a real Hermes install still open.
+Satisfies: FR-45, FR-48, FR-53, FR-54, FR-55, NFR-13 (Hermes), NFR-14
 Depends on: T-2, T-14, T-18
 Size: L
 - [ ] A real Hermes session records episodes with no tool output and no file contents.

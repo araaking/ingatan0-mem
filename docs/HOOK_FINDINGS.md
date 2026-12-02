@@ -204,3 +204,7 @@ Nothing contradicts DESIGN.md's lines 90-101; its claims are now verified. Refin
 - SessionStart context size cap; how to tell a self-started UserPromptSubmit from a typed one; SessionEnd on crash.
 - Settings file locations and merge order for hooks.
 - Transcript guarantees beyond the one local file (one block per line, shape of injected user lines).
+
+## Addendum: implemented hybrid provider (2026-12-02)
+
+The recommended mapping above is now implemented in `src/ingatan/integrations/hermes/` (hybrid: capture + brief injection + per-turn prefetch + built-in-write mirroring on the provider, seven tools on the MCP server). Implemented hooks: `initialize`, `system_prompt_block`, `prefetch`, `queue_prefetch`, `sync_turn`, `on_turn_start`, `on_session_switch`, `on_session_end`, `on_pre_compress`, `on_memory_write`, `shutdown`, `get_config_schema`, `save_config` (+ `read_config_fields`/`write_config_fields`, `unavailable_reason`, `recall_status`). `docs/setup-hermes.md` describes the installer and scope resolution (env > `.ingatan.toml` > `$HERMES_HOME/ingatan.json` > `<INGATAN_HOME>/config.toml`). Marks: **implemented (local tests)**, still **not verified against a running Hermes install** — the "Not verified" summary above stands until a real Hermes session records episodes and receives the brief.

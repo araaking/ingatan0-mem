@@ -187,6 +187,9 @@ Each requirement has one behaviour and one observable result. "Valid fact" means
 | FR-48 | In Hermes, the brief is injected through `system_prompt_block()` or `prefetch()`. | W2 |
 | FR-49 | With no API key, the session-start output offers the agent at most three pending episodes to digest into facts, with an instruction to call `remember`. How the offer is delivered and what "three" counts is decided in OQ-12. | W2 |
 | FR-50 | An episode that has been offered and digested is marked processed and is not offered again. | W2 |
+| FR-53 | The Hermes plugin prefetches per-turn recall (`prefetch`/`queue_prefetch`, limit 3, no usage touch), skipped for empty, slash commands and bare greetings. Tools stay on the MCP server (hybrid), so the store remains usable from any MCP client. | W2 |
+| FR-54 | The Hermes plugin mirrors a built-in `MEMORY.md` write to the business tier and a `USER.md` write to the global tier via `on_memory_write` (`add`/`replace` only; `remove` names no fact id and is not mirrored). | W2 |
+| FR-55 | The Hermes plugin supports `hermes memory setup` through `get_config_schema`/`save_config` (`business`, `agent`) written to `$HERMES_HOME/ingatan.json`, one of the scope fallbacks after env and `.ingatan.toml`. | W2 |
 
 ### 7.8 CLI
 
