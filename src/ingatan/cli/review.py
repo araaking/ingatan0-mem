@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ingatan.facts._util import loads_dict
+from ingatan.cli.render import one_line, safe
+from ingatan.facts._util import is_closed, loads_dict
 from ingatan.facts.review import OpenConflict
 from ingatan.scope import Context, find_fact
 
-__all__ = ["ANSWERS", "MENU", "Answer", "describe", "parse_answer", "parse_side"]
+__all__ = ["ANSWERS", "MENU", "Answer", "describe", "parse_answer", "parse_side", "still_open"]
 
 # The letters that resolve a pair, and the action of `facts.review.ACTIONS` each stands for.
 ANSWERS = {"k": "keep_both", "d": "dismiss", "n": "keep_newer", "o": "keep_older"}
@@ -34,22 +35,42 @@ class Answer:
 
 def describe(ctx: Context, pair: OpenConflict, position: int, total: int) -> list[str]:
     """Both facts of `pair` in full, the newer one first, labelled so no id has to be typed."""
-    lines = [f"Pair {position} of {total}  (#{pair.id}, opened {pair.created_at[:10]})"]
+    lines = [safe(f"Pair {position} of {total}  (#{pair.id}, opened {pair.created_at[:10]})")]
     for label, fact_id in (("NEWER", pair.newer_id), ("OLDER", pair.older_id)):
         found = find_fact(ctx, fact_id)
         if found is None:
-            lines.append(f"  {label}  {fact_id}  (no longer there)")
+            lines.append(safe(f"  {label}  {fact_id}  (no longer there)"))
             continue
         row = found[1]
         source = loads_dict(str(row["source"]))
-        written_by = source.get("agent") or row["agent"]
+        # Who wrote it and where it came from are written by agents too: shown, never run.
+        written_by = one_line(str(source.get("agent") or row["agent"]))
         origin = source.get("document") or source.get("session")
-        head = f"  {label}  {str(row['valid_from'])[:10]}  [{row['tier']}]  by {written_by}"
+        valid_from, tier = safe(str(row["valid_from"])[:10]), safe(str(row["tier"]))
+        head = f"  {label}  {valid_from}  [{tier}]  by {written_by}"
         if origin:
-            head += f"  from {origin}"
-        lines.append(f"{head}  ({fact_id})")
-        lines.append(f"      {row['text']}")
+            head += f"  from {one_line(str(origin))}"
+        lines.append(f"{head}  ({safe(fact_id)})")
+        lines.append(f"      {one_line(str(row['text']))}")
     return lines
+
+
+def still_open(ctx: Context, pair: OpenConflict) -> bool:
+    """Whether `pair` is still open: its row unresolved and both facts there and open.
+
+    A few lookups for this one pair, where listing every open pair again would read every
+    valid fact of the store once per pair of the pass.
+    """
+    row = ctx.business.execute(
+        "SELECT 1 FROM conflicts WHERE id = ? AND resolved_at IS NULL", (pair.id,)
+    ).fetchone()
+    if row is None:
+        return False
+    for fact_id in (pair.newer_id, pair.older_id):
+        found = find_fact(ctx, fact_id)
+        if found is None or is_closed(found[1]):
+            return False
+    return True
 
 
 def parse_answer(raw: str) -> Answer | None:

@@ -274,3 +274,25 @@ def test_apply_all_goes_on_after_a_pair_that_cannot_be_changed(
     assert result.exit_code == 1, result.output
     assert "2 pair(s) resolved, 1 still open." in result.output
     assert len(review.open_pairs(cli_ctx)) == 1
+
+
+def test_a_pass_lists_the_open_pairs_once_not_once_per_pair(
+    invoke: Invoke,
+    cli_ctx: Context,
+    three_pairs: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Listing the open pairs reads every valid fact: doing that per pair made a pass over a
+    big backlog grow with pairs times facts."""
+    calls: list[int] = []
+    real = review.open_pairs
+
+    def counted(ctx: Context) -> list[review.OpenConflict]:
+        calls.append(1)
+        return real(ctx)
+
+    monkeypatch.setattr(review, "open_pairs", counted)
+    result = invoke("conflicts", "review", "--apply", "dismiss", "--all")
+    assert result.exit_code == 0, result.output
+    assert "3 pair(s) resolved, 0 still open." in result.output
+    assert len(calls) == 2  # the list to go through, and the count at the end

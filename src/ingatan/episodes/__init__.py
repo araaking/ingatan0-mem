@@ -17,7 +17,9 @@ from ingatan.scope import Context, Scope, data_home, open_context, resolve_scope
 __all__ = [
     "MAX_OFFER",
     "MAX_OFFERS_PER_EPISODE",
+    "REDACT_MARGIN",
     "RETENTION_DAYS",
+    "SESSION_MAX",
     "TRUNCATE_AT",
     "Episode",
     "capture",
@@ -31,6 +33,11 @@ __all__ = [
 ]
 
 TRUNCATE_AT = 2000  # characters per message (OQ-13)
+# Redaction reads this much past the cut, so a secret that straddles it is still recognised,
+# and never more: a hook can hand over a turn of any size.
+REDACT_MARGIN = 512
+# A session id is a short name; a longer value is cut like a message.
+SESSION_MAX = 200
 RETENTION_DAYS = 30
 MAX_OFFER = 3
 MAX_OFFERS_PER_EPISODE = 3
@@ -65,9 +72,10 @@ def _episode(row: sqlite3.Row) -> Episode:
     )
 
 
-def _clean(text: str) -> str:
+def _clean(text: str, limit: int = TRUNCATE_AT) -> str:
     # Redact before cutting: a cut in the middle of a key would hide it from the patterns.
-    return redact(text)[:TRUNCATE_AT]
+    # Only the part that can be kept, plus a margin, is redacted at all.
+    return redact(text[: limit + REDACT_MARGIN])[:limit]
 
 
 def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | None = None) -> int:
@@ -80,7 +88,7 @@ def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | 
             "VALUES (?, ?, ?, ?, ?, 'pending')",
             (
                 ctx.scope.agent,
-                None if session is None else redact(session),
+                None if session is None else _clean(session, SESSION_MAX),
                 _clean(user_text),
                 _clean(assistant_text),
                 timeutil.iso(timeutil.now()),
@@ -212,11 +220,18 @@ def mark_processed(ctx: Context, episode_id: int) -> None:
 
 
 def purge(ctx: Context) -> int:
-    """Delete the calling agent's processed episodes older than `RETENTION_DAYS`."""
+    """Delete the calling agent's episodes past `RETENTION_DAYS`.
+
+    A processed episode goes `RETENTION_DAYS` after it was processed. One that is still
+    pending goes `RETENTION_DAYS` after it was captured: a turn nobody digested in that time
+    is not kept for ever, whether or not it was ever shown.
+    """
     cutoff = timeutil.iso(timeutil.now() - timedelta(days=RETENTION_DAYS))
     with transaction(ctx.business):
         cursor = ctx.business.execute(
-            "DELETE FROM episodes WHERE agent = ? AND status = 'processed' AND processed_at < ?",
-            (ctx.scope.agent, cutoff),
+            "DELETE FROM episodes WHERE agent = :agent AND ("
+            "(status = 'processed' AND processed_at < :cutoff) "
+            "OR (status = 'pending' AND created_at < :cutoff))",
+            {"agent": ctx.scope.agent, "cutoff": cutoff},
         )
     return cursor.rowcount

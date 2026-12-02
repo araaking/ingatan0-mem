@@ -318,6 +318,31 @@ def test_forget_without_a_terminal_and_without_yes_does_not_forget(
     assert recalled(cli_ctx, "kode gudang") == {fact}
 
 
+def test_forget_an_ingested_note_asks_first_and_removes_only_that_note(
+    cli_ctx: Context, invoke: Invoke, tmp_path: Path
+) -> None:
+    from ingatan.ingest import ingest_path
+
+    doc = tmp_path / "toko.md"
+    doc.write_text("# Rahasia\nPIN brankas toko\n\n# Umum\nJam buka 08.00\n", "utf-8")
+    ingest_path(cli_ctx, doc)
+    [note_id] = [
+        int(r["id"])
+        for r in cli_ctx.business.execute("SELECT id FROM notes WHERE heading = 'Rahasia'")
+    ]
+    declined = invoke("forget", f"n_{note_id}", input="n\n")
+    assert declined.exit_code == 1
+    assert "PIN brankas toko" in declined.stdout and "Nothing was forgotten" in declined.stdout
+    accepted = invoke("forget", f"n_{note_id}", input="y\n")
+    assert accepted.exit_code == 0, accepted.output
+    assert f"Forgotten n_{note_id}" in accepted.stdout
+    remaining = [r["heading"] for r in cli_ctx.business.execute("SELECT heading FROM notes")]
+    assert remaining == ["Umum"]
+    missing = invoke("forget", f"n_{note_id}", "--yes")
+    assert missing.exit_code == 1 and f"No note n_{note_id}" in missing.stderr
+    assert doc.read_text("utf-8").startswith("# Rahasia")  # the file is not touched
+
+
 def test_forget_unknown_and_other_agents_private_fact(
     cli_ctx: Context, make_ctx: MakeContext, invoke: Invoke
 ) -> None:
@@ -336,6 +361,7 @@ class FakeReport:
     created: int
     replaced: int
     skipped: list[str]
+    not_read: int = 0
 
 
 def test_ingest_calls_ingest_path_and_prints_the_report(
@@ -355,6 +381,19 @@ def test_ingest_calls_ingest_path_and_prints_the_report(
     assert seen[0][1] == folder and seen[0][0].scope.business == "tokoku"
     assert "Files: 2  created: 5  replaced: 1  skipped: 1" in result.stdout
     assert "x.md (empty)" in result.stdout
+    assert "not read" not in result.output
+
+
+def test_ingest_says_when_files_were_left_for_the_next_run(
+    cli_ctx: Context, invoke: Invoke, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        "ingatan.ingest.ingest_path", lambda ctx, path: FakeReport(1000, 1000, 0, [], 7)
+    )
+    result = invoke("ingest", str(tmp_path))
+    assert result.exit_code == 0, result.output
+    assert "7 file(s) were not read" in result.stderr
+    assert "Run the same command again" in result.stderr
 
 
 def test_ingest_of_a_missing_path_is_a_clean_error(cli_ctx: Context, invoke: Invoke) -> None:

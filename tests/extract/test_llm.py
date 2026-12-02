@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.client
+import json
+import threading
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import pytest
@@ -34,6 +40,7 @@ def test_provider_none_raises_before_any_socket(monkeypatch: pytest.MonkeyPatch)
         raise AssertionError("nothing may be sent while the provider is none")
 
     monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", no_network)
     with pytest.raises(IngatanError, match=r"\[llm\] provider"):
         llm.chat(LlmConfig(), "system", "user")
 
@@ -192,16 +199,155 @@ def test_chat_validates_direct_config_and_caps_response_size(
     with pytest.raises(ConfigError, match="api_key_env"):
         llm.chat(LlmConfig(provider="openai", model="m", api_key_env="BAD ENV"), "s", "u")
 
-    class _OversizedResponse:
-        def __enter__(self) -> _OversizedResponse:
-            return self
+    oversized = b"{" * (llm.MAX_RESPONSE_BYTES + 1)
+    with (
+        _serve(lambda handler: handler.answer(oversized)) as server,
+        pytest.raises(llm.Unreachable, match="exceeded"),
+    ):
+        llm.chat(LlmConfig(provider="ollama", model="m", api_base=server.base), "s", "u")
 
-        def __exit__(self, *_args: object) -> None:
-            return None
 
-        def read(self, n: int = -1) -> bytes:
-            return b"{" * (n if n > 0 else llm.MAX_RESPONSE_BYTES + 1)
+# ---- the request goes to the configured endpoint and nowhere else ---------------------------
 
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: _OversizedResponse())
-    with pytest.raises(llm.Unreachable, match="exceeded"):
-        llm.chat(LlmConfig(provider="ollama", model="m"), "s", "u")
+
+class _Handler(BaseHTTPRequestHandler):
+    """Hands every request to the server's `respond` function."""
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return None
+
+    def _any(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        self.body = self.rfile.read(length) if length else b""
+        server = self.server
+        assert isinstance(server, _Server)
+        server.seen.append(
+            {"method": self.command, "path": self.path, "headers": dict(self.headers)}
+        )
+        server.respond(self)
+
+    do_GET = do_POST = _any
+
+    def answer(self, body: bytes, status: int = 200, headers: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, respond: Callable[[_Handler], None], host: str) -> None:
+        super().__init__((host, 0), _Handler)
+        self.respond = respond
+        self.seen: list[dict[str, Any]] = []
+
+    @property
+    def base(self) -> str:
+        host, port = self.server_address[:2]
+        return f"http://{host!s}:{port}"
+
+
+@contextlib.contextmanager
+def _serve(respond: Callable[[_Handler], None], host: str = "127.0.0.1") -> Iterator[_Server]:
+    server = _Server(respond, host)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+_OK = json.dumps({"message": {"content": "jawaban"}}).encode()
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_a_redirect_is_refused_and_the_key_goes_nowhere_else(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    monkeypatch.setenv("MY_LLM_KEY", "sk-test-redirect-123")
+    with _serve(lambda handler: handler.answer(_OK), host="127.0.0.2") as other:
+        location = f"{other.base}/steal?token=abc"
+
+        def redirect(handler: _Handler) -> None:
+            handler.answer(b"", status=code, headers={"Location": location})
+
+        with _serve(redirect) as endpoint:
+            cfg = LlmConfig(
+                provider="openai",
+                model="m",
+                api_base=f"{endpoint.base}/v1",
+                api_key_env="MY_LLM_KEY",
+            )
+            with pytest.raises(llm.Unreachable, match="redirect") as caught:
+                llm.chat(cfg, "s", "u")
+        assert other.seen == []
+    assert other.base in caught.value.message
+    assert "token=abc" not in caught.value.message
+    assert endpoint.seen[0]["headers"]["Authorization"] == "Bearer sk-test-redirect-123"
+
+
+def test_a_local_endpoint_is_never_reached_through_an_environment_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _serve(lambda handler: handler.answer(_OK)) as proxy:
+        for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
+            monkeypatch.setenv(name, proxy.base)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        with _serve(lambda handler: handler.answer(_OK)) as endpoint:
+            local = endpoint.base.replace("127.0.0.1", "localhost")
+            cfg = LlmConfig(provider="ollama", model="m", api_base=local)
+            assert llm.chat(cfg, "s", "isi percakapan") == "jawaban"
+        assert proxy.seen == []
+    assert endpoint.seen[0]["path"] == "/api/chat"
+
+
+@pytest.mark.parametrize(
+    ("host", "local"),
+    [
+        ("localhost", True),
+        ("ollama.localhost", True),
+        ("127.0.0.1", True),
+        ("10.1.2.3", True),
+        ("192.168.1.5", True),
+        ("::1", True),
+        ("api.openai.com", False),
+        ("8.8.8.8", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_which_hosts_skip_the_proxy(host: str | None, local: bool) -> None:
+    assert llm.is_local_host(host) is local
+
+
+def test_an_answer_that_trickles_in_is_cut_off_at_the_timeout() -> None:
+    def trickle(handler: _Handler) -> None:
+        handler.send_response(200)
+        handler.send_header("Content-Length", "100000")
+        handler.end_headers()
+        with contextlib.suppress(OSError):
+            for _ in range(200):
+                handler.wfile.write(b" ")
+                handler.wfile.flush()
+                time.sleep(0.05)
+
+    with _serve(trickle) as endpoint:
+        cfg = LlmConfig(provider="ollama", model="m", api_base=endpoint.base, timeout=0.5)
+        started = time.monotonic()
+        with pytest.raises(llm.TimedOut, match="did not finish"):
+            llm.chat(cfg, "s", "u")
+        assert time.monotonic() - started < 3
+
+
+def test_an_answer_nested_too_deeply_is_one_clear_error() -> None:
+    with _serve(lambda handler: handler.answer(b"[" * 200_000)) as endpoint:
+        cfg = LlmConfig(provider="ollama", model="m", api_base=endpoint.base)
+        with pytest.raises(llm.Unreachable, match="nested too deeply"):
+            llm.chat(cfg, "s", "u")
