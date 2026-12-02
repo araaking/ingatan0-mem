@@ -133,7 +133,7 @@ Each requirement has one behaviour and one observable result. "Valid fact" means
 | FR-22 | `remember` with `tier` set to `agent` creates a valid fact immediately. | W1 |
 | FR-23 | A pending proposal is never returned by `recall`, and is not listed in any `brief` section. `brief` counts it (FR-4). | W1 |
 | FR-24 | The CLI approves a pending proposal. The fact becomes valid in the requested tier, keeps the writing agent as `source`, and the approval is logged. | W2 |
-| FR-25 | The CLI rejects a pending proposal. No fact is created, and the rejection is logged. | W2 |
+| FR-25 | The CLI rejects a pending proposal. No fact is created, and the rejection is logged. As built: a rejected proposal keeps its text (so a model is not shown the same proposal twice) until `ingatan proposals purge <id>... \| --all` removes it and the text of its log entries for good, leaving a content-free `forget` entry. | W2 |
 | FR-26 | The CLI lists pending proposals with id, tier, text, writing agent and date. | W2 |
 | FR-59 | `supersede` on a `business` or `global` fact puts the new fact in the proposal queue and shows the old fact as "check first" at once. The old fact is closed only when the proposal is approved. If it is rejected, the old fact leaves "check first". | W1 |
 | FR-60 | `confirm` on a `business` or `global` fact is applied directly and logged. | W1 |
@@ -306,7 +306,7 @@ These were gaps in `DESIGN.md`. The owner decided them on 2026-11-11. Decisions 
 | OQ-10 | How far `confirm` moves `review_after` | By the fact's original interval, counted from now. | Provisional |
 | OQ-11 | Brief token counting and overflow | Tokens are estimated as characters divided by four. Over budget, the least used facts are dropped first. The "check first" section is kept. | Provisional |
 | OQ-12 | Digest offer | Delivered inside the `brief` output. "At most three" counts episodes. | Provisional |
-| OQ-13 | Episode truncation and retention | 2,000 characters per message. Digested episodes are kept for 30 days, then deleted. | Provisional |
+| OQ-13 | Episode truncation and retention | 2,000 characters per message. Digested episodes are kept for 30 days, then deleted. As built: an undigested (pending) episode is deleted 30 days after it was captured. | Provisional |
 | OQ-14 | Redaction | A fixed pattern list: common key prefixes, JWTs, and `password=`-style assignments. Marker `[redacted]`. No allow-list in the MVP. | Provisional |
 | OQ-15 | What Markdown ingest produces | One document note per heading section. Notes are searchable through `recall` and labelled as document excerpts, not facts (FR-62). They skip the proposal queue because the user ran the command. A changed file replaces its notes. | Decided |
 | OQ-16 | Undo and diff | `undo` works on create, supersede, confirm and proposal approval. It refuses if the fact changed after that entry. `diff` shows one log entry. | Provisional |

@@ -65,8 +65,14 @@ ingatan serve --http --forwarded-allow-ips 10.0.0.0/8   # trust X-Forwarded-For 
 - Requests above 1 MiB are refused with `413`. A missing, malformed or unknown token gets
   `401` with `WWW-Authenticate: Bearer`; the body does not say which of the three it was. If
   opening a scope's SQLite database fails, `/mcp` answers `503 {"error": "service unavailable"}`.
-- Failed authentication throttling uses the peer IP (`X-Forwarded-For` is honored from trusted
-  proxies via `proxy_headers=True`; defaults to loopback `127.0.0.1,::1`, configurable with
+  A valid token also gets that `503` while `<INGATAN_HOME>/config.toml` cannot be read or
+  holds an invalid setting, and the server prints the error to stderr, once per distinct
+  error.
+- Requests without a valid token are throttled per client IP: after 30 of them within a
+  minute, the next ones get `429` until the earlier ones are a minute old. A request with a
+  valid token is never counted or throttled, so others on the same IP cannot lock a client
+  out. The client IP is the peer address (`X-Forwarded-For` is honored from trusted proxies
+  via `proxy_headers=True`; defaults to loopback `127.0.0.1,::1`, configurable with
   `--forwarded-allow-ips` or `INGATAN_HTTP_FORWARDED_ALLOW_IPS`).
 - The server makes no outbound network call, unless a remote embedding provider
   (`ollama`, `openai`, `gemini`) is configured in `[embeddings]`.
