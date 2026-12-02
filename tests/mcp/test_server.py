@@ -700,3 +700,43 @@ def test_calls_waiting_on_a_busy_business_do_not_hold_worker_threads(
         return waited
 
     assert run_async(go()) < 0.3
+
+
+def test_the_multi_business_server_carries_the_episode_share(ingatan_home: Path) -> None:
+    from ingatan.mcp.server import build_multi_server
+
+    multi, opened = build_multi_server(
+        ["toko-a"], agent="asisten", home=ingatan_home, episode_share=0.0
+    )
+
+    async def go() -> None:
+        async with Client(multi) as client:
+            await client.call_tool("brief", {"business": "toko-a"})
+
+    run_async(go())
+    try:
+        assert opened["toko-a"].scope.episode_share == 0.0
+    finally:
+        for ctx_opened in opened.values():
+            ctx_opened.close()
+
+
+def test_run_reads_the_episode_share_for_the_multi_business_server(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.mcp import server as server_module
+
+    ingatan_home.mkdir(parents=True, exist_ok=True)
+    (ingatan_home / "config.toml").write_text("[brief]\nepisode_share = 0.35\n", encoding="utf-8")
+    monkeypatch.setenv("INGATAN_BUSINESSES", "toko-a")
+    monkeypatch.setenv("INGATAN_AGENT", "asisten")
+    seen: dict[str, Any] = {}
+
+    def fake_build(businesses: list[str], **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(server_module, "build_multi_server", fake_build)
+    with pytest.raises(SystemExit):
+        server_module.run()
+    assert seen["episode_share"] == 0.35

@@ -79,6 +79,23 @@ def test_also_episode_in_deletes_that_episode_down_to_the_bytes(
     assert entry.op == "forget" and entry.change is None and entry.tier == "business"
 
 
+def test_also_episode_in_deletes_other_turns_there_that_quote_the_fact(
+    configured: None, make_ctx: MakeContext, invoke: Invoke, ingatan_home: Path
+) -> None:
+    fact_id, episode, toko_a, toko_b = global_fact_from_toko_a(make_ctx)
+    quoting = episodes.record(toko_a, "Ingat: Pemilik suka kopi tanpa gula. Catat.", "Siap.")
+    unrelated = episodes.record(toko_a, "Stok gula pasir tinggal dua karung", "Oke.")
+    shown = invoke("forget", fact_id, "-b", "toko-b", input="n\n")
+    assert "add --also-episode-in toko-a to delete it too" in shown.stdout
+    done = invoke("forget", fact_id, "--yes", "-b", "toko-b", "--also-episode-in", "toko-a")
+    assert done.exit_code == 0, done.output
+    assert f"Forgotten 1 other turn(s) of business toko-a that quoted the fact: e_{quoting}." in (
+        done.stdout
+    )
+    assert episode_ids(toko_a) == [unrelated] and episode_ids(toko_b) == [episode]
+    assert b"Pemilik suka kopi tanpa gula" not in raw_bytes(ingatan_home, "toko-a")
+
+
 def test_a_wrong_or_needless_also_episode_in_changes_nothing(
     configured: None, make_ctx: MakeContext, invoke: Invoke
 ) -> None:

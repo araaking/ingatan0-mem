@@ -265,6 +265,35 @@ def _find_duplicate(
     return None
 
 
+def withdrawn_statement(
+    ctx: Context,
+    text: str,
+    *,
+    tier: str = "agent",
+    category: str = "fact",
+    entities: Sequence[str] | str | None = None,
+) -> str | None:
+    """The id of the retracted fact `remember(text, ...)` would be refused for, else None.
+
+    For a caller that wants to know before it writes (the dry run of `ingatan import`): the
+    same cleaning of the text, the same match and the same visibility as `remember`.
+    """
+    clean_text = _clean_text(text or "")
+    if not clean_text:
+        return None
+    entity_list = clean_list([entities] if isinstance(entities, str) else entities)
+    row = _find_duplicate(
+        ctx,
+        ctx.conn_for_tier(tier),
+        tier=tier,
+        category=category,
+        clean_text=clean_text,
+        entities=entity_list,
+        state="retracted",
+    )
+    return None if row is None else str(row["id"])
+
+
 def _withdrawn_result(row: sqlite3.Row) -> RememberResult:
     """The answer to a `remember` of a statement that was retracted: nothing is saved."""
     when = str(row["retracted_at"] or "")[:10]

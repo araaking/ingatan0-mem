@@ -7,7 +7,7 @@ built-in `MEMORY.md` / `USER.md` writes into Ingatan so Ingatan stays the
 source of truth even when the agent writes through the built-in tool.
 
 Hybrid by design: this provider adds *no* tools (`get_tool_schemas()` is
-`[]`). The seven memory tools come from the Ingatan MCP server
+`[]`). The eight memory tools come from the Ingatan MCP server
 (`mcp_servers.ingatan`, see `install.py`), so the same store is usable from
 any MCP client, not only from Hermes. The provider only does what MCP
 cannot: turn capture, system-prompt injection, and per-turn prefetch.

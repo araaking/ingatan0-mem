@@ -4,11 +4,11 @@
 # value is not verified (the one-provider rule is enforced in code). `requires_hermes` is
 # left out on purpose: the Hermes version of the owner is unknown.
 # Hybrid: the provider captures turns, injects the brief, prefetches recall and
-# mirrors built-in writes. The seven memory tools come from the Ingatan MCP
+# mirrors built-in writes. The eight memory tools come from the Ingatan MCP
 # server (`mcp_servers.ingatan`), so the same store works from any MCP client.
 name: ingatan
 version: 0.2.0
-description: Local-first shared memory (hybrid). Captures each turn as an episode, injects the session brief, prefetches per-turn recall and mirrors built-in memory writes. The seven memory tools come from the Ingatan MCP server, so Ingatan is not Hermes-only.
+description: Local-first shared memory (hybrid). Captures each turn as an episode, injects the session brief, prefetches per-turn recall and mirrors built-in memory writes. The eight memory tools come from the Ingatan MCP server, so Ingatan is not Hermes-only.
 author: Ingatan contributors
 manifest_version: 1
 kind: exclusive
