@@ -25,11 +25,13 @@ from typing import Any, TypeVar
 from ingatan import timeutil
 from ingatan.errors import ConfigError, NotFoundError
 from ingatan.scope import (
+    DEFAULT_EPISODE_SHARE,
     DEFAULT_TOKEN_BUDGET,
     Scope,
     load_home_config,
     parse_bool,
     parse_embeddings,
+    parse_episode_share,
     validate_agent,
     validate_business,
 )
@@ -333,6 +335,7 @@ class TokenStore:
         else:
             require_approval = False
         embeddings = parse_embeddings(os.environ, {}, home_cfg, home_origin=home_origin)
+        share = parse_episode_share(home_cfg, home_origin)
         return Scope(
             business=business,
             agent=agent,
@@ -340,4 +343,5 @@ class TokenStore:
             token_budget=budget,
             require_approval=require_approval,
             embeddings=embeddings,
+            episode_share=DEFAULT_EPISODE_SHARE if share is None else share,
         )

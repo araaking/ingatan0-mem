@@ -13,7 +13,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from ingatan import episodes, proposals, timeutil
-from ingatan.scope import Context
+from ingatan.scope import DEFAULT_EPISODE_SHARE, Context
 from ingatan.search import is_valid_sql, open_conflict_ids
 
 __all__ = ["build", "estimate_tokens"]
@@ -24,10 +24,11 @@ CHARS_PER_TOKEN = 4
 TARGET_CHARS_PER_TOKEN = 3.5
 # Below this many spare characters an episode is not worth showing, even cut short.
 MIN_EPISODE_CHARS = 120
-# When facts fill the brief, up to this share of it is given up (least used facts first) so
-# that one pending episode, cut short, is still shown. Without it a store with enough facts
-# would never offer an episode again, and its captured turns would never be digested.
-EPISODE_SHARE = 0.20
+# When facts fill the brief, up to `scope.episode_share` of it (`[brief] episode_share`, this
+# by default) is given up, least used facts first, so that one pending episode, cut short, is
+# still shown. Without it a store with enough facts would never offer an episode again, and
+# its captured turns would never be digested. 0 keeps every fact and offers no episode then.
+EPISODE_SHARE = DEFAULT_EPISODE_SHARE
 # When a brief overflows its budget and normal facts exist, cap `## Check first` so stale
 # review items never crowd out pinned rules, global facts, and core business context.
 CHECK_FIRST_MAX_ITEMS = 5
@@ -314,11 +315,12 @@ def build(ctx: Context, *, offer_episodes: bool = True) -> str:
     if offer_episodes:
         found = _peek_episodes(ctx, episodes.MAX_OFFER)
         _, count = _with_episodes(text, found, limit)
-        if found and not count:
+        share = ctx.scope.episode_share
+        if found and not count and share > 0:
             # Facts filled the brief: give the least used of them up for one episode.
             room = min(
                 len(_EPISODES_HEAD) + 1 + len(_episode_block(found[0], None, None)),
-                int(limit * EPISODE_SHARE),
+                int(limit * share),
             )
             smaller = _fit_core(header, check, tiers, limit - room)
             _, count = _with_episodes(smaller, found, limit)

@@ -140,6 +140,7 @@ def _check_config(env: dict[str, str]) -> tuple[Check, str | None, Scope | None]
             None,
         )
     notes.append(f"token budget: {scope.token_budget}")
+    notes.append(f"episode share: {scope.episode_share:g} of the brief, when facts fill it")
     mode = "required (proposal queue)" if scope.require_approval else "write-then-undo (immediate)"
     notes.append(f"approval mode: {mode}")
     emb = scope.embeddings
