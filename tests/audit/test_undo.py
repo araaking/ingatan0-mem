@@ -375,3 +375,64 @@ def test_undo_writes_exactly_one_entry_and_never_edits_old_ones(ctx: Context) ->
     audit.undo(ctx, last_log(ctx, fact, "create"))
     new = table(ctx, "log")
     assert new[: len(old)] == old and len(new) == len(old) + 1
+
+
+def test_undo_link_removes_edge_and_reopens_resolved_conflict(ctx: Context) -> None:
+    a = rem(ctx, "Harga kopi susu 15 ribu")
+    b = rem(ctx, "Harga kopi susu 18 ribu")
+    assert (
+        ctx.business.execute("SELECT count(*) FROM conflicts WHERE resolved_at IS NULL").fetchone()[
+            0
+        ]
+        == 1
+    )
+    assert facts.link_facts(ctx, a, b, relation="related_to") is True
+    assert facts.related_ids(ctx, a) == [(b, "related_to")]
+    assert (
+        ctx.business.execute("SELECT count(*) FROM conflicts WHERE resolved_at IS NULL").fetchone()[
+            0
+        ]
+        == 0
+    )
+
+    link_log = last_log(ctx, a, "link")
+    # Undoing creation of b must wait until the link entry mentioning b is undone first.
+    with pytest.raises(ValidationError, match="later entries"):
+        audit.undo(ctx, last_log(ctx, b, "create"))
+    audit.undo(ctx, link_log)
+    assert facts.related_ids(ctx, a) == []
+    assert (
+        ctx.business.execute("SELECT count(*) FROM conflicts WHERE resolved_at IS NULL").fetchone()[
+            0
+        ]
+        == 1
+    )
+
+
+def test_undo_unlink_restores_edge_and_refuses_if_fact_forgotten(ctx: Context) -> None:
+    a = rem(ctx, "Aturan toko bagian satu", entities=[])
+    b = rem(ctx, "Aturan toko bagian dua", entities=[])
+    facts.link_facts(ctx, a, b, relation="part_of")
+    assert facts.unlink_facts(ctx, a, b) == 1
+    assert facts.related_ids(ctx, a) == []
+    audit.undo(ctx, last_log(ctx, a, "unlink"))
+    assert facts.related_ids(ctx, a) == [(b, "part_of")]
+
+    facts.unlink_facts(ctx, a, b)
+    unlink_log = last_log(ctx, a, "unlink")
+    facts.forget(ctx, b)
+    with pytest.raises(ValidationError, match="later entries"):
+        audit.undo(ctx, unlink_log)
+
+
+def test_undo_pin_restores_previous_state_and_blocks_create_undo(ctx: Context) -> None:
+    fid = rem(ctx, "Aturan penting")
+    assert row(ctx, fid)["pinned"] == 0
+    facts.set_pinned(ctx, fid, True)
+    assert row(ctx, fid)["pinned"] == 1
+    with pytest.raises(ValidationError, match="later entries"):
+        audit.undo(ctx, last_log(ctx, fid, "create"))
+    audit.undo(ctx, last_log(ctx, fid, "pin"))
+    assert row(ctx, fid)["pinned"] == 0
+    audit.undo(ctx, last_log(ctx, fid, "create"))
+    assert row(ctx, fid)["valid_to"] is not None

@@ -11,15 +11,17 @@ from typing import Any
 from ingatan import audit, timeutil
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
+from ingatan.facts import backfill
 from ingatan.facts._util import (
     fact_dict,
     is_closed,
     now_iso,
     resolve_conflicts,
 )
-from ingatan.facts.create import insert_proposal
+from ingatan.facts.create import create_fact, insert_proposal
 from ingatan.redact import redact
 from ingatan.scope import Context, find_fact
+from ingatan.search import embed as embed_store
 
 __all__ = ["ConfirmResult", "SupersedeResult", "confirm", "find_own_proposal", "supersede"]
 
@@ -91,8 +93,99 @@ def supersede(ctx: Context, old_id: str, new_id: str) -> SupersedeResult:
             )
         return _close_old(ctx, old_conn, old_row, new_id)
     if not ctx.scope.require_approval and new_fact is not None:
-        return _close_old(ctx, old_conn, old_row, new_id)
+        source_row = new_fact[1]
+        if source_row["tier"] == old_row["tier"]:
+            return _close_old(ctx, old_conn, old_row, new_id)
+        if source_row["tier"] == "agent":
+            return _promote_and_supersede(ctx, old_conn, old_row, source_row)
+        raise ValidationError(
+            f"{old_id} is a {old_row['tier']} fact. Replace it with a {old_row['tier']} fact "
+            "or one of your own agent facts."
+        )
     return _queue_change(ctx, old_conn, old_row, new_id, proposal, new_fact)
+
+
+def _promote_and_supersede(
+    ctx: Context,
+    old_conn: sqlite3.Connection,
+    old_row: sqlite3.Row,
+    source_row: sqlite3.Row,
+) -> SupersedeResult:
+    """Promote a private `agent` fact into `old_row`'s shared tier and close `old_row`."""
+    payload = fact_dict(source_row)
+    text = str(payload["text"])
+    source_meta = dict(payload.get("source") or {})
+    source_meta["agent"] = ctx.scope.agent
+
+    embeddings_on = embed_store.is_enabled(ctx.scope.embeddings)
+    deferred = embeddings_on and ctx.scope.embeddings.defer
+    vec: list[float] | None = None
+    if embeddings_on:
+        emb_row = ctx.business.execute(
+            "SELECT model, dims, vec FROM fact_embeddings WHERE fact_id = ?",
+            (source_row["id"],),
+        ).fetchone()
+        if emb_row is not None and emb_row["model"] == embed_store.effective_model(
+            ctx.scope.embeddings
+        ):
+            vec = embed_store.unpack_vector(bytes(emb_row["vec"]), int(emb_row["dims"]))
+        elif not deferred:
+            vec = embed_store.embed_text(ctx.scope.embeddings, text, is_query=False)
+
+    fields: dict[str, Any] = {
+        "text": text,
+        "entities": payload["entities"],
+        "keywords": payload["keywords"],
+        "kind": payload["kind"],
+        "category": payload["category"],
+        "pinned": bool(payload.get("pinned", False)),
+        "review_after": payload.get("review_after") if payload["kind"] == "volatile" else None,
+        "review_interval_days": payload.get("review_interval_days"),
+        "source": source_meta,
+        "tier": str(old_row["tier"]),
+        "agent": ctx.scope.agent,
+        "similar": [],
+    }
+    now = now_iso()
+    with transaction(ctx.business), transaction(old_conn):
+        promoted_id = create_fact(old_conn, ctx, fields, _write_audit=False)
+        if vec:
+            embed_store.store_fact_embedding(
+                old_conn, promoted_id, text, ctx.scope.embeddings, vector=vec
+            )
+        elif deferred:
+            backfill.enqueue(old_conn, promoted_id, check_conflicts=False)
+        old_conn.execute(
+            "UPDATE facts SET valid_to = ?, superseded_by = ?, pending_proposal = NULL "
+            "WHERE id = ?",
+            (now, promoted_id, old_row["id"]),
+        )
+        resolved = resolve_conflicts(ctx, old_row["id"], "supersede")
+        audit.write(
+            old_conn,
+            agent=ctx.scope.agent,
+            op="supersede",
+            fact_id=old_row["id"],
+            tier=old_row["tier"],
+            owner=old_row["agent"],
+            before={"valid_to": old_row["valid_to"], "superseded_by": old_row["superseded_by"]},
+            after={
+                "valid_to": now,
+                "superseded_by": promoted_id,
+                "promoted_from": source_row["id"],
+                "affects": [promoted_id],
+                "resolved_conflicts": resolved,
+            },
+        )
+    if deferred and not vec:
+        backfill.notify(ctx.scope)
+    return SupersedeResult(
+        old_row["id"],
+        promoted_id,
+        True,
+        None,
+        f"{old_row['id']} is closed and replaced by promoted {old_row['tier']} fact {promoted_id}.",
+    )
 
 
 def _close_old(
@@ -180,6 +273,8 @@ def _queue_change(
                     "entities": payload["entities"],
                     "keywords": payload["keywords"],
                     "kind": payload["kind"],
+                    "category": payload["category"],
+                    "pinned": bool(payload.get("pinned", False)),
                     "review_after": None,
                     "review_interval_days": payload["review_interval_days"],
                     "source": payload["source"],

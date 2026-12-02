@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -233,8 +234,13 @@ def _parse_approval(
     return False
 
 
-def validate_api_base(value: str) -> str:
-    """Validate a remote embedding `api_base` URL.
+def validate_api_base(
+    value: str,
+    *,
+    section: str = "embeddings",
+    env_name: str = "INGATAN_EMBED_API_BASE",
+) -> str:
+    """Validate a remote `api_base` URL for `[embeddings]` or `[llm]`.
 
     Only `https` is allowed, except `http` to a loopback/private address
     (for a local Ollama server). Credentials in the URL are refused, so a key
@@ -245,9 +251,13 @@ def validate_api_base(value: str) -> str:
         return ""
     parsed = urllib.parse.urlparse(text)
     if parsed.username is not None or parsed.password is not None:
-        raise ConfigError("[embeddings] api_base must not contain credentials.")
+        raise ConfigError(f"[{section}] api_base must not contain credentials.")
     if not parsed.hostname:
-        raise ConfigError("[embeddings] api_base must be an absolute http(s) URL.")
+        raise ConfigError(f"[{section}] api_base must be an absolute http(s) URL.")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ConfigError(f"[{section}] api_base has an invalid port: {value!r}.") from exc
     host = parsed.hostname.casefold()
     is_loopback = host in ("localhost",) or _is_loopback_or_private(host)
     if parsed.scheme == "https":
@@ -255,9 +265,9 @@ def validate_api_base(value: str) -> str:
     if parsed.scheme == "http" and is_loopback:
         return text
     raise ConfigError(
-        "[embeddings] api_base must use https, except http to a loopback or "
+        f"[{section}] api_base must use https, except http to a loopback or "
         f"private address (local Ollama). Got {value!r}. "
-        "Set it in <INGATAN_HOME>/config.toml or INGATAN_EMBED_API_BASE, "
+        f"Set it in <INGATAN_HOME>/config.toml or {env_name}, "
         "not in a project .ingatan.toml."
     )
 
@@ -267,20 +277,20 @@ def _is_loopback_or_private(host: str) -> bool:
         addr = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return bool(addr.is_loopback or addr.is_private)
+    return bool(addr.is_loopback or (addr.is_private and not addr.is_link_local))
 
 
 _ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def validate_api_key_env(value: str) -> str:
-    """Validate an embedding `api_key_env` name (an environment variable name)."""
+def validate_api_key_env(value: str, *, section: str = "embeddings") -> str:
+    """Validate an `api_key_env` name (an environment variable name)."""
     text = value.strip()
     if not text:
         return ""
     if not _ENV_NAME_PATTERN.match(text):
         raise ConfigError(
-            f"[embeddings] api_key_env must be a valid environment variable name, got {value!r}."
+            f"[{section}] api_key_env must be a valid environment variable name, got {value!r}."
         )
     return text
 
@@ -410,17 +420,33 @@ def parse_llm(
     project_cfg: Mapping[str, Any],
     home_cfg: Mapping[str, Any],
 ) -> LlmConfig:
-    """Resolve `[llm]`: environment > `.ingatan.toml` > `<home>/config.toml` > off."""
+    """Resolve `[llm]`: environment > `.ingatan.toml` > `<home>/config.toml` > off.
+
+    Security: `api_base` and `api_key_env` are the trust boundary for where API
+    keys and transcripts leave the machine, so they are taken only from the
+    environment or from `<home>/config.toml`, never from a project `.ingatan.toml`.
+    """
+    home_sec = home_cfg.get("llm")
+    proj_sec = project_cfg.get("llm")
     merged: dict[str, Any] = {}
-    for section in (home_cfg.get("llm"), project_cfg.get("llm")):
-        if isinstance(section, dict):
-            merged.update(section)  # pyright: ignore[reportUnknownArgumentType]
+    if isinstance(home_sec, dict):
+        merged.update(home_sec)  # pyright: ignore[reportUnknownArgumentType]
+    if isinstance(proj_sec, dict):
+        merged.update(proj_sec)  # pyright: ignore[reportUnknownArgumentType]
+    home_map: dict[str, Any] = dict(home_sec) if isinstance(home_sec, dict) else {}
 
     def pick(key: str, env_name: str) -> str:
         from_env = (source.get(env_name) or "").strip()
         if from_env:
             return from_env
         value = merged.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    def pick_trusted(key: str, env_name: str) -> str:
+        from_env = (source.get(env_name) or "").strip()
+        if from_env:
+            return from_env
+        value = home_map.get(key)
         return value.strip() if isinstance(value, str) else ""
 
     provider = (pick("provider", "INGATAN_LLM_PROVIDER") or "none").casefold()
@@ -431,11 +457,20 @@ def parse_llm(
     timeout = merged.get("timeout", 60.0)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ConfigError("[llm] timeout must be a positive number of seconds.")
+    api_base = validate_api_base(
+        pick_trusted("api_base", "INGATAN_LLM_API_BASE"),
+        section="llm",
+        env_name="INGATAN_LLM_API_BASE",
+    )
+    api_key_env = validate_api_key_env(
+        pick_trusted("api_key_env", "INGATAN_LLM_API_KEY_ENV"),
+        section="llm",
+    )
     return LlmConfig(
         provider=provider,
         model=pick("model", "INGATAN_LLM_MODEL"),
-        api_base=pick("api_base", "INGATAN_LLM_API_BASE"),
-        api_key_env=pick("api_key_env", "INGATAN_LLM_API_KEY_ENV"),
+        api_base=api_base,
+        api_key_env=api_key_env,
         timeout=float(timeout),
     )
 
@@ -598,6 +633,7 @@ class Context:
     scope: Scope
     business: sqlite3.Connection
     glob: sqlite3.Connection
+    _lock: threading.RLock
 
     def __init__(
         self, scope: Scope, business: sqlite3.Connection, glob: sqlite3.Connection
@@ -605,6 +641,12 @@ class Context:
         self.scope = scope
         self.business = business
         self.glob = glob
+        self._lock = threading.RLock()
+
+    @property
+    def lock(self) -> threading.RLock:
+        """Per-context lock serializing SQLite access when called from worker threads."""
+        return self._lock
 
     def conn_for_tier(self, tier: str) -> sqlite3.Connection:
         if tier == "global":
@@ -632,9 +674,10 @@ class Context:
         return {"agent": self.scope.agent}
 
     def close(self) -> None:
-        for conn in (self.business, self.glob):
-            with contextlib.suppress(sqlite3.Error):
-                conn.close()
+        with self._lock:
+            for conn in (self.business, self.glob):
+                with contextlib.suppress(sqlite3.Error):
+                    conn.close()
 
     def __enter__(self) -> Context:
         return self

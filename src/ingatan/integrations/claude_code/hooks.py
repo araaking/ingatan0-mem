@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -139,14 +140,23 @@ def _user_prompt(payload: dict[str, Any], scope: Scope) -> str | None:
         return None
     path = _pending_path(scope, session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        scope.home.chmod(0o700)
+        path.parent.chmod(0o700)
     _prune_pending(path.parent)
     stored = redact(prompt)[: episodes.TRUNCATE_AT]
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(
-        json.dumps({"prompt": stored, "ts": timeutil.iso(timeutil.now())}, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    os.replace(temp, path)
+    body = json.dumps({"prompt": stored, "ts": timeutil.iso(timeutil.now())}, ensure_ascii=False)
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(body)
+        with contextlib.suppress(OSError):
+            os.chmod(temp_name, 0o600)
+        os.replace(temp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp_name)
+        raise
     return None
 
 

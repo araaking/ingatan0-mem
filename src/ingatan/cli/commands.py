@@ -14,6 +14,7 @@ import functools
 import importlib
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -39,7 +40,13 @@ from ingatan.db import fact_text_key, normalize_fact_text
 from ingatan.errors import ConfigError, IngatanError, NotFoundError, ValidationError
 from ingatan.facts import review as review_logic
 from ingatan.facts._util import clean_list, fact_dict, is_closed, loads_list, now_iso
-from ingatan.facts.create import KINDS, TIERS
+from ingatan.facts.create import (
+    KINDS,
+    MAX_FACT_CHARS,
+    MAX_FIELD_CHARS,
+    MAX_FIELDS_PER_CALL,
+    TIERS,
+)
 from ingatan.redact import redact
 from ingatan.scope import (
     CONFIG_NAME,
@@ -125,7 +132,7 @@ _ROOT_BUSINESS: str | None = None
 
 
 def cli_command(func: F) -> F:
-    """Turn an `IngatanError` into one line on stderr and exit code 1."""
+    """Turn an `IngatanError` or `sqlite3.Error` into one line on stderr and exit code 1."""
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -133,6 +140,9 @@ def cli_command(func: F) -> F:
             return func(*args, **kwargs)
         except IngatanError as exc:
             typer.echo(f"ingatan: {exc.message}", err=True)
+            raise typer.Exit(1) from exc
+        except sqlite3.Error as exc:
+            typer.echo(f"ingatan: database error: {exc}", err=True)
             raise typer.Exit(1) from exc
 
     return wrapper  # type: ignore[return-value]
@@ -206,11 +216,23 @@ def serve(
         int | None,
         typer.Option(min=1, max=65535, help="Port with --http. Default 8765."),
     ] = None,
+    forwarded_allow_ips: Annotated[
+        str | None,
+        typer.Option(
+            "--forwarded-allow-ips",
+            help=(
+                "Trusted proxy IPs/CIDRs (or '*') for X-Forwarded-For with --http. "
+                "Default 127.0.0.1,::1."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Start the MCP server: on stdio, or with --http on a port (see docs/setup-http.md)."""
     if not http:
-        if host is not None or port is not None:
-            raise ConfigError("--host and --port only apply together with --http.")
+        if host is not None or port is not None or forwarded_allow_ips is not None:
+            raise ConfigError(
+                "--host, --port and --forwarded-allow-ips only apply together with --http."
+            )
         _serve()
         return
     run_http = _import("ingatan.mcp.http", "run_http")
@@ -219,6 +241,8 @@ def serve(
         kwargs["host"] = host
     if port is not None:
         kwargs["port"] = port
+    if forwarded_allow_ips is not None:
+        kwargs["forwarded_allow_ips"] = forwarded_allow_ips
     run_http(**kwargs)
 
 
@@ -776,14 +800,25 @@ def ingest(
 
 
 def _load_import_records(path: Path) -> list[dict[str, Any]]:
-    raw = path.read_text(encoding="utf-8-sig").strip()
+    try:
+        raw = path.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValidationError(f"Cannot read {path}: {exc}") from exc
     if not raw:
         return []
     if raw.startswith("["):
-        data = json.loads(raw)
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise ValidationError(f"{path} is not valid JSON: {exc}") from exc
         if not isinstance(data, list):
             raise ValidationError(f"{path} must contain a JSON array or JSONL lines.")
-        return [item for item in data if isinstance(item, dict)]  # pyright: ignore[reportUnknownVariableType]
+        out: list[dict[str, Any]] = []
+        for idx, item in enumerate(data, start=1):  # pyright: ignore[reportUnknownVariableType]
+            if not isinstance(item, dict):
+                raise ValidationError(f"{path} item #{idx} must be a JSON object.")
+            out.append(item)  # pyright: ignore[reportUnknownArgumentType]
+        return out
     records: list[dict[str, Any]] = []
     for line_no, line in enumerate(raw.splitlines(), start=1):
         stripped = line.strip()
@@ -797,6 +832,92 @@ def _load_import_records(path: Path) -> list[dict[str, Any]]:
             raise ValidationError(f"{path}:{line_no} must be a JSON object.")
         records.append(obj)  # pyright: ignore[reportUnknownArgumentType]
     return records
+
+
+def _validate_import_records(
+    ctx: Context, records: list[dict[str, Any]], default_tier: str
+) -> list[tuple[str, str, str, dict[str, Any], str | None]]:
+    """Validate all import records upfront before mutating the store."""
+    if default_tier not in TIERS:
+        raise ValidationError(
+            f"Unknown default tier '{default_tier}'. Use agent, business or global."
+        )
+    prepared: list[tuple[str, str, str, dict[str, Any], str | None]] = []
+    for idx, rec in enumerate(records, start=1):
+        raw_val = rec.get("text")
+        if raw_val is not None and not isinstance(raw_val, str):
+            raise ValidationError(f"Record #{idx}: `text` must be a string.")
+        raw_text = str(raw_val or "").strip()
+        if not raw_text:
+            raise ValidationError(f"Record #{idx} has empty `text`.")
+        clean_text = redact(raw_text).strip()
+        if not clean_text:
+            raise ValidationError(f"Record #{idx} has empty `text`.")
+        if len(clean_text) > MAX_FACT_CHARS:
+            raise ValidationError(
+                f"Record #{idx}: fact text is too long ({len(clean_text)} chars; "
+                f"max {MAX_FACT_CHARS})."
+            )
+        tier = str(rec.get("tier") or default_tier)
+        if tier not in TIERS:
+            raise ValidationError(f"Record #{idx}: unknown tier '{tier}'.")
+        kind = rec.get("kind")
+        if kind is not None and kind not in KINDS:
+            raise ValidationError(f"Record #{idx}: unknown kind '{kind}'.")
+        category = str(rec.get("category") or "fact")
+        if category not in search.CATEGORIES:
+            raise ValidationError(f"Record #{idx}: unknown category '{category}'.")
+        for label in ("keywords", "entities"):
+            field_val = rec.get(label)
+            if field_val is None:
+                continue
+            if not isinstance(field_val, (str, list, tuple)):
+                raise ValidationError(f"Record #{idx}: `{label}` must be a string or list.")
+            items = [field_val] if isinstance(field_val, str) else list(field_val)
+            if len(items) > MAX_FIELDS_PER_CALL:
+                raise ValidationError(
+                    f"Record #{idx}: too many {label} (max {MAX_FIELDS_PER_CALL})."
+                )
+            for item in items:
+                if len(str(item)) > MAX_FIELD_CHARS:
+                    raise ValidationError(
+                        f"Record #{idx}: a {label} entry exceeds {MAX_FIELD_CHARS} characters."
+                    )
+        for rel_label in ("related_to", "part_of"):
+            rel_val = rec.get(rel_label)
+            if rel_val is None:
+                continue
+            if not isinstance(rel_val, (list, tuple)):
+                raise ValidationError(f"Record #{idx}: `{rel_label}` must be a list of fact ids.")
+            for target_id in rel_val:
+                if not isinstance(target_id, str):
+                    raise ValidationError(
+                        f"Record #{idx}: `{rel_label}` entries must be fact id strings."
+                    )
+                tid = target_id.strip()
+                if tid and find_fact(ctx, tid) is None:
+                    raise NotFoundError(f"Record #{idx}: no related fact {tid}.")
+        src = rec.get("source")
+        if src is not None and not isinstance(src, (dict, str)):
+            raise ValidationError(f"Record #{idx}: `source` must be a string or object.")
+        source_dict: dict[str, Any] = (
+            dict(src)
+            if isinstance(src, dict)
+            else ({"document": src} if isinstance(src, str) and src else {})
+        )
+        raw_date = rec.get("date") or source_dict.get("date")
+        if isinstance(raw_date, str) and raw_date.strip():
+            timeutil.parse(raw_date.strip())
+            source_dict["date"] = raw_date.strip()
+        if rec.get("valid_from"):
+            timeutil.normalize(str(rec["valid_from"]))
+        if rec.get("review_after"):
+            timeutil.normalize(str(rec["review_after"]))
+        valid_from = rec.get("valid_from") or (
+            raw_date.strip() if isinstance(raw_date, str) and raw_date.strip() else None
+        )
+        prepared.append((raw_text, clean_text, tier, source_dict, valid_from))
+    return prepared
 
 
 @app.command("import")
@@ -831,44 +952,15 @@ def import_facts(
         typer.echo("No records to import.")
         return
     with _open(agent, business) as ctx:
+        prepared = _validate_import_records(ctx, records, default_tier)
         if dry_run:
             now = now_iso()
             would_create = would_refresh = would_propose = 0
-            for idx, rec in enumerate(records, start=1):
-                raw_text = str(rec.get("text") or "").strip()
-                if not raw_text:
-                    raise ValidationError(f"Record #{idx} has empty `text`.")
-                clean_text = redact(raw_text).strip()
-                if not clean_text:
-                    raise ValidationError(f"Record #{idx} has empty `text`.")
-                tier = str(rec.get("tier") or default_tier)
-                if tier not in TIERS:
-                    raise ValidationError(f"Record #{idx}: unknown tier '{tier}'.")
-                kind = rec.get("kind")
-                if kind is not None and kind not in KINDS:
-                    raise ValidationError(f"Record #{idx}: unknown kind '{kind}'.")
+            for rec, (_, clean_text, tier, _, valid_from) in zip(records, prepared, strict=True):
                 category = str(rec.get("category") or "fact")
-                if category not in search.CATEGORIES:
-                    raise ValidationError(f"Record #{idx}: unknown category '{category}'.")
-                src = rec.get("source")
-                source_dict: dict[str, Any] = (
-                    dict(src)
-                    if isinstance(src, dict)
-                    else ({"document": src} if isinstance(src, str) and src else {})
-                )
-                raw_date = rec.get("date") or source_dict.get("date")
-                if isinstance(raw_date, str) and raw_date.strip():
-                    timeutil.parse(raw_date.strip())
-                if rec.get("valid_from"):
-                    timeutil.normalize(str(rec["valid_from"]))
-                if rec.get("review_after"):
-                    timeutil.normalize(str(rec["review_after"]))
                 if tier != "agent" and ctx.scope.require_approval:
                     would_propose += 1
                     continue
-                valid_from = rec.get("valid_from") or (
-                    raw_date if isinstance(raw_date, str) and raw_date.strip() else None
-                )
                 dedup_flag = bool(rec.get("dedup", True))
                 is_dup = False
                 if dedup_flag and valid_from is None:
@@ -914,28 +1006,13 @@ def import_facts(
             return
 
         imported = refreshed = proposed = 0
-        for idx, rec in enumerate(records, start=1):
-            text = str(rec.get("text") or "").strip()
-            if not text:
-                raise ValidationError(f"Record #{idx} has empty `text`.")
-            src = rec.get("source")
-            source_dict = (
-                dict(src)
-                if isinstance(src, dict)
-                else ({"document": src} if isinstance(src, str) and src else {})
-            )
-            raw_date = rec.get("date") or source_dict.get("date")
-            if isinstance(raw_date, str) and raw_date.strip():
-                source_dict["date"] = raw_date.strip()
-            valid_from = rec.get("valid_from") or (
-                raw_date if isinstance(raw_date, str) and raw_date.strip() else None
-            )
+        for rec, (text, _, tier, source_dict, valid_from) in zip(records, prepared, strict=True):
             res = facts.remember(
                 ctx,
                 text,
                 keywords=rec.get("keywords"),
                 entities=rec.get("entities"),
-                tier=str(rec.get("tier") or default_tier),
+                tier=tier,
                 kind=rec.get("kind"),
                 category=str(rec.get("category") or "fact"),
                 pinned=bool(rec.get("pinned", False)),

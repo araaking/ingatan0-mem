@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -56,13 +57,16 @@ MAX_INGEST_FILES = 1_000
 def _files(path: Path) -> list[Path]:
     if path.is_dir():
         found: list[Path] = []
-        for p in path.rglob("*"):
-            if p.suffix.lower() != ".md" or not p.is_file():
-                continue
-            rel_parts = p.relative_to(path).parts[:-1]
-            if any(part in _SKIP_DIRS or part.startswith(".") for part in rel_parts):
-                continue
-            found.append(p)
+        for root, dirnames, filenames in os.walk(path):
+            dirnames[:] = sorted(
+                name for name in dirnames if name not in _SKIP_DIRS and not name.startswith(".")
+            )
+            root_path = Path(root)
+            for name in sorted(filenames):
+                if name.lower().endswith(".md"):
+                    candidate = root_path / name
+                    if candidate.is_file():
+                        found.append(candidate)
         return sorted(found)
     return [path]
 

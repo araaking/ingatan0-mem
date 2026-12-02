@@ -146,7 +146,7 @@ def resolve_pair(ctx: Context, pair: OpenConflict, action: str) -> ReviewOutcome
             f"Reviewed with {pair.older_id}: both are true and stay valid.",
         )
         try:
-            link_facts(ctx, pair.newer_id, pair.older_id, relation="related_to")
+            link_facts(ctx, pair.newer_id, pair.older_id, relation="related_to", _audit=False)
         except IngatanError as exc:
             # The confirm is in, and it settled the pair. Saying "not changed" would be false.
             return ReviewOutcome(
