@@ -24,6 +24,7 @@ import typer
 
 from ingatan import __version__, audit, facts, proposals, search, timeutil
 from ingatan import extract as extraction
+from ingatan import ingest as ingest_store
 from ingatan import tokens as token_store
 from ingatan.cli import doctor as doctor_checks
 from ingatan.cli import review as review_ui
@@ -674,12 +675,25 @@ def proposals_reject(
 @app.command()
 @cli_command
 def forget(
-    fact_id: Annotated[str, typer.Argument(help="Fact id.")],
+    fact_id: Annotated[
+        str,
+        typer.Argument(
+            help="Fact id, or n_<id> for a note of an ingested document (see `ingatan log`)."
+        ),
+    ],
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
     agent: AgentOption = None,
     business: BusinessOption = None,
 ) -> None:
-    """Forget a fact of any tier for good, as the user. This cannot be undone."""
+    """Forget a fact of any tier, or an ingested note, for good, as the user.
+
+    This cannot be undone. A note (`n_<id>`, as `ingatan log` shows it for `ingest`) is one
+    heading section of an ingested Markdown file; the file itself is not touched.
+    """
+    note_id = ingest_store.parse_note_id(fact_id)
+    if note_id is not None:
+        _forget_note(note_id, yes=yes, agent=agent, business=business)
+        return
     with _open(agent, business) as ctx:
         found = find_fact(ctx, fact_id)
         if found is None:
@@ -693,6 +707,24 @@ def forget(
                 raise typer.Exit(1)
         facts.forget(ctx, fact_id, by_user=True)
     typer.echo(f"Forgotten {fact_id}. Its content is gone from the database and the log.")
+
+
+def _forget_note(note_id: int, *, yes: bool, agent: str | None, business: str | None) -> None:
+    with _open(agent, business) as ctx:
+        note = ingest_store.find_note(ctx, note_id)
+        if note is None:
+            raise NotFoundError(f"No note n_{note_id}.")
+        if not yes:
+            typer.echo(f"n_{note.id}  [note]  {one_line(note.path)} > {one_line(note.heading)}")
+            typer.echo(f"    {shorten(note.text, 300)}")
+            if not typer.confirm("Forget this note for good? This cannot be undone."):
+                typer.echo("Nothing was forgotten.")
+                raise typer.Exit(1)
+        ingest_store.forget_note(ctx, note_id)
+    typer.echo(
+        f"Forgotten n_{note_id}. Its content is gone from the database and the log; "
+        "the file on disk is unchanged."
+    )
 
 
 # ---- extract --------------------------------------------------------------------------
@@ -773,10 +805,6 @@ def extract(
 # ---- ingest, import, move, conflicts, hook -------------------------------------------
 
 
-def _count(value: object) -> object:
-    return len(value) if isinstance(value, (list, tuple, set, frozenset)) else value  # pyright: ignore[reportUnknownArgumentType]
-
-
 @app.command()
 @cli_command
 def ingest(
@@ -784,20 +812,27 @@ def ingest(
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
-    """Read Markdown documents into searchable notes."""
-    ingest_path = _import("ingatan.ingest", "ingest_path")
+    """Read Markdown documents into searchable notes.
+
+    Links to files outside the folder are not followed. One run writes at most
+    1,000 changed files; run it again to go on with the rest.
+    """
     if not path.exists():
         raise NotFoundError(f"No such file or folder: {path}")
     with _open(agent, business) as ctx:
-        report = ingest_path(ctx, path)
+        report = ingest_store.ingest_path(ctx, path)
     typer.echo(
-        f"Files: {_count(report.files)}  created: {_count(report.created)}  "
-        f"replaced: {_count(report.replaced)}  skipped: {_count(report.skipped)}"
+        f"Files: {report.files}  created: {report.created}  "
+        f"replaced: {report.replaced}  skipped: {len(report.skipped)}"
     )
-    skipped = report.skipped
-    if isinstance(skipped, (list, tuple)):
-        for item in skipped:  # pyright: ignore[reportUnknownVariableType]
-            typer.echo(f"  skipped: {one_line(str(item))}")
+    for item in report.skipped:
+        typer.echo(f"  skipped: {one_line(str(item))}")
+    if report.not_read:
+        typer.echo(
+            f"ingatan: {report.not_read} file(s) were not read: one run writes at most "
+            f"{ingest_store.MAX_INGEST_FILES} files. Run the same command again to go on.",
+            err=True,
+        )
 
 
 def _load_import_records(path: Path) -> list[dict[str, Any]]:
