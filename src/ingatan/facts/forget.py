@@ -159,16 +159,18 @@ def _scrub_proposals(conn: sqlite3.Connection, fact_id: str) -> bool:
     rows = conn.execute(
         "SELECT id, status, supersedes, fact_id, "
         "json_extract(payload, '$.origin_fact') AS origin, "
-        "json_extract(payload, '$.retire_to') AS retire_to "
+        "json_extract(payload, '$.retire_to') AS retire_to, "
+        "json_extract(payload, '$.retract') AS retract "
         "FROM proposals WHERE fact_id = :id OR origin = :id OR retire_to = :id "
-        "OR supersedes = :id",
+        "OR retract = :id OR supersedes = :id",
         {"id": fact_id},
     ).fetchall()
     touched = False
     for p in rows:
-        if p["fact_id"] == fact_id or p["origin"] == fact_id or p["retire_to"] == fact_id:
+        if fact_id in (p["fact_id"], p["origin"], p["retire_to"], p["retract"]):
             # This proposal holds a copy of the text (it created the fact, or it was copied
-            # from it), or it would retire another fact in favour of this one, which is gone.
+            # from it), it would retire another fact in favour of this one, which is gone,
+            # or it would retract this fact and holds the reason why.
             # Empty the payload, close it if pending and let go of its target.
             conn.execute(
                 "UPDATE proposals SET payload = '{}', "

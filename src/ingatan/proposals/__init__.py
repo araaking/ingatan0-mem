@@ -17,6 +17,7 @@ from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts import RELATIONS, create_fact, link_facts
 from ingatan.facts._util import is_closed, new_id, now_iso, resolve_conflicts
 from ingatan.facts.forget import purge_freed_bytes
+from ingatan.facts.retract import apply_retraction
 from ingatan.scope import Context, find_fact
 from ingatan.search import embed as embed_store
 from ingatan.search import similar_facts
@@ -119,6 +120,10 @@ def approve(ctx: Context, proposal_id: str) -> str:
     conn, row = _load_pending(ctx, proposal_id)
     proposal = _proposal(row)
     now = now_iso()
+
+    retract_id = proposal.payload.get("retract")
+    if isinstance(retract_id, str) and retract_id:
+        return _approve_retract(ctx, conn, proposal, retract_id)
 
     retire_to = proposal.payload.get("retire_to")
     if isinstance(retire_to, str) and retire_to:
@@ -242,6 +247,35 @@ def skipped_links(ctx: Context, fact_id: str) -> list[str]:
             links = (entry.change.get("after") or {}).get("links") or {}
             return [str(target) for target in links.get("skipped") or []]
     return []
+
+
+def _approve_retract(
+    ctx: Context, conn: sqlite3.Connection, proposal: Proposal, fact_id: str
+) -> str:
+    """Approve a queued retraction: the fact is retracted now. Returns its id.
+
+    The fact must still be open when the proposal is approved; one that was closed since
+    (superseded, expired, retracted, or forgotten) is refused, and the proposal waits to be
+    rejected. The `retract` entry names the proposal, so undoing it puts the proposal back
+    in the queue.
+    """
+    with transaction(ctx.business), transaction(conn):
+        _claim(conn, proposal.id)
+        row = conn.execute("SELECT * FROM facts WHERE id = ?", (fact_id,)).fetchone()
+        if row is None or is_closed(row):
+            state = "no longer exists" if row is None else "is already closed"
+            raise ValidationError(
+                f"Proposal {proposal.id} would retract {fact_id}, which {state}. "
+                f"Reject it with `ingatan proposals reject {proposal.id}`."
+            )
+        apply_retraction(
+            ctx, conn, fact_id, str(proposal.payload.get("reason") or ""), proposal_id=proposal.id
+        )
+        conn.execute(
+            "UPDATE proposals SET status = 'approved', decided_at = ?, fact_id = ? WHERE id = ?",
+            (now_iso(), fact_id, proposal.id),
+        )
+    return fact_id
 
 
 def _approve_retire(
