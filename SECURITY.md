@@ -33,7 +33,20 @@ Ingatan stores private memory, so these are treated as security problems:
   agent reads in `brief`/`recall`. Ingatan marks facts as data and attributes
   the writing agent, but a downstream model can still be tricked. Do not store
   untrusted third-party text as a fact without review, and treat shared-tier
-  facts as untrusted input.
+  facts as untrusted input. Control characters (other than tab and newline) and
+  bidirectional overrides are removed from fact text, entities, keywords and
+  reasons at write time, captured turns are shown on one line in `brief` so they
+  cannot forge its headings or fact lines, and the CLI prints any control
+  character left in stored text as a visible escape, so a reviewer sees the text
+  they approve.
+- **A project `.ingatan.toml` is untrusted.** A cloned repository may carry one,
+  so it can only tighten settings. It may choose the `[embeddings]` provider
+  `none` or `local` and the `[llm]` provider `none` only; a remote provider,
+  `model_dir`, `api_base` and `api_key_env` come only from
+  `<INGATAN_HOME>/config.toml` or the environment. It can turn
+  `require_approval` on but not off when the home config turned it on, and its
+  `allowed_businesses` list only narrows the home list. Anything set aside is
+  reported on stderr.
 - **Outbound calls are opt-in and endpoint-pinned.** The server makes no
   network call by default. Optional remote providers (`[embeddings]` and `[llm]`)
   send redacted text only to their configured endpoint, and the API key travels
@@ -42,17 +55,45 @@ Ingatan stores private memory, so these are treated as security problems:
   from a project `.ingatan.toml` — so opening an untrusted repository cannot
   redirect keys or transcripts to an attacker host. Endpoints require `https`
   (except non-link-local loopback/private addresses for a local Ollama/vLLM
-  server) and refuse embedded credentials or malformed ports.
+  server) and refuse embedded credentials or malformed ports. HTTP redirects are
+  refused rather than followed (a redirect would carry the key to a host nobody
+  validated), loopback and private endpoints are reached without the
+  environment's proxy, and the `[llm]` timeout bounds the whole call.
+- **The shared embedding process is local-only and trusts only its owner.** It
+  listens on 127.0.0.1, and a caller trusts `run/embed.json` only when it is a
+  regular, non-symlink file owned by and private to the user, in a folder only
+  the user can write. Unauthenticated connections are limited to a few at a time
+  and cannot make it exit. A caller starts it with Ingatan's own environment
+  variables and what an interpreter needs, not its whole environment (a host
+  application's API keys stay out), in the data folder rather than the caller's
+  project folder.
 - **Redaction is pattern matching, not a guarantee.** It covers common
   assignment and provider-key shapes (including space-separated values with a
-  digit and Indonesian keys such as `kunci`/`kode`/`pin`). It cannot detect a
-  secret split across lines, base64-encoded, or a value with no digit introduced
-  only by a space. Never rely on it as the sole control for highly sensitive
-  material.
+  digit and Indonesian keys such as `kunci`, `pin` and `rahasia` as whole
+  words), passwords in URLs, `Authorization: Bearer`/`Basic`, PEM and PGP
+  private key blocks, and token prefixes such as Ingatan's own `igt_`, `npm_`
+  and SendGrid keys. `kode` counts as a key only with a secret qualifier
+  (`kode akses`, `kode OTP`, …), so `kode pos 40115` is kept. Every pattern runs
+  in linear time, and every MCP tool argument has a length limit. It cannot
+  detect a secret split across lines, base64-encoded, or a value with no digit
+  introduced only by a space. Never rely on it as the sole control for highly
+  sensitive material.
+- **HTTP mode.** Only requests without a valid token count toward, and are
+  refused by, the limit of 30 failed attempts per minute per client address, so
+  a page that sends requests to the local port cannot lock out a valid token. A
+  broken home config answers 503, not 401.
 - **At rest.** Database files, `tokens.json`, and Claude Code `pending/` turn
   files are owner-readable only (`0600`, directories `0700`) on POSIX. Windows
-  relies on the profile ACL. Backups, sync folders and snapshots are not touched
-  by `forget` and remain readable until they are also removed.
+  relies on the profile ACL. The token lock is `<INGATAN_HOME>/.tokens.lock`,
+  not a file in the shared temp folder. Backups, sync folders and snapshots are
+  not touched by `forget` and remain readable until they are also removed.
+- **What stays until you remove it.** The text of a rejected proposal stays
+  until `ingatan proposals purge`. An ingested note stays until
+  `ingatan forget n_<id>` (or until its file changes and is ingested again).
+  Undigested captured turns are deleted 30 days after capture. Forgetting a
+  global fact deletes the captured turn it came from only when that turn is in
+  the business the CLI is opened for: a turn in another business's file is left
+  there.
 
 ## Supported versions
 

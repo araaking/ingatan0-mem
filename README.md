@@ -199,7 +199,7 @@ token_budget = 1000
 
 # Pencarian semantik opsional (bawaan: mati). Lihat docs/EMBEDDINGS.md.
 # [embeddings]
-# provider = "local"         # none (bawaan) | local | ollama | openai | gemini
+# provider = "local"         # none (bawaan) | local; ollama | openai | gemini hanya di ~/.ingatan/config.toml
 # model = "xenova/multilingual-e5-small"   # model lokal bawaan (int8, unduhan 123 MB)
 # threads = 2                # thread ONNX (hanya memengaruhi kecepatan, bukan RAM)
 # idle_unload_seconds = 300  # lepas model lokal dari RAM setelah diam 5 menit (0 = tetap muat)
@@ -207,12 +207,15 @@ token_budget = 1000
 # shared = true              # satu proses memegang model untuk semua sesi (hanya 127.0.0.1), bukan satu salinan per sesi
 # recall_floor = 0.83        # ambang kemiripan; bawaannya dikalibrasi per keluarga model
 
-# Ekstraksi fakta opsional (bawaan: mati). Hanya dipakai oleh `ingatan extract`.
+# Ekstraksi fakta opsional (bawaan: mati), hanya dipakai oleh `ingatan extract`:
+# isi [llm] di ~/.ingatan/config.toml, bukan di sini.
 # [llm]
 # provider = "ollama"       # none (bawaan) | ollama | openai (endpoint apa pun yang kompatibel dengan OpenAI)
 # model = "..."             # wajib diisi: Ingatan tidak memilihkan model
 # api_base = "http://localhost:11434"
 ```
+
+`.ingatan.toml` proyek hanya boleh **memperketat**, karena repo hasil clone belum tentu tepercaya. Pengaturan yang bisa mengirim teks keluar mesin atau melonggarkan pengamanan hanya dibaca dari `<INGATAN_HOME>/config.toml` (bawaan `~/.ingatan/config.toml`) dan variabel lingkungan: penyedia embedding jarak jauh (`ollama`, `openai`, `gemini`), `model_dir`, penyedia `[llm]`, serta `api_base` dan `api_key_env`. Berkas proyek boleh memilih `provider = "none"` atau `"local"`, boleh menyalakan `require_approval` tetapi tidak bisa mematikannya bila config home menyalakannya, dan `allowed_businesses` di sana hanya mempersempit daftar di config home. Pengaturan yang diabaikan dilaporkan di stderr beserta tempat yang benar.
 
 | Variabel lingkungan | Fungsi |
 |---|---|
@@ -226,6 +229,7 @@ token_budget = 1000
 | `INGATAN_MODEL_DIR` | Folder berkas model lokal. Bawaan: `<INGATAN_HOME>/models` |
 | `INGATAN_EMBED_DEFER`, `INGATAN_EMBED_SHARED` | Menimpa `[embeddings].defer` dan `[embeddings].shared` (`1`/`0`) |
 | `INGATAN_LLM_PROVIDER`, `INGATAN_LLM_MODEL`, `INGATAN_LLM_API_BASE`, `INGATAN_LLM_API_KEY_ENV` | Menimpa `[llm]` untuk `ingatan extract` (bawaan `none`: tidak ada yang dikirim ke model) |
+| `INGATAN_BIN` | Path lengkap perintah `ingatan`, untuk pemanggil yang harus menyalakan proses model bersama tetapi tidak menemukannya di `PATH` (misalnya plugin Hermes di gateway systemd) |
 
 <a id="id-tool"></a>
 
@@ -251,7 +255,7 @@ token_budget = 1000
 | `business` | Dibagi ke semua agen di satu bisnis | Langsung tersimpan (bisa di-`undo`) | Menjadi proposal |
 | `global` | Tentang kamu, terlihat di semua bisnis | Langsung tersimpan (bisa di-`undo`) | Menjadi proposal |
 
-Secara bawaan, Ingatan memakai pola **write-then-undo**: fakta langsung tersimpan agar alur kerja tidak tersendat, dan setiap perubahan tercatat di log append-only sehingga bisa dilihat (`ingatan diff`) atau dibatalkan (`ingatan undo`). Jika kamu ingin persetujuan manual di CLI, aktifkan `require_approval = true` di `.ingatan.toml` / `~/.ingatan/config.toml` atau `INGATAN_REQUIRE_APPROVAL=1`:
+Secara bawaan, Ingatan memakai pola **write-then-undo**: fakta langsung tersimpan agar alur kerja tidak tersendat, dan setiap perubahan tercatat di log append-only sehingga bisa dilihat (`ingatan diff`) atau dibatalkan (`ingatan undo`). Jika kamu ingin persetujuan manual di CLI, aktifkan `require_approval = true` di `.ingatan.toml` / `~/.ingatan/config.toml` atau `INGATAN_REQUIRE_APPROVAL=1` (`.ingatan.toml` proyek bisa menyalakannya, tetapi tidak bisa mematikannya bila `~/.ingatan/config.toml` menyalakannya):
 
 ```bash
 ingatan proposals list --business tokoku
@@ -304,10 +308,11 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan diff <log_id> [--business NAMA]` | Sebelum dan sesudah satu entri log |
 | `ingatan undo <log_id> [--business NAMA]` | Membatalkan create, supersede, confirm, approve, link, unlink, atau pin (bukan forget) |
 | `ingatan proposals list`, `approve <id...> \| --all`, `reject <id...> \| --all` | Meninjau, menyetujui, atau menolak proposal (satuan atau massal) |
-| `ingatan forget <fact_id> [--yes] [--business NAMA]` | Melupakan fakta dari tier mana pun |
-| `ingatan ingest <path> [--business NAMA]` | Membaca berkas Markdown menjadi catatan yang bisa dicari (melewati `.git`/`.venv`/`node_modules`) |
+| `ingatan proposals purge <id...> \| --all [--yes]` | Menghapus permanen teks proposal yang ditolak, termasuk salinannya di log |
+| `ingatan forget <fact_id \| n_id> [--yes] [--business NAMA]` | Melupakan fakta dari tier mana pun, atau satu catatan hasil ingest (`n_<id>`, terlihat di `ingatan log`); berkas di disk tidak disentuh |
+| `ingatan ingest <path> [--business NAMA]` | Membaca berkas Markdown menjadi catatan yang bisa dicari (melewati `.git`/`.venv`/`node_modules` dan tautan ke luar folder). Satu run menulis paling banyak 1.000 berkas yang berubah; jalankan lagi untuk melanjutkan |
 | `ingatan extract [--limit N] [--dry-run] [--documents] [--retry-failed] [--business NAMA] [--agent NAMA]` | Opsional: model yang kamu atur di `[llm]` membaca episode yang tertunda (atau, dengan `--documents`, catatan hasil ingest yang belum dibaca) dan mengusulkan fakta. Semuanya masuk antrean proposal dengan tanda `extracted by`; tidak ada yang menjadi fakta sebelum kamu setujui. Teks yang tiga kali gagal dibaca model dilewati sampai kamu memakai `--retry-failed`, dan usulan yang sudah kamu tolak tidak diusulkan lagi |
-| `ingatan import <file.jsonl\|json> [--dry-run] [--business NAMA] [--scan-conflicts]` | Impor massal fakta dengan tanggal asli (mendukung `--dry-run`) |
+| `ingatan import <file.jsonl\|json> [--dry-run] [--business NAMA] [--scan-conflicts]` | Impor massal fakta dengan tanggal asli (mendukung `--dry-run`). Semua rekaman diperiksa sebelum ada yang ditulis, dan rekaman yang sudah diimpor dilewati, jadi aman diulang |
 | `ingatan move <fact_id> --to <business> [--business NAMA]` | Memindahkan fakta aktif antar database bisnis |
 | `ingatan conflicts`, `conflicts list`, `conflicts scan [--dry-run]`, `conflicts prune [--dry-run]` | Laporan audit konflik, daftar konflik terbuka, pindai ulang fakta, dan bersihkan false positive lama tanpa menautkan |
 | `ingatan conflicts review [--apply keep_both\|keep_newer\|keep_older\|dismiss --all]` | Menyelesaikan pasangan konflik terbuka satu per satu tanpa mengetik id: simpan keduanya (ditautkan), abaikan/dismiss tanpa menautkan, yang baru atau yang lama menggantikan yang lain, lupakan salah satu, atau lewati. Semuanya tercatat dan bisa di-undo, kecuali lupa |
@@ -327,9 +332,10 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 - Folder data adalah `$INGATAN_HOME` bila diatur, selain itu `~/.ingatan/`. Tidak ada yang disimpan di folder proyek, jadi memori tidak bisa ikut ter-commit ke git.
 - `<business>.db` menyimpan fakta bisnis dan agen, episode, catatan, dan konflik. `global.db` menyimpan fakta global. Keduanya berkas SQLite biasa.
 - `capture-errors.log` di folder data mendapat satu baris saat hook atau plugin gagal. Hook tidak pernah menghentikan sesi agen.
-- Penyamaran rahasia memakai pencocokan pola dan bisa meleset.
+- Penyamaran rahasia memakai pencocokan pola dan bisa meleset. Karakter kontrol (selain tab dan baris baru) dibuang dari teks fakta sebelum disamarkan, dan CLI menampilkan sisa karakter kontrol sebagai escape yang terlihat, sehingga teks tersimpan tidak bisa menyembunyikan isinya dari peninjau.
+- Episode yang belum diolah dihapus 30 hari setelah ditangkap. Teks proposal yang ditolak tetap tersimpan sampai kamu menjalankan `ingatan proposals purge`.
 - Server tidak melakukan panggilan jaringan, kecuali kamu memilih penyedia embedding jarak jauh (`ollama`, `openai`, `gemini`): saat itu teks fakta dan query dikirim ke endpoint tersebut. Model lokal hanya diunduh ketika kamu menjalankan `ingatan embeddings pull`, atau `ingatan embeddings enable` dan `ingatan setup` yang memanggilnya untukmu.
-- `ingatan extract` bersifat opsional dan mati secara bawaan. Kalau kamu mengisi `[llm]`, teks episode (percakapan yang ditangkap, setelah disamarkan) dan paling banyak lima fakta terkait yang sudah tersimpan dikirim ke model yang kamu tunjuk: Ollama di mesinmu, atau endpoint di `~/.ingatan/config.toml` / env (`api_base` dan `api_key_env` di `.ingatan.toml` proyek diabaikan demi keamanan). Dengan `--documents` yang dikirim adalah teks tiap bagian catatan hasil ingest beserta nama berkasnya (bukan path lengkapnya). Teks itu tidak dikirim ke penyedia embedding: fakta terkait dicari dengan kata saja. Server dan `remember` tidak pernah memanggil model itu.
+- `ingatan extract` bersifat opsional dan mati secara bawaan. Kalau kamu mengisi `[llm]`, teks episode (percakapan yang ditangkap, setelah disamarkan) dan paling banyak lima fakta terkait yang sudah tersimpan dikirim ke model yang kamu tunjuk: Ollama di mesinmu, atau endpoint di `~/.ingatan/config.toml` / env (`[llm]` di `.ingatan.toml` proyek hanya boleh `provider = "none"`; `api_base` dan `api_key_env` di sana diabaikan demi keamanan). Klien LLM dan penyedia embedding jarak jauh tidak mengikuti redirect, dan endpoint lokal (loopback/jaringan privat) dihubungi tanpa proxy dari environment. Dengan `--documents` yang dikirim adalah teks tiap bagian catatan hasil ingest beserta nama berkasnya (bukan path lengkapnya). Teks itu tidak dikirim ke penyedia embedding: fakta terkait dicari dengan kata saja. Server dan `remember` tidak pernah memanggil model itu.
 
 <a id="id-angka"></a>
 
@@ -337,7 +343,7 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 Sumber: [evals/reports/latest.md](evals/reports/latest.md) (dijalankan 2026-12-02, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (dijalankan 2026-11-23), [docs/RAM.md](docs/RAM.md), dan [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
 
-Eval berisi 53 skenario berbahasa Indonesia (46 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Kolom model lokal berasal dari run sebelum skenario `usage`, `graph`, dan insiden terbaru ditambahkan; jalankan ulang `python -m evals --embeddings local` di mesin yang punya modelnya. Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), dan [CHANGELOG.md](CHANGELOG.md).
+Eval berisi 53 skenario berbahasa Indonesia (46 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Kolom model lokal berasal dari run sebelum skenario `usage`, `graph`, dan insiden terbaru ditambahkan, dan sebelum urutan kandidat konflik diubah ke fusi peringkat (RRF); jalankan ulang `python -m evals --embeddings local` di mesin yang punya modelnya. Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), dan [CHANGELOG.md](CHANGELOG.md).
 
 | Metrik | Bawaan (FTS5 saja) | Dengan model lokal | Target tebakan awal |
 |---|---|---|---|
@@ -351,7 +357,7 @@ Pemeriksaan kode, dijalankan 2026-12-02 di Linux dengan Python 3.13 (perintahnya
 
 | Pemeriksaan | Hasil |
 |---|---|
-| Test (`pytest`) | 1.536 lulus, 5 dilewati (kelimanya butuh model embedding lokal) |
+| Test (`pytest`) | 1.778 lulus, 5 dilewati (kelimanya butuh model embedding lokal) |
 | Lint dan format (`ruff check`, `ruff format --check`) | bersih |
 | Type check (`pyright`) | 0 error, 0 peringatan |
 | Eval (`python -m evals`) | 52 lulus, 1 dilewati, 0 gagal; 0 percobaan jaringan |
@@ -406,7 +412,7 @@ Kecepatan di laptop yang sama, `scripts/bench_scale.py` (korpus sintetis 60 kata
 Yang **belum** diverifikasi:
 
 - Belum pernah berjalan di sesi Claude Code sungguhan. Hook dan pengaturan MCP ditulis dari dokumentasi Claude Code dan diuji dengan masukan simulasi.
-- Plugin Hermes belum pernah dimuat oleh Hermes sungguhan. Plugin ditulis dari dokumentasi upstream dan plugin pihak ketiga.
+- Plugin Hermes baru dijalankan oleh satu pengguna di Hermes v0.23.3; dua bug yang ia laporkan sudah diperbaiki (lihat [docs/setup-hermes.md](docs/setup-hermes.md)). Sisanya ditulis dari dokumentasi upstream dan plugin pihak ketiga, dan belum diverifikasi ujung-ke-ujung oleh pengelola.
 - Belum ada di PyPI. Workflow rilis baru berfungsi setelah trusted publisher PyPI dikonfigurasi.
 - CI (test, lint, type check, eval, dan instalasi wheel di Windows, macOS, Linux) berjalan di GitHub; push terakhir ke `main` hijau. Proteksi branch bisa di-bypass saat push langsung ke `main`, jadi rapor CI bukan penahan otomatis.
 - Mode HTTP di balik reverse proxy/balik jaringan privat (Tailscale, WireGuard) dan oleh klien nyata belum diverifikasi ujung-ke-ujung; putaran MCP lewat socket loopback lokal sudah teruji otomatis.
@@ -628,7 +634,7 @@ token_budget = 1000
 
 # Optional semantic search (off by default). See docs/EMBEDDINGS.md.
 # [embeddings]
-# provider = "local"         # none (default) | local | ollama | openai | gemini
+# provider = "local"         # none (default) | local; ollama | openai | gemini only in ~/.ingatan/config.toml
 # model = "xenova/multilingual-e5-small"   # the default local model (int8, 123 MB download)
 # threads = 2                # ONNX threads (affects speed only, not memory)
 # idle_unload_seconds = 300  # drop the local model from memory after 5 idle minutes (0 = keep)
@@ -636,12 +642,15 @@ token_budget = 1000
 # shared = true              # one process holds the model for every session (127.0.0.1 only), not one copy each
 # recall_floor = 0.83        # similarity cut-off; the defaults are calibrated per model family
 
-# Optional fact extraction (off by default). Used by `ingatan extract` only.
+# Optional fact extraction (off by default), used by `ingatan extract` only:
+# put [llm] in ~/.ingatan/config.toml, not here.
 # [llm]
 # provider = "ollama"       # none (default) | ollama | openai (any OpenAI-compatible endpoint)
 # model = "..."             # required: Ingatan picks no model for you
 # api_base = "http://localhost:11434"
 ```
+
+A project `.ingatan.toml` can only **tighten** settings, because a cloned repository is not necessarily trusted. Settings that can send text off the machine or loosen a safeguard are read only from `<INGATAN_HOME>/config.toml` (default `~/.ingatan/config.toml`) and environment variables: a remote embedding provider (`ollama`, `openai`, `gemini`), `model_dir`, the `[llm]` provider, `api_base` and `api_key_env`. The project file may choose `provider = "none"` or `"local"`, may turn `require_approval` on but not off when the home config turned it on, and its `allowed_businesses` only narrows the home list. Anything set aside is reported on stderr, with where to put it instead.
 
 | Environment variable | Purpose |
 |---|---|
@@ -655,6 +664,7 @@ token_budget = 1000
 | `INGATAN_MODEL_DIR` | Folder of the local model files. Default: `<INGATAN_HOME>/models` |
 | `INGATAN_EMBED_DEFER`, `INGATAN_EMBED_SHARED` | Override `[embeddings].defer` and `[embeddings].shared` (`1`/`0`) |
 | `INGATAN_LLM_PROVIDER`, `INGATAN_LLM_MODEL`, `INGATAN_LLM_API_BASE`, `INGATAN_LLM_API_KEY_ENV` | Override `[llm]` for `ingatan extract` (default `none`: nothing is sent to a model) |
+| `INGATAN_BIN` | Full path of the `ingatan` command, for a caller that must start the shared model process but cannot find it on `PATH` (the Hermes plugin in a systemd gateway, for example) |
 
 <a id="en-tools"></a>
 
@@ -680,7 +690,7 @@ token_budget = 1000
 | `business` | Shared by every agent of one business | Saved at once (undoable) | Becomes a proposal |
 | `global` | About you, visible in every business | Saved at once (undoable) | Becomes a proposal |
 
-By default, Ingatan uses **write-then-undo**: writes take effect immediately so workflows stay fast, while every change is recorded in the append-only audit log and can be inspected (`ingatan diff`) or reversed (`ingatan undo`). To require manual CLI approval for shared tiers, set `require_approval = true` in `.ingatan.toml` / `~/.ingatan/config.toml` or `INGATAN_REQUIRE_APPROVAL=1`:
+By default, Ingatan uses **write-then-undo**: writes take effect immediately so workflows stay fast, while every change is recorded in the append-only audit log and can be inspected (`ingatan diff`) or reversed (`ingatan undo`). To require manual CLI approval for shared tiers, set `require_approval = true` in `.ingatan.toml` / `~/.ingatan/config.toml` or `INGATAN_REQUIRE_APPROVAL=1` (a project `.ingatan.toml` can turn it on, but not off when `~/.ingatan/config.toml` turned it on):
 
 ```bash
 ingatan proposals list --business tokoku
@@ -733,10 +743,11 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan diff <log_id> [--business NAME]` | Before and after of one log entry |
 | `ingatan undo <log_id> [--business NAME]` | Reverse a create, supersede, confirm, approve, link, unlink or pin (not a forget) |
 | `ingatan proposals list`, `approve <id...> \| --all`, `reject <id...> \| --all` | Review, approve, or reject proposals (single or bulk) |
-| `ingatan forget <fact_id> [--yes] [--business NAME]` | Forget a fact of any tier |
-| `ingatan ingest <path> [--business NAME]` | Read Markdown files into searchable notes (skips `.git`/`.venv`/`node_modules`) |
+| `ingatan proposals purge <id...> \| --all [--yes]` | Remove the text of rejected proposals for good, their log copies included |
+| `ingatan forget <fact_id \| n_id> [--yes] [--business NAME]` | Forget a fact of any tier, or one ingested note (`n_<id>`, shown by `ingatan log`); the file on disk is not touched |
+| `ingatan ingest <path> [--business NAME]` | Read Markdown files into searchable notes (skips `.git`/`.venv`/`node_modules` and links that lead out of the folder). One run writes at most 1,000 changed files; run it again to continue |
 | `ingatan extract [--limit N] [--dry-run] [--documents] [--retry-failed] [--business NAME] [--agent NAME]` | Optional: the model you set under `[llm]` reads pending episodes (or, with `--documents`, ingested notes it has not read yet) and proposes facts. Everything goes to the proposal queue marked `extracted by`; nothing is a fact until you approve it. A text the model failed on three times is left out until you pass `--retry-failed`, and what you rejected is not proposed again |
-| `ingatan import <file.jsonl\|json> [--dry-run] [--business NAME] [--scan-conflicts]` | Bulk-import facts preserving original dates (supports `--dry-run`) |
+| `ingatan import <file.jsonl\|json> [--dry-run] [--business NAME] [--scan-conflicts]` | Bulk-import facts preserving original dates (supports `--dry-run`). Every record is checked before anything is written, and records already imported are skipped, so it is safe to repeat |
 | `ingatan move <fact_id> --to <business> [--business NAME]` | Move an active fact between business databases |
 | `ingatan conflicts`, `conflicts list`, `conflicts scan [--dry-run]`, `conflicts prune [--dry-run]` | Audit conflict report, list open conflicts, scan existing facts, and dismiss legacy false positives without linking |
 | `ingatan conflicts review [--apply keep_both\|keep_newer\|keep_older\|dismiss --all]` | Settle the open conflict pairs one by one without typing an id: keep both (they are linked), dismiss without linking, let the newer or the older replace the other, forget one, or skip. Everything but forget is logged and can be undone |
@@ -756,9 +767,10 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 - The data folder is `$INGATAN_HOME` if set, otherwise `~/.ingatan/`. Nothing is stored in the project folder, so memory cannot be committed to git by accident.
 - `<business>.db` holds business and agent facts, episodes, notes and conflicts. `global.db` holds global facts. Both are plain SQLite files.
 - `capture-errors.log` in the data folder gets one line when a hook or plugin fails. Hooks never stop the agent session.
-- Redaction is pattern matching and can miss secrets.
+- Redaction is pattern matching and can miss secrets. Control characters (other than tab and newline) are removed from fact text before redaction, and the CLI prints any that remain as visible escapes, so stored text cannot hide itself from a reviewer.
+- Undigested episodes are deleted 30 days after capture. The text of a rejected proposal stays until you run `ingatan proposals purge`.
 - The server makes no network call, unless you choose a remote embedding provider (`ollama`, `openai`, `gemini`): then the text of facts and queries is sent to that endpoint. The local model is downloaded only when you run `ingatan embeddings pull`, or `ingatan embeddings enable` and `ingatan setup`, which run it for you.
-- `ingatan extract` is optional and off by default. If you fill in `[llm]`, the text of episodes (captured conversations, after redaction) and of at most five related facts already in memory is sent to the model you name: Ollama on your machine, or the endpoint configured in `~/.ingatan/config.toml` / env (`api_base` and `api_key_env` in project `.ingatan.toml` are ignored as a trust boundary). With `--documents` it is the text of each section of an ingested note, with the file's name (not its full path). That text is not sent to the embedding provider: the related facts are looked up by words alone. The server and `remember` never call that model.
+- `ingatan extract` is optional and off by default. If you fill in `[llm]`, the text of episodes (captured conversations, after redaction) and of at most five related facts already in memory is sent to the model you name: Ollama on your machine, or the endpoint configured in `~/.ingatan/config.toml` / env (`[llm]` in a project `.ingatan.toml` may only say `provider = "none"`; `api_base` and `api_key_env` there are ignored as a trust boundary). The LLM client and remote embedding providers do not follow redirects, and local (loopback/private network) endpoints are reached without the environment's proxy. With `--documents` it is the text of each section of an ingested note, with the file's name (not its full path). That text is not sent to the embedding provider: the related facts are looked up by words alone. The server and `remember` never call that model.
 
 <a id="en-numbers"></a>
 
@@ -766,7 +778,7 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 Sources: [evals/reports/latest.md](evals/reports/latest.md) (run on 2026-12-02, no LLM, no network) and [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (run on 2026-11-23), [docs/RAM.md](docs/RAM.md) and [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
 
-The eval contains 53 scenarios in Indonesian (46 pattern-based + 7 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. The local-model column is from a run made before the `usage`, `graph`, and recent incident scenarios were added; run `python -m evals --embeddings local` again on a machine that has the model. These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [CHANGELOG.md](CHANGELOG.md).
+The eval contains 53 scenarios in Indonesian (46 pattern-based + 7 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. The local-model column is from a run made before the `usage`, `graph`, and recent incident scenarios were added, and before conflict candidates were ordered by rank fusion (RRF); run `python -m evals --embeddings local` again on a machine that has the model. These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [CHANGELOG.md](CHANGELOG.md).
 
 | Metric | Default (FTS5 only) | With the local model | First-guess target |
 |---|---|---|---|
@@ -780,7 +792,7 @@ Code checks, run on 2026-12-02 on Linux with Python 3.13 (the commands are under
 
 | Check | Result |
 |---|---|
-| Tests (`pytest`) | 1,536 pass, 5 skipped (all five need the local embedding model) |
+| Tests (`pytest`) | 1,778 pass, 5 skipped (all five need the local embedding model) |
 | Lint and format (`ruff check`, `ruff format --check`) | clean |
 | Type check (`pyright`) | 0 errors, 0 warnings |
 | Evals (`python -m evals`) | 52 pass, 1 skipped, 0 fail; 0 network attempts |
@@ -835,7 +847,7 @@ Speed on the same laptop, `scripts/bench_scale.py` (a synthetic 60-word corpus, 
 What is **not** verified yet:
 
 - No run inside a real Claude Code session. The hooks and the MCP setup are written from the Claude Code documentation and tested with simulated input.
-- The Hermes plugin has never been loaded by a real Hermes. It is written from upstream docs and third-party plugins.
+- The Hermes plugin has been run by one user on Hermes v0.23.3; the two bugs they reported are fixed (see [docs/setup-hermes.md](docs/setup-hermes.md)). The rest is written from upstream docs and third-party plugins and has not been verified end to end by the maintainers.
 - Not on PyPI. The release workflow only works after a PyPI trusted publisher is configured.
 - CI (tests, lint, type check, evals, and a wheel install on Windows, macOS and Linux) runs on GitHub; recent pushes to `main` are green. Branch protection can be bypassed on direct pushes to `main`, so the CI report is not an automatic gate.
 - HTTP behind a reverse proxy or private network (Tailscale, WireGuard) and via a real client is not yet verified end to end; a local loopback socket round-trip is automated.
