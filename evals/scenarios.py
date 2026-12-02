@@ -135,6 +135,8 @@ class Scenario:
     steps: list[Step]
     xfail: str | None = None
     needs: str | None = None
+    # Like `xfail`, but only for a run with an embedding model (`--embeddings`).
+    xfail_embeddings: str | None = None
     token_budget: int = 1000
     require_approval: bool = False
     path: Path | None = field(default=None, compare=False)
@@ -180,6 +182,7 @@ def parse_scenario(
         "category",
         "source",
         "xfail",
+        "xfail_embeddings",
         "needs",
         "token_budget",
         "require_approval",
@@ -206,6 +209,11 @@ def parse_scenario(
     xfail = data.get("xfail")
     if xfail is not None and (not isinstance(xfail, str) or not xfail.strip()):
         raise _fail(where, "'xfail' must be a non-empty reason string")
+    xfail_embeddings = data.get("xfail_embeddings")
+    if xfail_embeddings is not None and (
+        not isinstance(xfail_embeddings, str) or not xfail_embeddings.strip()
+    ):
+        raise _fail(where, "'xfail_embeddings' must be a non-empty reason string")
     needs = data.get("needs")
     if needs is not None and needs not in NEEDS:
         raise _fail(where, f"'needs' must be one of: {', '.join(NEEDS)}")
@@ -244,6 +252,7 @@ def parse_scenario(
         actors=actors,
         steps=steps,
         xfail=xfail,
+        xfail_embeddings=xfail_embeddings,
         needs=needs,
         token_budget=budget,
         require_approval=require_approval,
