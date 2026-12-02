@@ -550,11 +550,49 @@ def undo(
     agent: AgentOption = None,
     business: BusinessOption = None,
 ) -> None:
-    """Reverse one log entry (create, supersede, confirm or approve)."""
+    """Reverse one log entry (create, supersede, confirm, approve, retract, link, pin...)."""
     with _open(agent, business) as ctx:
         entry = audit.get(ctx, log_id)
         new_id = audit.undo(ctx, log_id)
     typer.echo(f"Undid entry {log_id} ({entry.op} of {entry.fact_id}). New log entry: {new_id}.")
+
+
+# ---- retract -------------------------------------------------------------------------
+
+
+@app.command()
+@cli_command
+def retract(
+    fact_id: Annotated[str, typer.Argument(help="Fact id.")],
+    reason: Annotated[
+        str,
+        typer.Option(
+            "--reason", "-r", help="Why the fact was never true (who said so, which source)."
+        ),
+    ],
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
+    agent: AgentOption = None,
+    business: BusinessOption = None,
+) -> None:
+    """Withdraw a fact that was never true, as the user (any tier, no approval queue).
+
+    The fact is closed and kept with the reason; remembering the same statement again is
+    refused. `ingatan undo` of the retract entry takes it back.
+    """
+    with _open(agent, business) as ctx:
+        found = find_fact(ctx, fact_id)
+        if found is None:
+            raise NotFoundError(f"No fact {fact_id}.")
+        row = found[1]
+        if not yes:
+            typer.echo(f"{fact_id}  [{row['tier']}]  {safe(str(row['agent']))}")
+            typer.echo(f"    {shorten(str(row['text']), 300)}")
+            typer.echo(f"    reason: {shorten(reason, 300)}")
+            if not typer.confirm("Retract this fact as never true?"):
+                typer.echo("Nothing was retracted.")
+                raise typer.Exit(1)
+        result = facts.retract(ctx, fact_id, reason, by_user=True)
+    typer.echo(one_line(result.message))
 
 
 # ---- proposals, forget ---------------------------------------------------------------
@@ -592,7 +630,8 @@ def proposals_list(business: BusinessOption = None, agent: AgentOption = None) -
             if p.supersedes:
                 old = _replaced_text(ctx, p.supersedes)
                 shown = f': "{shorten(old, 80)}"' if old is not None else " (no longer exists)"
-                typer.echo(f"    would supersede {one_line(str(p.supersedes))}{shown}")
+                verb = "retract" if p.payload.get("retract") else "supersede"
+                typer.echo(f"    would {verb} {one_line(str(p.supersedes))}{shown}")
 
 
 def _echo_skipped_links(ctx: Context, fact_id: str) -> None:
