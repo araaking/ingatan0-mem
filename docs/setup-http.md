@@ -54,7 +54,7 @@ ingatan serve --http --forwarded-allow-ips 10.0.0.0/8   # trust X-Forwarded-For 
   not encrypted unless a reverse proxy or a private network is in front.
 - HTTP mode does not read `.ingatan.toml`, `INGATAN_BUSINESS` or `INGATAN_AGENT`. The scope of
   each request comes from its token, while shared defaults (`[brief].token_budget`,
-  `require_approval`, `[embeddings]`) are inherited from `<INGATAN_HOME>/config.toml` and
+  `[brief].episode_share`, `require_approval`, `[embeddings]`) are inherited from `<INGATAN_HOME>/config.toml` and
   reloaded automatically when that file changes. `INGATAN_REQUIRE_APPROVAL` from the environment
   overrides `require_approval` in `config.toml` (matching stdio and CLI precedence), and
   `INGATAN_HOME` still selects the data folder.

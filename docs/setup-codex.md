@@ -1,8 +1,8 @@
 # Set up Ingatan in Codex
 
-Codex is treated like any other MCP client: it connects to the same seven
-tools (`brief`, `recall`, `remember`, `supersede`, `confirm`, `forget`,
-`history`) over stdio locally or streamable HTTP remotely. Codex has no
+Codex is treated like any other MCP client: it connects to the same eight
+tools (`brief`, `recall`, `remember`, `supersede`, `confirm`, `retract`,
+`forget`, `history`) over stdio locally or streamable HTTP remotely. Codex has no
 Ingatan hooks, so there is no automatic brief injection or turn capture —
 the agent calls `brief` itself at the start of a session, as in HTTP mode.
 Marks follow the other guides: **not verified** means the pattern below

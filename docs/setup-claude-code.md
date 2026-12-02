@@ -1,6 +1,6 @@
 # Set up Ingatan in Claude Code
 
-Two pieces: the MCP server (the seven tools) and the hooks (capture and brief injection).
+Two pieces: the MCP server (the eight tools) and the hooks (capture and brief injection).
 The server alone works. The hooks add the automatic brief at session start (FR-47) and the
 safety-net capture of turns (FR-44).
 

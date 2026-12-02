@@ -17,11 +17,11 @@
 - `forget` removes the bytes. Nothing added here may keep a trace of a forgotten fact.
 - No model call inside a write transaction, and the server never downloads a model. `ingatan embeddings pull` (and the commands in Phase 1 that call it) stay the only download.
 - A claim in `README.md` is backed by a number in `evals/reports/` or `docs/RAM.md`. Those files are produced by scripts, never edited by hand.
-- Module layering (`timeutil -> errors -> db -> redact -> scope -> audit -> search -> facts -> proposals -> episodes -> brief -> ingest -> mcp -> cli -> integrations`): a module imports only from modules earlier in the list. `mcp/` and `cli/` stay thin.
+- Module layering (`timeutil -> errors -> db -> redact -> scope -> tokens -> audit -> search -> facts -> proposals -> episodes -> brief -> ingest -> extract -> mcp -> cli -> integrations`): a module imports only from modules earlier in the list. `mcp/` and `cli/` stay thin.
 - Nothing imports `numpy`, `onnxruntime` or `sentencepiece` at import time.
 - No bare similarity constant: cut-offs live in a `SimilarityProfile` and come from `scripts/calibrate_embeddings.py`.
 - Every `.py` file begins with `from __future__ import annotations`.
-- Schema changes are a new migration with the next free number (`0004_*.sql` is next). A shipped migration is never edited.
+- Schema changes are a new migration with the next free number (`0009_*.sql` is next). A shipped migration is never edited.
 - Public repository: only generic placeholders (`tokoku`, `toko-a`, `proyekku`, `Budi`, `sync_report.py`) in code, tests, scenarios and docs. Tests never touch the real `~/.ingatan`.
 
 **CHECK** (the last step of every task, all five must pass):
@@ -66,7 +66,7 @@ A phase does not start until its decisions are answered. The recommendation is w
 | D6.2 | Which model sizes to support | No fixed list. The owner picks two or three models for the eval run; the README names only those that were measured | Phase 6 |
 | D6.3 | Tier of an extracted fact | `business`. The `proposals` table accepts only `business` and `global` (a `CHECK` in migration 0001), and the user's approval is what makes sharing it safe | Phase 6 |
 | D7.1 | Relations between two facts that both already exist | Not in the first version. A relation rides on a proposed fact and becomes an edge when that fact is approved | Phase 7 |
-| D8 | Tombstone matching, visibility in `history`, refuse or warn | Settled in `docs/RETRACTION.md` (Task 8.1) | Phase 8 |
+| D8 | Tombstone matching, visibility in `history`, refuse or warn | Settled: the owner took the recommendations of `docs/RETRACTION.md` (Task 8.1) | Phase 8 |
 | D9 | Is the static model still needed? | Decide from the numbers Phases 2 and 3 put in `docs/RAM.md` | Phase 9 |
 
 Calls made in this plan that the roadmap did not make (reject any of them before the phase starts): the setting names `defer` and `shared`, the command names `embeddings enable`, `conflicts review` and `extract`, a new audit op `conflict` for pairs found late, and an empty `llm` extra.
@@ -533,23 +533,25 @@ Gate: D7.1, and Phase 6 shipped. What exists: `edges` (business file only, so a 
 
 The roadmap's own done-when for this item is a design that is written down and agreed before any code. So the phase has one firm task and one that is conditional on it.
 
+**Status.** Done: the owner answered the design's six questions with its recommendations, and it is built as `docs/RETRACTION.md` describes (two differences are listed there). §5 is gone from `docs/ROADMAP.md`.
+
 ### Task 8.1: `docs/RETRACTION.md`
 
-- [ ] **Write the design** and bring it to the owner. It must answer, with the reasoning:
+- [x] **Write the design** and bring it to the owner. It must answer, with the reasoning:
   1. What retracting is: a separate operation on a fact that stays in the file (proposed: `retracted_at` and `retract_reason` columns on `facts`, the fact closed at the same moment, a new logged and undoable op).
   2. How a later `remember` is matched: proposed exact `text_key` plus the same entity set, the test `_find_duplicate` already uses. Anything looser needs a similarity score, and no measured model can tell a repeat from a changed value.
   3. What the caller gets: proposed "not saved: this was recorded before and withdrawn on DATE, because REASON", with a way to record it anyway.
   4. Whether `history` and `recall(include_closed=true)` show a retracted fact, and under which status.
   5. Who may retract: an agent its own facts, the user anything (the rule `forget` follows), and whether it becomes an eighth MCP tool or stays CLI-only.
   6. The proof that `forget` wins: the tombstone is the fact row, so forgetting it removes the tombstone, its bytes and its log content, and the same text can then be saved again.
-- [ ] **Owner approves or changes it.** Nothing below starts before that.
+- [x] **Owner approves or changes it.** Nothing below starts before that.
 
 ### Task 8.2: Build what the design says (outline, final after approval)
 
-- [ ] The next migration; `src/ingatan/facts/retract.py`; the check in `facts.remember` before the duplicate check; undo support in `audit/_undo.py`; the status in `search.status_of` and `facts.history`; `ingatan retract ID --reason TEXT`.
-- [ ] Tests: retract then remember the same text is answered, not saved; a different value is saved; undo of a retract reopens the fact; `forget` of a retracted fact leaves no byte (the byte-scan pattern of `tests/facts/test_forget.py`) and the text can be remembered again.
-- [ ] Eval: category `retract` and `evals/scenarios/retract-01-nilai-salah-kembali.json`, where an agent reads the same wrong source again.
-- [ ] CHECK, commit. Remove §5 from `docs/ROADMAP.md`.
+- [x] The next migration; `src/ingatan/facts/retract.py`; the check in `facts.remember` before the duplicate check; undo support in `audit/_undo.py`; the status in `search.status_of` and `facts.history`; `ingatan retract ID --reason TEXT`.
+- [x] Tests: retract then remember the same text is answered, not saved; a different value is saved; undo of a retract reopens the fact; `forget` of a retracted fact leaves no byte (the byte-scan pattern of `tests/facts/test_forget.py`) and the text can be remembered again.
+- [x] Eval: category `retract` and `evals/scenarios/retract-01-nilai-salah-kembali.json`, where an agent reads the same wrong source again.
+- [x] CHECK, commit. Remove §5 from `docs/ROADMAP.md`.
 
 ---
 
