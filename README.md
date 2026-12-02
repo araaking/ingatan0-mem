@@ -149,7 +149,7 @@ Panduan per agen, termasuk bagian yang tidak diurus `setup` (hook dan plugin):
 | Agen | Panduan | Isi |
 |---|---|---|
 | Claude Code | [docs/setup-claude-code.md](docs/setup-claude-code.md) | Server MCP, plus hook opsional untuk menyuntikkan brief dan menangkap percakapan |
-| Hermes Agent | [docs/setup-hermes.md](docs/setup-hermes.md) | Server MCP, plus plugin memory provider |
+| Hermes Agent | [docs/setup-hermes.md](docs/setup-hermes.md) | Server MCP, plus plugin memory provider (tangkap turn, suntik brief, recall per-turn, cerminkan tulisan `MEMORY.md`/`USER.md`) |
 
 Untuk Claude Code, bentuk singkatnya:
 
@@ -529,7 +529,7 @@ The guide for each agent, including what `setup` leaves to you (hooks and the pl
 | Agent | Guide | Covers |
 |---|---|---|
 | Claude Code | [docs/setup-claude-code.md](docs/setup-claude-code.md) | The MCP server, plus optional hooks that inject the brief and capture turns |
-| Hermes Agent | [docs/setup-hermes.md](docs/setup-hermes.md) | The MCP server, plus a memory-provider plugin |
+| Hermes Agent | [docs/setup-hermes.md](docs/setup-hermes.md) | The MCP server, plus a memory-provider plugin (captures turns, injects the brief, prefetches per-turn recall, mirrors `MEMORY.md`/`USER.md` writes) |
 
 For Claude Code the short form is:
 

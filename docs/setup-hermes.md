@@ -43,7 +43,7 @@ memory:
 or `hermes config set memory.provider ingatan`, or `hermes memory setup`. Check with
 `hermes memory status`.
 
-The plugin reads the scope from the environment of the Hermes process (falling back to `.ingatan.toml` and `<INGATAN_HOME>/config.toml`):
+The plugin reads the scope from the environment of the Hermes process (falling back to `.ingatan.toml`, `$HERMES_HOME/ingatan.json` and `<INGATAN_HOME>/config.toml`):
 
 ```
 INGATAN_BUSINESS=tokoku        # required (or business in .ingatan.toml)
