@@ -55,6 +55,15 @@ command at a mirror.
 | `openai` | any OpenAI-compatible endpoint | the fact text leaves the machine |
 | `gemini` | Google's API | the fact text leaves the machine |
 
+A project `.ingatan.toml` may choose only `none` or `local`, because a repository someone else
+wrote must not send text off the machine with your key. `ollama`, `openai` and `gemini` are
+set under `[embeddings]` in `config.toml` of the data folder or with `INGATAN_EMBED_PROVIDER`,
+and `api_base` and `api_key_env` come from the same two places only. In a project file a
+remote provider is ignored with a warning on stderr, together with that file's `model`, unless
+the data folder's config already names the same provider. A remote request never follows a
+redirect, and a loopback or private address (a local Ollama) is reached directly, not
+through the proxy set in the environment.
+
 ### Local models
 
 | `model` | Download | Loaded | Notes |
@@ -66,8 +75,10 @@ The two rank the calibration set the same (the right fact first for 52 and 50 of
 questions) and share one set of cut-offs. The local provider runs these two only. For any
 other model use `ollama` or `openai`.
 
-The files live in `<INGATAN_HOME>/models/` unless `[embeddings] model_dir` or
-`INGATAN_MODEL_DIR` says otherwise. Memory figures are in [RAM.md](RAM.md).
+The files live in `<INGATAN_HOME>/models/` unless `model_dir` under `[embeddings]` in
+`config.toml` of the data folder, or `INGATAN_MODEL_DIR`, says otherwise. A project
+`.ingatan.toml` cannot set it (a warning says so), so a repository cannot make Ingatan load
+model files it ships. Memory figures are in [RAM.md](RAM.md).
 
 ## What it does, and what it does not
 
@@ -160,6 +171,11 @@ never a conflict unless their wording is nearly identical. Two `volatile` period
 (daily logs, updates, worklogs) with distinct calendar dates or weeks are likewise not flagged
 as conflicts, while standing effective-date updates (`mulai ...`, `berlaku ...`) and same-date
 updates still are.
+
+When more facts qualify than `remember` reports (three), they are ordered by word overlap and
+by cosine separately, and the two orders are fused by rank (reciprocal rank fusion with the
+`k` that `recall` uses). A cosine and a word-overlap share are never compared as numbers,
+because they are on different scales; the ordering adds no cut-off.
 
 ### Tuning and other models
 
@@ -266,19 +282,35 @@ the servers of one data folder ask a single process for vectors instead, and non
 loads the model itself.
 
 - **Who starts it.** The first server that needs a vector starts it (`ingatan embeddings
-  serve`, detached, nothing attached to its output). `ingatan embeddings serve` also runs it
-  by hand in the foreground, and `ingatan embeddings stop` asks it to leave. It leaves on
-  its own after `idle_unload_seconds` without a request (0 keeps it), and a server starts a
-  new one at once when it next needs a vector. Only a process that fails to start is tried
-  again no sooner than 30 seconds later. It also leaves when its state file is deleted or
-  names another process; a file that cannot be read for a moment does not count.
+  serve`, detached, nothing attached to its output). The command is `INGATAN_BIN` when that
+  is set; otherwise the caller's own Python when a fresh process of it finds Ingatan,
+  `numpy`, `onnxruntime` and `sentencepiece` (checked once per caller process); otherwise the
+  `ingatan` command on `PATH`, if there is one. A caller that runs inside another
+  application (the Hermes plugin) therefore starts the installed tool. The process gets only
+  Ingatan's own variables
+  (`INGATAN_*`), `LC_*` and what an interpreter and the operating system need to start, not
+  the caller's API keys, and it runs in the data folder, so a module file in the caller's
+  working folder is never imported. `ingatan embeddings serve` also runs it by hand in the
+  foreground, and `ingatan embeddings stop` asks it to leave. It leaves on its own after
+  `idle_unload_seconds` without a request (0 keeps it), and a server starts a new one at once
+  when it next needs a vector. Only a process that fails to start is tried again no sooner
+  than 30 seconds later. It also leaves when its state file is deleted or names another
+  process; a file that cannot be read for a moment does not count. Leaving, it stops
+  accepting, removes the state file, and lets the requests it already accepted finish.
 - **Where it listens.** On 127.0.0.1 only, on a port the operating system picks. The port, the
   process id and a random token are written to `<data folder>/run/embed.json`, readable by
-  the user alone. That file never holds fact text, and the process writes nothing else.
+  the user alone. That file never holds fact text, and the process writes nothing else. On
+  POSIX systems (Linux, macOS) a caller uses the file only when it is a regular file, not a
+  symbolic link, owned by the user and closed to everyone else, in a folder of the user that
+  nobody else can write to; otherwise another local user could point it at a listener of
+  their own.
 - **Who may talk to it.** A caller always connects to 127.0.0.1, whatever the file says, and
   before it sends any text the listener has to prove that it holds the token (an HMAC over
   random bytes from both sides; the token itself is never sent). A port that some other
-  program took over after a crash gets a few random bytes and nothing more.
+  program took over after a crash gets a few random bytes and nothing more. At most 32
+  connections that have not yet proved the token are open at once; past that the process
+  waits before it accepts the next, and running short of file descriptors for a moment does
+  not end it.
 - **When it cannot be reached.** The tool call does not fail and does not wait forever: the
   handshake and the request each have one time limit for the whole of it, not for each read,
   and the server answers from the word index, exactly as it does when the model is missing.
@@ -320,6 +352,10 @@ token) and the `ollama` provider already share one copy without this setting.
 - Vectors are L2-normalized float32 BLOBs in the same SQLite file as the fact, stored with
   the model name. `forget` removes them with the fact. Vectors of another model are ignored,
   and `ingatan doctor` counts the facts that still need `ingatan reindex`.
+- A vector is written only while its fact or note row exists, in `ingatan reindex` too: a
+  fact or note forgotten, or a note replaced by a new ingest, while the model ran gets no vector.
+- A search scores every stored vector of its model (no index), reading them 1,024 at a
+  time, so memory stays the same however many facts there are.
 - Quantized arithmetic can differ slightly between CPU families. The cut-offs were measured
   on x86-64; `tests/search/test_real_model.py` and the calibration script show whether they
   hold on another machine.
