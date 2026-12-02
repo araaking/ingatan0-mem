@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/ingatan-mark.svg" width="96" height="96" alt="Ingatan">
+<img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/ingatan-mark.svg" width="96" height="96" alt="Ingatan">
 
 # Ingatan
 
@@ -11,7 +11,8 @@ A local MCP server backed by plain SQLite files. Full-text search out of the box
 Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jalan tanpa API key dan tanpa model; pencarian semantik offline adalah tambahan opsional.
 
 <p>
-<img src="https://img.shields.io/badge/status-pre--release-b45309" alt="Status: pre-release">
+<a href="https://pypi.org/project/ingatan/"><img src="https://img.shields.io/pypi/v/ingatan" alt="PyPI version"></a>
+<img src="https://img.shields.io/badge/status-early%20release-b45309" alt="Status: early release">
 <a href="https://github.com/araaking/ingatan0-mem/actions/workflows/ci.yml"><img src="https://github.com/araaking/ingatan0-mem/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
 <img src="https://img.shields.io/badge/version-0.1.0-0f766e" alt="Version 0.1.0">
 <img src="https://img.shields.io/badge/python-3.10%2B-3776ab" alt="Python 3.10 or newer">
@@ -25,8 +26,8 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 </div>
 
 > [!WARNING]
-> **Pre-release.** Ingatan is not on PyPI yet. Core MCP stdio usage has been exercised in real sessions; Claude Code hooks, the Hermes memory-provider plugin, and HTTP behind a reverse proxy or private network are not yet verified end to end (a local loopback socket round-trip is tested). Read [Status](#en-status) before you rely on it.<br>
-> **Pra-rilis.** Ingatan belum ada di PyPI. Pemakaian inti MCP stdio sudah dijalankan di sesi nyata; hook Claude Code, plugin memory-provider Hermes, dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (putaran socket loopback lokal sudah teruji). Baca [Status](#id-status) sebelum mengandalkannya.
+> **Early release (0.1.0).** Core MCP stdio usage has been exercised in real sessions; Claude Code hooks, the Hermes memory-provider plugin, and HTTP behind a reverse proxy or private network are not yet verified end to end (a local loopback socket round-trip is tested). Read [Status](#en-status) before you rely on it.<br>
+> **Rilis awal (0.1.0).** Pemakaian inti MCP stdio sudah dijalankan di sesi nyata; hook Claude Code, plugin memory-provider Hermes, dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (putaran socket loopback lokal sudah teruji). Baca [Status](#id-status) sebelum mengandalkannya.
 
 ## Architecture · Arsitektur
 
@@ -78,7 +79,7 @@ cd proyek-kamu
 ingatan setup
 ```
 
-Perintah pertama **belum berfungsi**: Ingatan belum ada di PyPI, jadi sampai rilis pasanglah dari hasil clone (lihat [Instalasi](#id-instalasi)). `ingatan setup` menanyakan nama bisnis dan agen, mau memakai pencarian semantik atau tidak, dan klien mana yang disambungkan, lalu menjalankan pemeriksaan `doctor`.
+`ingatan setup` menanyakan nama bisnis dan agen, mau memakai pencarian semantik atau tidak, dan klien mana yang disambungkan, lalu menjalankan pemeriksaan `doctor`.
 
 <a id="id-ringkasan"></a>
 
@@ -95,7 +96,7 @@ Ingatan dibuat untuk orang yang memakai beberapa agen (asisten umum, agen SEO, a
 | | Yang dilakukan Ingatan |
 |---|---|
 | **Fakta punya tanggal tinjau** | Fakta `volatile` punya tanggal tinjau (bawaan 30 hari, bisa diatur per fakta). Setelah lewat, fakta itu tampil di bagian "check first", bukan sebagai kebenaran. |
-| **Pencarian FTS5, semantik lokal opsional (tanpa API key)** | Pencarian berjalan di SQLite FTS5 (BM25 + trigram + imbuhan Indonesia + kamus alias) yang digabung lewat RRF, tanpa model sama sekali. Model embedding offline (`multilingual-e5-small` int8 lewat ONNX Runtime) bersifat opsional: `ingatan embeddings pull`, lalu `provider = "local"`. Ollama, endpoint kompatibel OpenAI, dan Gemini juga didukung. Apa yang ditambahkannya dan berapa biayanya diukur di [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md). |
+| **Pencarian FTS5, semantik lokal opsional (tanpa API key)** | Pencarian berjalan di SQLite FTS5 (BM25 + trigram + imbuhan Indonesia + kamus alias) yang digabung lewat RRF, tanpa model sama sekali. Model embedding offline (`multilingual-e5-small` int8 lewat ONNX Runtime) bersifat opsional: `ingatan embeddings pull`, lalu `provider = "local"`. Ollama, endpoint kompatibel OpenAI, dan Gemini juga didukung. Apa yang ditambahkannya dan berapa biayanya diukur di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md). |
 | **Paham imbuhan Indonesia & alias** | Pelepas imbuhan ringan memperluas query ("dikirim" -> "pengiriman"), ditambah kamus alias per proyek (`ingatan alias add LP "landing page"`) untuk ekspansi dua arah. |
 | **Kategori memori, pin, relasi, & time-travel** | Fakta mendukung kategori (`fact`, `rule`, `procedure`, `preference`), `pinned`, deteksi pengulangan persis, relasi antar-fakta (`related_to`, `part_of`), serta pencarian historis `recall(..., as_of="YYYY-MM-DD")`. |
 | **Scope dikunci server** | Bisnis dan agen ditentukan dari berkas konfigurasi atau variabel lingkungan saat server menyala. Tidak ada tool yang menerima nama bisnis, dan tidak ada pencarian lintas bisnis. |
@@ -105,7 +106,7 @@ Ingatan dibuat untuk orang yang memakai beberapa agen (asisten umum, agen SEO, a
 | **Nilai salah tidak masuk lagi** | `retract` menarik fakta yang tidak pernah benar dan menyimpannya sebagai *tombstone*: agen yang membaca sumber keliru yang sama dan mencoba menyimpannya lagi akan ditolak, disertai alasannya. |
 | **Rahasia disamarkan** | Teks yang mirip API key, kata sandi, atau token diganti `[redacted]` sebelum disimpan. |
 
-Perbandingan dengan mem0, Hindsight, Graphiti, dan claude-mem ada di [docs/DESIGN.md](docs/DESIGN.md). Perbandingan itu dibuat dengan membaca kode sumber mereka; tidak ada yang dijalankan.
+Perbandingan dengan mem0, Hindsight, Graphiti, dan claude-mem ada di [docs/DESIGN.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md). Perbandingan itu dibuat dengan membaca kode sumber mereka; tidak ada yang dijalankan.
 
 <a id="id-persyaratan"></a>
 
@@ -120,19 +121,15 @@ Perbandingan dengan mem0, Hindsight, Graphiti, dan claude-mem ada di [docs/DESIG
 
 ### Instalasi
 
-Ingatan belum dirilis ke PyPI, jadi pasang secara editable dari hasil clone (agar `git pull` langsung memakai kode terbaru setelah restart MCP):
-
-```bash
-uv tool install --editable /path/to/ingatan
-```
-
-Setelah rilis PyPI nanti, cukup satu perintah (saat ini **belum berfungsi**):
+Ingatan ada di PyPI. Satu perintah memasang perintah `ingatan` di environment-nya sendiri:
 
 ```bash
 uv tool install ingatan
 ```
 
-> Pencarian semantik bersifat opsional dan mati secara bawaan. Untuk menyalakannya, pasang dengan extra `vector` (`uv tool install "ingatan[vector]"` setelah rilis; dari hasil clone tambahkan `--with numpy --with onnxruntime --with sentencepiece`), lalu jalankan `ingatan embeddings enable`. Satu perintah itu mengunduh model (123 MB, sekali saja), menulis `provider = "local"`, dan meng-embed fakta yang sudah ada. Server sendiri tidak pernah mengunduh apa pun. Rinciannya di [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
+Tanpa `uv`, `pipx install ingatan` atau `pip install ingatan` juga bisa. Untuk memasang dari hasil clone (misalnya untuk mengembangkan Ingatan), lihat [Pengembangan](#id-pengembangan).
+
+> Pencarian semantik bersifat opsional dan mati secara bawaan. Untuk menyalakannya, pasang dengan extra `vector` (`uv tool install "ingatan[vector]"`; dari hasil clone tambahkan `--with numpy --with onnxruntime --with sentencepiece`), lalu jalankan `ingatan embeddings enable`. Satu perintah itu mengunduh model (123 MB, sekali saja), menulis `provider = "local"`, dan meng-embed fakta yang sudah ada. Server sendiri tidak pernah mengunduh apa pun. Rinciannya di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
 <a id="id-mulai-cepat"></a>
 
@@ -149,9 +146,9 @@ Panduan per agen, termasuk bagian yang tidak diurus `setup` (hook dan plugin):
 
 | Agen | Panduan | Isi |
 |---|---|---|
-| Claude Code | [docs/setup-claude-code.md](docs/setup-claude-code.md) | Server MCP, plus hook opsional untuk menyuntikkan brief dan menangkap percakapan |
-| Hermes Agent | [docs/setup-hermes.md](docs/setup-hermes.md) | Server MCP, plus plugin memory provider (tangkap turn, suntik brief, recall per-turn, cerminkan tulisan `MEMORY.md`/`USER.md`) |
-| Codex | [docs/setup-codex.md](docs/setup-codex.md) | Server MCP (stdio lokal atau HTTP), brief manual, tanpa hook |
+| Claude Code | [docs/setup-claude-code.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-claude-code.md) | Server MCP, plus hook opsional untuk menyuntikkan brief dan menangkap percakapan |
+| Hermes Agent | [docs/setup-hermes.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-hermes.md) | Server MCP, plus plugin memory provider (tangkap turn, suntik brief, recall per-turn, cerminkan tulisan `MEMORY.md`/`USER.md`) |
+| Codex | [docs/setup-codex.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-codex.md) | Server MCP (stdio lokal atau HTTP), brief manual, tanpa hook |
 
 Untuk Claude Code, bentuk singkatnya:
 
@@ -183,7 +180,7 @@ ingatan token add --business kopi --agent claude-mac    # token tampil sekali
 ingatan serve --http                                    # 127.0.0.1:8765, jalur /mcp
 ```
 
-Setiap token terikat ke satu bisnis dan satu agen. Tidak ada enkripsi di dalam Ingatan: pasang reverse proxy atau jaringan privat (Tailscale, WireGuard) di depannya. Hook dan plugin Hermes belum bisa lewat HTTP. Panduan lengkap: [docs/setup-http.md](docs/setup-http.md).
+Setiap token terikat ke satu bisnis dan satu agen. Tidak ada enkripsi di dalam Ingatan: pasang reverse proxy atau jaringan privat (Tailscale, WireGuard) di depannya. Hook dan plugin Hermes belum bisa lewat HTTP. Panduan lengkap: [docs/setup-http.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-http.md).
 
 <a id="id-konfigurasi"></a>
 
@@ -346,9 +343,9 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 ### Angka terukur
 
-Sumber: [evals/reports/latest.md](evals/reports/latest.md) (dijalankan 2026-12-02, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (dijalankan 2026-12-02), [docs/RAM.md](docs/RAM.md), dan [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
+Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-02, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (dijalankan 2026-12-02), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-Eval berisi 57 skenario berbahasa Indonesia (50 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Kedua kolom dijalankan pada kode yang sama. Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), dan [CHANGELOG.md](CHANGELOG.md).
+Eval berisi 57 skenario berbahasa Indonesia (50 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Kedua kolom dijalankan pada kode yang sama. Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
 | Metrik | Bawaan (FTS5 saja) | Dengan model lokal | Target tebakan awal |
 |---|---|---|---|
@@ -369,8 +366,8 @@ Pemeriksaan kode, dijalankan 2026-12-02 di Linux dengan Python 3.13 (perintahnya
 | Eval dengan model lokal (`--embeddings local`) | 56 lulus, 1 xfail, 0 gagal |
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/eval-scenarios-dark.svg">
-  <img src="assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori. Lulus semua: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, accent 1, filter 1, graph 1, ranking 1, retract 1. Dilewati: semantic 1.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori. Lulus semua: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, accent 1, filter 1, graph 1, ranking 1, retract 1. Dilewati: semantic 1.">
 </picture>
 
 <details>
@@ -401,15 +398,15 @@ Pemeriksaan kode, dijalankan 2026-12-02 di Linux dengan Python 3.13 (perintahnya
 </details>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/eval-briefs-dark.svg">
-  <img src="assets/eval-briefs-light.svg" width="720" alt="Grafik batang ukuran tiap brief sebagai porsi dari anggaran tokennya. Tiga brief dengan anggaran ketat memakai 81%, 77%, dan 52% anggarannya; 19 brief lainnya memakai kurang dari 16% dari anggaran 1.000 token. Tidak ada yang melebihi anggaran.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-briefs-dark.svg">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-briefs-light.svg" width="720" alt="Grafik batang ukuran tiap brief sebagai porsi dari anggaran tokennya. Tiga brief dengan anggaran ketat memakai 81%, 77%, dan 52% anggarannya; 19 brief lainnya memakai kurang dari 16% dari anggaran 1.000 token. Tidak ada yang melebihi anggaran.">
 </picture>
 
-Angka tiap brief (token dan anggarannya) ada di tabel *Briefs measured* di [evals/reports/latest.md](evals/reports/latest.md). Kedua grafik digambar oleh `scripts/render_eval_charts.py` dari laporan itu; sebuah test gagal bila grafik tertinggal dari laporannya.
+Angka tiap brief (token dan anggarannya) ada di tabel *Briefs measured* di [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md). Kedua grafik digambar oleh `scripts/render_eval_charts.py` dari laporan itu; sebuah test gagal bila grafik tertinggal dari laporannya.
 
 Ekstraksi fakta opsional (`ingatan extract`) **belum diukur**: `python -m evals.extraction` menghitung berapa bagian dari fakta hasil ekstraksi yang benar, berapa yang salah, dan berapa yang tidak ada di daftar jawaban (bisa benar, bisa karangan: penilainya tidak bisa membedakan), pada 7 kasus dengan jawaban yang sudah diketahui, tetapi butuh model yang kamu atur di `[llm]`. Sampai ada laporan di `evals/reports/latest-extraction.md`, README ini tidak menyebut angka apa pun untuknya.
 
-Semua skenario lulus di kedua mode kecuali satu yang memang ditandai *xfail* khusus mode model: di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung (batas model yang tercatat di [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
+Semua skenario lulus di kedua mode kecuali satu yang memang ditandai *xfail* khusus mode model: di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung (batas model yang tercatat di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
 
 Memori satu proses server stdio setelah 500 fakta, di satu laptop Windows 11 (Python 3.14.3, mcp 2.3.0): 79,5 MB tanpa model, 275,0 MB dengan model lokal bawaan termuat (puncak 324,1 MB). Di satu container Linux x86-64 (Python 3.13.18, 2026-12-02): 75,7 MB tanpa model, 285,9 MB dengan model (puncak 319,8 MB). Model dilepas setelah lima menit diam.
 
@@ -422,13 +419,12 @@ Kecepatan di laptop yang sama, `scripts/bench_scale.py` (korpus sintetis 60 kata
 Yang **belum** diverifikasi:
 
 - Belum pernah berjalan di sesi Claude Code sungguhan. Hook dan pengaturan MCP ditulis dari dokumentasi Claude Code dan diuji dengan masukan simulasi.
-- Plugin Hermes baru dijalankan oleh satu pengguna di Hermes v0.23.3; dua bug yang ia laporkan sudah diperbaiki (lihat [docs/setup-hermes.md](docs/setup-hermes.md)). Sisanya ditulis dari dokumentasi upstream dan plugin pihak ketiga, dan belum diverifikasi ujung-ke-ujung oleh pengelola.
-- Belum ada di PyPI. Workflow rilis baru berfungsi setelah trusted publisher PyPI dikonfigurasi.
+- Plugin Hermes baru dijalankan oleh satu pengguna di Hermes v0.23.3; dua bug yang ia laporkan sudah diperbaiki (lihat [docs/setup-hermes.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-hermes.md)). Sisanya ditulis dari dokumentasi upstream dan plugin pihak ketiga, dan belum diverifikasi ujung-ke-ujung oleh pengelola.
 - CI (test, lint, type check, eval, dan instalasi wheel di Windows, macOS, Linux) berjalan di GitHub; push terakhir ke `main` hijau. Proteksi branch bisa di-bypass saat push langsung ke `main`, jadi rapor CI bukan penahan otomatis.
 - Mode HTTP di balik reverse proxy/balik jaringan privat (Tailscale, WireGuard) dan oleh klien nyata belum diverifikasi ujung-ke-ujung; putaran MCP lewat socket loopback lokal sudah teruji otomatis.
 - Panduan Codex ditulis mengikuti pola klien MCP umum; belum dijalankan terhadap Codex nyata.
 - Penyebaran mandiri (`deploy/`, backup/restore) belum pernah dijalankan di VPS nyata.
-- Set eval sudah memuat 7 skenario insiden nyata teranonimisasi (target awal sekitar sepuluh); skenario insiden tambahan masih sangat dibutuhkan — lihat [evals/scenarios/incidents/README.md](evals/scenarios/incidents/README.md).
+- Set eval sudah memuat 7 skenario insiden nyata teranonimisasi (target awal sekitar sepuluh); skenario insiden tambahan masih sangat dibutuhkan — lihat [evals/scenarios/incidents/README.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/scenarios/incidents/README.md).
 - Porsi kandidat konflik yang benar-benar diselesaikan agen belum diukur dari pemakaian nyata.
 - RAM di VPS Linux sungguhan dan di macOS (yang sudah diukur: laptop Windows 11 dan satu container Linux).
 - Ambang kemiripan model embedding opsional dikalibrasi pada 33 fakta sintetis di satu mesin x86-64. Model selain `multilingual-e5-small` belum diukur.
@@ -465,6 +461,14 @@ scripts/         pengukuran: RAM, kecepatan, kalibrasi embedding; grafik eval
 
 ### Pengembangan
 
+Untuk mengerjakan kode Ingatan, pasang dari hasil clone secara editable, supaya `git pull` langsung terpakai setelah server MCP di-restart:
+
+```bash
+uv tool install --editable /path/to/ingatan
+```
+
+Pemeriksaan sebelum mengirim perubahan:
+
 ```bash
 uv sync
 uv run python -m pytest -q
@@ -475,13 +479,13 @@ uv run python -m evals
 uv run python scripts/render_eval_charts.py
 ```
 
-Peta modul, aturan lapisan, cara menambah skenario eval, dan cara menambah migrasi ada di [CONTRIBUTING.md](CONTRIBUTING.md). Dokumen lain: [DESIGN](docs/DESIGN.md) (alasan), [PRD](docs/PRD.md) (persyaratan), [PLAN](docs/PLAN.md) (tugas), [ARCHITECTURE](docs/ARCHITECTURE.md) (kontrak), [HOOK_FINDINGS](docs/HOOK_FINDINGS.md), [evals/README](evals/README.md).
+Peta modul, aturan lapisan, cara menambah skenario eval, dan cara menambah migrasi ada di [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Dokumen lain: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (alasan), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (persyaratan), [PLAN](https://github.com/araaking/ingatan0-mem/blob/main/docs/PLAN.md) (tugas), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (kontrak), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
 
 <a id="id-peta-jalan"></a>
 
 ### Peta jalan
 
-Setelah MVP, menurut [docs/DESIGN.md](docs/DESIGN.md): pencarian vektor opsional (`ingatan[vector]`, versi pertama sudah ada, lihat [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md)), digest episode oleh LLM di sisi server (`ingatan[llm]`), mode HTTP untuk berbagi antar mesin (versi pertama sudah ada, lihat [docs/setup-http.md](docs/setup-http.md)), integrasi code graph, dan UI. Semuanya opsional; setiap fitur harus tetap berjalan tanpa API key. Rencana berikutnya, beserta alasan dan batasannya, ada di [docs/ROADMAP.md](docs/ROADMAP.md).
+Setelah MVP, menurut [docs/DESIGN.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md): pencarian vektor opsional (`ingatan[vector]`, versi pertama sudah ada, lihat [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md)), digest episode oleh LLM di sisi server (`ingatan[llm]`), mode HTTP untuk berbagi antar mesin (versi pertama sudah ada, lihat [docs/setup-http.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-http.md)), integrasi code graph, dan UI. Semuanya opsional; setiap fitur harus tetap berjalan tanpa API key. Rencana berikutnya, beserta alasan dan batasannya, ada di [docs/ROADMAP.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/ROADMAP.md).
 
 <a id="id-masalah"></a>
 
@@ -493,7 +497,7 @@ Setelah MVP, menurut [docs/DESIGN.md](docs/DESIGN.md): pencarian vektor opsional
 | Server berhenti dengan pesan konfigurasi | Jalankan `ingatan init`, atau atur `INGATAN_BUSINESS` dan `INGATAN_AGENT`. |
 | Hook tidak menangkap apa pun | Lihat `capture-errors.log` di folder data. Hook sengaja diam saat gagal. |
 | `forget` melaporkan WAL masih sibuk | Tutup proses Ingatan lain, lalu jalankan forget lagi atau mulai ulang. |
-| `uvx ingatan` tidak ditemukan | Paket belum ada di PyPI. Pasang dari clone. |
+| Perintah `ingatan` tidak ditemukan setelah `uv tool install` | Folder tool uv belum ada di `PATH`: jalankan `uv tool update-shell`, lalu buka terminal baru. |
 | `ingatan doctor` gagal di embeddings | Ikuti perintah yang disebutkannya: `pip install numpy onnxruntime sentencepiece` di environment tempat Ingatan berjalan (untuk `uv tool`: pasang ulang dengan `--with numpy --with onnxruntime --with sentencepiece`), atau `ingatan embeddings pull`. Sampai itu beres, recall tetap berjalan dengan FTS5 saja. |
 | Setelah upgrade, pencarian semantik tidak menemukan fakta lama | Vektor dari model lain diabaikan. Jalankan `ingatan reindex`. |
 
@@ -501,7 +505,7 @@ Setelah MVP, menurut [docs/DESIGN.md](docs/DESIGN.md): pencarian vektor opsional
 
 ### Lisensi dan kredit
 
-Apache-2.0, lihat [LICENSE](LICENSE).
+Apache-2.0, lihat [LICENSE](https://github.com/araaking/ingatan0-mem/blob/main/LICENSE).
 
 Pemetaan tangkap dan suntik ke hook tiap agen (hook Claude Code, antarmuka memory provider Hermes) disusun dengan claude-mem sebagai referensi, terutama plugin Hermes-nya. Terima kasih kepada para pembuatnya.
 
@@ -523,7 +527,7 @@ cd your-project
 ingatan setup
 ```
 
-The first command **does not work yet**: Ingatan is not on PyPI, so until the release install from a checkout (see [Installation](#en-installation)). `ingatan setup` asks for a business and an agent name, whether to use semantic search, and which client to connect, then runs the `doctor` checks.
+`ingatan setup` asks for a business and an agent name, whether to use semantic search, and which client to connect, then runs the `doctor` checks.
 
 <a id="en-overview"></a>
 
@@ -540,7 +544,7 @@ It is built for people who use several agents (a general assistant, an SEO agent
 | | What Ingatan does |
 |---|---|
 | **Facts carry a review date** | A `volatile` fact has a review date (30 days by default, settable per fact). Once it passes, the fact is shown under "check first" instead of as truth. |
-| **FTS5 search, optional local semantic search (no API key)** | Search runs on SQLite FTS5 (BM25 + trigram + Indonesian affixes + project aliases) fused through RRF, with no model at all. An offline embedding model (`multilingual-e5-small`, int8, on ONNX Runtime) is opt-in: `ingatan embeddings pull`, then `provider = "local"`. Ollama, OpenAI-compatible endpoints and Gemini work too. What it adds and what it costs is measured in [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md). |
+| **FTS5 search, optional local semantic search (no API key)** | Search runs on SQLite FTS5 (BM25 + trigram + Indonesian affixes + project aliases) fused through RRF, with no model at all. An offline embedding model (`multilingual-e5-small`, int8, on ONNX Runtime) is opt-in: `ingatan embeddings pull`, then `provider = "local"`. Ollama, OpenAI-compatible endpoints and Gemini work too. What it adds and what it costs is measured in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md). |
 | **Understands Indonesian affixes & aliases** | A lightweight affix stripper widens queries ("dikirim" -> "pengiriman"), paired with a project-scoped alias glossary (`ingatan alias add LP "landing page"`) for bidirectional expansion. |
 | **Memory categories, pinning, links & time-travel** | Facts support categories (`fact`, `rule`, `procedure`, `preference`), `pinned`, exact-repeat detection, relation edges (`related_to`, `part_of`), and historical queries via `recall(..., as_of="YYYY-MM-DD")`. |
 | **Scope fixed by the server** | The business and the agent come from a config file or environment variables at start-up (or an explicit `allowed_businesses` allowlist in multi-business mode). No cross-business search. |
@@ -550,7 +554,7 @@ It is built for people who use several agents (a general assistant, an SEO agent
 | **Wrong values stay out** | `retract` withdraws a fact that was never true and keeps it as a tombstone: an agent that reads the same wrong source and tries to save it again is refused, with the reason. |
 | **Secrets are redacted** | Text that looks like an API key, password or token is replaced with `[redacted]` before it is stored. |
 
-The comparison with mem0, Hindsight, Graphiti and claude-mem is in [docs/DESIGN.md](docs/DESIGN.md). It was made by reading their source; nothing was run.
+The comparison with mem0, Hindsight, Graphiti and claude-mem is in [docs/DESIGN.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md). It was made by reading their source; nothing was run.
 
 <a id="en-requirements"></a>
 
@@ -565,19 +569,15 @@ The comparison with mem0, Hindsight, Graphiti and claude-mem is in [docs/DESIGN.
 
 ### Installation
 
-Ingatan is not on PyPI yet, so install in editable mode from a checkout (so `git pull` takes effect after restarting MCP):
-
-```bash
-uv tool install --editable /path/to/ingatan
-```
-
-After the PyPI release it will be one command (this **does not work yet**):
+Ingatan is on PyPI. One command installs the `ingatan` command in an environment of its own:
 
 ```bash
 uv tool install ingatan
 ```
 
-> Semantic search is optional and off by default. To switch it on, install with the `vector` extra (`uv tool install "ingatan[vector]"` after the release; from a checkout add `--with numpy --with onnxruntime --with sentencepiece`), then run `ingatan embeddings enable`. That one command downloads the model (123 MB, once), writes `provider = "local"` and embeds the facts you already have. The server itself never downloads anything. Details in [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
+Without `uv`, `pipx install ingatan` or `pip install ingatan` works too. To install from a checkout (to work on Ingatan, for example), see [Development](#en-development).
+
+> Semantic search is optional and off by default. To switch it on, install with the `vector` extra (`uv tool install "ingatan[vector]"`; from a checkout add `--with numpy --with onnxruntime --with sentencepiece`), then run `ingatan embeddings enable`. That one command downloads the model (123 MB, once), writes `provider = "local"` and embeds the facts you already have. The server itself never downloads anything. Details in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
 <a id="en-quick-start"></a>
 
@@ -594,9 +594,9 @@ The guide for each agent, including what `setup` leaves to you (hooks and the pl
 
 | Agent | Guide | Covers |
 |---|---|---|
-| Claude Code | [docs/setup-claude-code.md](docs/setup-claude-code.md) | The MCP server, plus optional hooks that inject the brief and capture turns |
-| Hermes Agent | [docs/setup-hermes.md](docs/setup-hermes.md) | The MCP server, plus a memory-provider plugin (captures turns, injects the brief, prefetches per-turn recall, mirrors `MEMORY.md`/`USER.md` writes) |
-| Codex | [docs/setup-codex.md](docs/setup-codex.md) | The MCP server (local stdio or HTTP), manual brief, no hooks |
+| Claude Code | [docs/setup-claude-code.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-claude-code.md) | The MCP server, plus optional hooks that inject the brief and capture turns |
+| Hermes Agent | [docs/setup-hermes.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-hermes.md) | The MCP server, plus a memory-provider plugin (captures turns, injects the brief, prefetches per-turn recall, mirrors `MEMORY.md`/`USER.md` writes) |
+| Codex | [docs/setup-codex.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-codex.md) | The MCP server (local stdio or HTTP), manual brief, no hooks |
 
 For Claude Code the short form is:
 
@@ -628,7 +628,7 @@ ingatan token add --business kopi --agent claude-mac    # the token is shown onc
 ingatan serve --http                                    # 127.0.0.1:8765, path /mcp
 ```
 
-Each token is tied to one business and one agent. Ingatan does not encrypt traffic itself: put a reverse proxy or a private network (Tailscale, WireGuard) in front. The hooks and the Hermes plugin do not work over HTTP yet. Full guide: [docs/setup-http.md](docs/setup-http.md).
+Each token is tied to one business and one agent. Ingatan does not encrypt traffic itself: put a reverse proxy or a private network (Tailscale, WireGuard) in front. The hooks and the Hermes plugin do not work over HTTP yet. Full guide: [docs/setup-http.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-http.md).
 
 <a id="en-configuration"></a>
 
@@ -791,9 +791,9 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 ### Measured numbers
 
-Sources: [evals/reports/latest.md](evals/reports/latest.md) (run on 2026-12-02, no LLM, no network) and [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (run on 2026-12-02), [docs/RAM.md](docs/RAM.md) and [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
+Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-02, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (run on 2026-12-02), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-The eval contains 57 scenarios in Indonesian (50 pattern-based + 7 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. Both columns were run on the same code. These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [CHANGELOG.md](CHANGELOG.md).
+The eval contains 57 scenarios in Indonesian (50 pattern-based + 7 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. Both columns were run on the same code. These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
 | Metric | Default (FTS5 only) | With the local model | First-guess target |
 |---|---|---|---|
@@ -814,8 +814,8 @@ Code checks, run on 2026-12-02 on Linux with Python 3.13 (the commands are under
 | Evals with the local model (`--embeddings local`) | 56 pass, 1 xfail, 0 fail |
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/eval-scenarios-dark.svg">
-  <img src="assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category. All pass: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, accent 1, filter 1, graph 1, ranking 1, retract 1. Skipped: semantic 1.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category. All pass: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, accent 1, filter 1, graph 1, ranking 1, retract 1. Skipped: semantic 1.">
 </picture>
 
 <details>
@@ -846,15 +846,15 @@ Code checks, run on 2026-12-02 on Linux with Python 3.13 (the commands are under
 </details>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/eval-briefs-dark.svg">
-  <img src="assets/eval-briefs-light.svg" width="720" alt="Bar chart of each brief's size as a share of its token budget. The three briefs with tight budgets use 81%, 77% and 52% of them; the other 19 use under 16% of a 1,000-token budget. None is over budget.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-briefs-dark.svg">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-briefs-light.svg" width="720" alt="Bar chart of each brief's size as a share of its token budget. The three briefs with tight budgets use 81%, 77% and 52% of them; the other 19 use under 16% of a 1,000-token budget. None is over budget.">
 </picture>
 
-The figures for each brief (tokens and budget) are in the *Briefs measured* table of [evals/reports/latest.md](evals/reports/latest.md). Both charts are drawn by `scripts/render_eval_charts.py` from that report; a test fails when a chart falls behind it.
+The figures for each brief (tokens and budget) are in the *Briefs measured* table of [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md). Both charts are drawn by `scripts/render_eval_charts.py` from that report; a test fails when a chart falls behind it.
 
 The optional fact extraction (`ingatan extract`) is **not measured yet**: `python -m evals.extraction` counts how much of what a model extracts is correct, how much is wrong, and how much is not on the list of answers (true or invented: the judge cannot tell), on 7 cases with a known answer, but it needs the model you configure under `[llm]`. Until there is a report in `evals/reports/latest-extraction.md`, this README states no figure for it.
 
-Every scenario passes in both modes except one marked *xfail* for model runs only: in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly (the model limit recorded in [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
+Every scenario passes in both modes except one marked *xfail* for model runs only: in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly (the model limit recorded in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
 
 Memory of one stdio server process after 500 facts, on one Windows 11 laptop (Python 3.14.3, mcp 2.3.0): 79.5 MB without a model, 275.0 MB with the default local model loaded (peak 324.1 MB). On one Linux x86-64 container (Python 3.13.18, 2026-12-02): 75.7 MB without a model, 285.9 MB with it (peak 319.8 MB). The model is unloaded after five idle minutes.
 
@@ -867,13 +867,12 @@ Speed on the same laptop, `scripts/bench_scale.py` (a synthetic 60-word corpus, 
 What is **not** verified yet:
 
 - No run inside a real Claude Code session. The hooks and the MCP setup are written from the Claude Code documentation and tested with simulated input.
-- The Hermes plugin has been run by one user on Hermes v0.23.3; the two bugs they reported are fixed (see [docs/setup-hermes.md](docs/setup-hermes.md)). The rest is written from upstream docs and third-party plugins and has not been verified end to end by the maintainers.
-- Not on PyPI. The release workflow only works after a PyPI trusted publisher is configured.
+- The Hermes plugin has been run by one user on Hermes v0.23.3; the two bugs they reported are fixed (see [docs/setup-hermes.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-hermes.md)). The rest is written from upstream docs and third-party plugins and has not been verified end to end by the maintainers.
 - CI (tests, lint, type check, evals, and a wheel install on Windows, macOS and Linux) runs on GitHub; recent pushes to `main` are green. Branch protection can be bypassed on direct pushes to `main`, so the CI report is not an automatic gate.
 - HTTP behind a reverse proxy or private network (Tailscale, WireGuard) and via a real client is not yet verified end to end; a local loopback socket round-trip is automated.
 - The Codex guide follows generic MCP-client patterns; it has not run against a real Codex.
 - Self-host deployment (`deploy/`, backup/restore) has not run on a real VPS.
-- The eval set currently has 7 anonymized real-incident scenarios (against an initial target of about ten); additional real incidents are still wanted — see [evals/scenarios/incidents/README.md](evals/scenarios/incidents/README.md).
+- The eval set currently has 7 anonymized real-incident scenarios (against an initial target of about ten); additional real incidents are still wanted — see [evals/scenarios/incidents/README.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/scenarios/incidents/README.md).
 - The share of conflict candidates that agents actually resolve has not been measured from real use.
 - RAM on a real Linux VPS and on macOS (measured so far: a Windows 11 laptop and one Linux container).
 - The similarity cut-offs of the optional embedding model were calibrated on 33 synthetic facts on one x86-64 machine. No model other than `multilingual-e5-small` has been measured.
@@ -910,6 +909,14 @@ scripts/         measurements: RAM, speed, embedding calibration; eval charts
 
 ### Development
 
+To work on Ingatan, install from a checkout in editable mode, so a `git pull` takes effect after the MCP server restarts:
+
+```bash
+uv tool install --editable /path/to/ingatan
+```
+
+The checks to run before sending a change:
+
 ```bash
 uv sync
 uv run python -m pytest -q
@@ -920,13 +927,13 @@ uv run python -m evals
 uv run python scripts/render_eval_charts.py
 ```
 
-The module map, the layering rule, how to add an eval scenario and how to add a migration are in [CONTRIBUTING.md](CONTRIBUTING.md). Other documents: [DESIGN](docs/DESIGN.md) (why), [PRD](docs/PRD.md) (requirements), [PLAN](docs/PLAN.md) (tasks), [ARCHITECTURE](docs/ARCHITECTURE.md) (contract), [HOOK_FINDINGS](docs/HOOK_FINDINGS.md), [evals/README](evals/README.md).
+The module map, the layering rule, how to add an eval scenario and how to add a migration are in [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Other documents: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (why), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (requirements), [PLAN](https://github.com/araaking/ingatan0-mem/blob/main/docs/PLAN.md) (tasks), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (contract), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
 
 <a id="en-roadmap"></a>
 
 ### Roadmap
 
-After the MVP, per [docs/DESIGN.md](docs/DESIGN.md): optional vector search (`ingatan[vector]`, a first version exists, see [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md)), server-side LLM digest of episodes (`ingatan[llm]`), an HTTP mode for sharing across machines (a first version exists, see [docs/setup-http.md](docs/setup-http.md)), code-graph integration, and a UI. All optional; every feature must keep working with no API key. What is planned next, with the reasons and constraints, is in [docs/ROADMAP.md](docs/ROADMAP.md).
+After the MVP, per [docs/DESIGN.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md): optional vector search (`ingatan[vector]`, a first version exists, see [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md)), server-side LLM digest of episodes (`ingatan[llm]`), an HTTP mode for sharing across machines (a first version exists, see [docs/setup-http.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-http.md)), code-graph integration, and a UI. All optional; every feature must keep working with no API key. What is planned next, with the reasons and constraints, is in [docs/ROADMAP.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/ROADMAP.md).
 
 <a id="en-troubleshooting"></a>
 
@@ -938,7 +945,7 @@ After the MVP, per [docs/DESIGN.md](docs/DESIGN.md): optional vector search (`in
 | The server exits with a config message | Run `ingatan init`, or set `INGATAN_BUSINESS` and `INGATAN_AGENT`. |
 | Hooks capture nothing | Look at `capture-errors.log` in the data folder. Hooks stay silent on failure by design. |
 | `forget` reports the WAL is still busy | Close other Ingatan processes, then forget again or restart. |
-| `uvx ingatan` is not found | The package is not on PyPI yet. Install from a checkout. |
+| The `ingatan` command is not found after `uv tool install` | uv's tool folder is not on `PATH`: run `uv tool update-shell` and open a new terminal. |
 | `ingatan doctor` fails on embeddings | Run the command it names: `pip install numpy onnxruntime sentencepiece` in the environment Ingatan runs in (for `uv tool`: reinstall with `--with numpy --with onnxruntime --with sentencepiece`), or `ingatan embeddings pull`. Until then recall keeps working on FTS5 alone. |
 | After an upgrade, semantic search no longer finds older facts | Vectors made by another model are ignored. Run `ingatan reindex`. |
 
@@ -946,7 +953,7 @@ After the MVP, per [docs/DESIGN.md](docs/DESIGN.md): optional vector search (`in
 
 ### License and credits
 
-Apache-2.0, see [LICENSE](LICENSE).
+Apache-2.0, see [LICENSE](https://github.com/araaking/ingatan0-mem/blob/main/LICENSE).
 
 The mapping of capture and injection onto each agent's hooks (Claude Code hooks, the Hermes memory-provider interface) was worked out with claude-mem as a reference, in particular its Hermes plugin. Thank you to its authors.
 
