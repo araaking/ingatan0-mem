@@ -1,0 +1,222 @@
+{
+  "id": "ranking-01-fakta-global-tidak-kalah-karena-filenya-kecil",
+  "title": "Fakta global yang paling pas tidak terlempar ke urutan terakhir hanya karena file global berisi satu fakta",
+  "category": "ranking",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "lain_01",
+      "text": "Gudang buka pukul 08.00 sampai 17.00 dari Senin sampai Sabtu.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_02",
+      "text": "Kurir langganan menjemput paket setiap hari pukul 15.00.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_03",
+      "text": "Kardus ukuran sedang disimpan di rak paling atas dekat pintu.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_04",
+      "text": "Pembayaran ke pemasok kain dilakukan setiap tanggal 25.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_05",
+      "text": "Admin gudang libur setiap Minggu dan hari besar.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_06",
+      "text": "Lakban bening dibeli per dus isi 72 gulung.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_07",
+      "text": "Retur barang rusak diterima paling lama tujuh hari setelah barang tiba.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_08",
+      "text": "Stiker alamat dicetak dengan printer termal di meja kemas.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_09",
+      "text": "Kunci gudang cadangan dititipkan ke satpam kompleks.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_10",
+      "text": "Promo ongkir gratis berlaku untuk belanja di atas Rp 200.000.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_11",
+      "text": "Nomor rekening toko hanya dikirim lewat pesan resmi, tidak lewat komentar.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_12",
+      "text": "Foto produk baru diambil di meja putih dengan lampu softbox.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_13",
+      "text": "Bubble wrap dipakai untuk semua barang pecah belah.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "lain_14",
+      "text": "Stok kain katun dicek ulang setiap Jumat sore.",
+      "keywords": [
+        "operasional"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "berkas_1",
+      "text": "Rekap mingguan untuk admin: stok kardus, laporan penjualan, retur yang masuk, dan catatan kurir disatukan dalam satu berkas.",
+      "keywords": [
+        "administrasi",
+        "berkas"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "berkas_2",
+      "text": "Kasir menempel laporan penjualan harian di papan dekat meja kemas, bersama daftar paket yang belum dijemput kurir.",
+      "keywords": [
+        "administrasi",
+        "berkas"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "berkas_3",
+      "text": "Setiap akhir bulan, laporan penjualan dicocokkan dengan mutasi rekening, nota pemasok, dan sisa stok di gudang.",
+      "keywords": [
+        "administrasi",
+        "berkas"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "berkas_4",
+      "text": "Saat stok opname, laporan penjualan bulan berjalan dipakai untuk menandai barang yang lambat laku dan perlu promo.",
+      "keywords": [
+        "administrasi",
+        "berkas"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "berkas_5",
+      "text": "Template berkas bulanan berisi laporan penjualan, biaya kirim, potongan marketplace, dan ringkasan iklan.",
+      "keywords": [
+        "administrasi",
+        "berkas"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "berkas_6",
+      "text": "Kalau listrik padam, laporan penjualan ditulis tangan di buku besar lalu dimasukkan ke sistem keesokan harinya.",
+      "keywords": [
+        "administrasi",
+        "berkas"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "preferensi_budi",
+      "text": "Budi minta laporan penjualan dikirim ke emailnya tiap Senin pagi.",
+      "keywords": [
+        "preferensi",
+        "email",
+        "jadwal"
+      ],
+      "tier": "global",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "laporan penjualan",
+      "expect_top5": [
+        "preferensi_budi"
+      ],
+      "expect_status": {
+        "preferensi_budi": "valid"
+      }
+    }
+  ]
+}
