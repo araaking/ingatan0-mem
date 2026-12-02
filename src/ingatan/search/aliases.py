@@ -78,10 +78,21 @@ def expand_query_with_aliases(ctx: Context, query: str) -> list[str]:
     for row in rows:
         term = str(row["term"])
         canonical = str(row["canonical"])
-        if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", lowered) and canonical not in seen:
+        if canonical not in seen and _mentions(lowered, term):
             seen.add(canonical)
             extra.append(canonical)
-        if re.search(rf"(?<!\w){re.escape(canonical)}(?!\w)", lowered) and term not in seen:
+        if term not in seen and _mentions(lowered, canonical):
             seen.add(term)
             extra.append(term)
     return extra
+
+
+def _mentions(lowered: str, phrase: str) -> bool:
+    """`phrase` occurs in `lowered` as a whole word or phrase.
+
+    The substring test comes first: it rules out almost every alias at once, and a glossary
+    of thousands of entries would otherwise compile two patterns per entry on every recall.
+    """
+    return (
+        phrase in lowered and re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", lowered) is not None
+    )

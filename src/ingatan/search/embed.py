@@ -98,6 +98,9 @@ REINDEX_BATCH_SIZE = 32
 SHARED_BATCH_SIZE = 8
 # Bounded LRU cache of query vectors, kept packed (about 1.5 KiB per 384-dim entry).
 _QUERY_CACHE_MAX = 128
+# Stored vectors scored per step of a semantic scan. The scan reads the whole table, but it
+# never holds more than this many vectors at once (1.5 MiB at 384 dims).
+SCAN_CHUNK_ROWS = 1024
 
 _K = TypeVar("_K")
 
@@ -298,6 +301,37 @@ def score_blobs(
     return scored[:top_k]
 
 
+def _scan_top(
+    query_vec: Sequence[float],
+    rows: Iterable[tuple[_K, bytes]],
+    dims: int,
+    *,
+    min_similarity: float,
+    top_k: int = MAX_SEMANTIC_CANDIDATES,
+) -> list[tuple[_K, float]]:
+    """`score_blobs` over a stream of rows, `SCAN_CHUNK_ROWS` at a time.
+
+    Memory stays at one chunk however large the table is; the result is the same top-k.
+    """
+    best: list[tuple[_K, float]] = []
+    chunk: list[tuple[_K, bytes]] = []
+
+    def take(items: list[tuple[_K, bytes]]) -> None:
+        nonlocal best
+        found = score_blobs(query_vec, items, dims, min_similarity=min_similarity, top_k=top_k)
+        if found:
+            best = sorted([*best, *found], key=lambda pair: pair[1], reverse=True)[:top_k]
+
+    for item in rows:
+        chunk.append(item)
+        if len(chunk) >= SCAN_CHUNK_ROWS:
+            take(chunk)
+            chunk = []
+    if chunk:
+        take(chunk)
+    return best
+
+
 def unload_local_models() -> int:
     """Drop the local model from memory and clear the query cache."""
     with _state_lock:
@@ -307,6 +341,15 @@ def unload_local_models() -> int:
 
 # Maximum bytes accepted from a remote embedding endpoint (a single vector JSON).
 _MAX_REMOTE_RESPONSE_BYTES = 1_000_000
+
+
+def _is_loopback_or_private(host: str) -> bool:
+    host = host.casefold()
+    try:
+        addr = ipaddress.ip_address(host) if host else None
+    except ValueError:
+        addr = None
+    return bool(addr and (addr.is_loopback or addr.is_private)) or host == "localhost"
 
 
 def _validate_remote_url(url: str) -> None:
@@ -319,21 +362,53 @@ def _validate_remote_url(url: str) -> None:
     if parsed.username is not None or parsed.password is not None:
         raise IngatanError("Embedding endpoint must not contain credentials.")
     host = (parsed.hostname or "").casefold()
-    try:
-        addr = ipaddress.ip_address(host) if host else None
-    except ValueError:
-        addr = None
-    loopback_or_private = (
-        bool(addr and (addr.is_loopback or addr.is_private)) or host == "localhost"
-    )
     if parsed.scheme == "https":
         return
-    if parsed.scheme == "http" and loopback_or_private:
+    if parsed.scheme == "http" and _is_loopback_or_private(host):
         return
     raise IngatanError(
         f"Refusing to send embedding text/keys to {parsed.scheme or 'no-scheme'} endpoint "
         f"{host!r}: use https, except http to a loopback/private address."
     )
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error, never followed.
+
+    urllib would follow it with the same headers, API key included, to an address that
+    `_validate_remote_url` never saw (plain http to a public host, say).
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"the embedding endpoint answered with a redirect (HTTP {code}); "
+            "redirects are not followed",
+            headers,
+            fp,
+        )
+
+
+def _open(request: urllib.request.Request, timeout: float) -> Any:
+    """Send `request` without following redirects.
+
+    A loopback or private address (a local Ollama, say) is reached directly: the proxy
+    settings of the environment would otherwise send the text to the proxy first.
+    """
+    handlers: list[urllib.request.BaseHandler] = [_RefuseRedirects()]
+    host = urllib.parse.urlparse(request.full_url).hostname or ""
+    if _is_loopback_or_private(host):
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 
 
 def _validate_model_name(model_name: str) -> str:
@@ -353,7 +428,7 @@ def _http_post_json(
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open(req, timeout=timeout) as resp:
         try:
             raw = resp.read(_MAX_REMOTE_RESPONSE_BYTES + 1)
         except TypeError:  # test doubles that accept no length argument
@@ -596,6 +671,24 @@ def embed_batch(
     return [embed_text(cfg, t, is_query=is_query) for t in texts]
 
 
+# A vector is written only while its row exists. The model runs before the write lock is
+# taken, so the row can be forgotten in between; the vector must not outlive it.
+_FACT_UPSERT = (
+    "INSERT INTO fact_embeddings (fact_id, model, dims, vec, updated_at) "
+    "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM facts WHERE id = ?) "
+    "ON CONFLICT(fact_id) DO UPDATE SET "
+    "model = excluded.model, dims = excluded.dims, vec = excluded.vec, "
+    "updated_at = excluded.updated_at"
+)
+_NOTE_UPSERT = (
+    "INSERT INTO note_embeddings (note_id, model, dims, vec, updated_at) "
+    "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM notes WHERE id = ?) "
+    "ON CONFLICT(note_id) DO UPDATE SET "
+    "model = excluded.model, dims = excluded.dims, vec = excluded.vec, "
+    "updated_at = excluded.updated_at"
+)
+
+
 def store_fact_embedding(
     conn: sqlite3.Connection,
     fact_id: str,
@@ -623,14 +716,7 @@ def store_fact_embedding(
     model = effective_model(cfg)
     now = timeutil.iso(timeutil.now())
     with transaction(conn):
-        cursor = conn.execute(
-            "INSERT INTO fact_embeddings (fact_id, model, dims, vec, updated_at) "
-            "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM facts WHERE id = ?) "
-            "ON CONFLICT(fact_id) DO UPDATE SET "
-            "model = excluded.model, dims = excluded.dims, vec = excluded.vec, "
-            "updated_at = excluded.updated_at",
-            (fact_id, model, len(vec), blob, now, fact_id),
-        )
+        cursor = conn.execute(_FACT_UPSERT, (fact_id, model, len(vec), blob, now, fact_id))
     return cursor.rowcount > 0
 
 
@@ -646,6 +732,7 @@ def store_note_embedding(
     """Store (or update) a document note's normalized vector in `note_embeddings`.
 
     Pass `vector` when calling inside a write transaction (see `store_fact_embedding`).
+    Nothing is stored, and False is returned, when the note row is gone.
     """
     if not is_enabled(cfg):
         return False
@@ -659,15 +746,8 @@ def store_note_embedding(
     model = effective_model(cfg)
     now = timeutil.iso(timeutil.now())
     with transaction(conn):
-        conn.execute(
-            "INSERT INTO note_embeddings (note_id, model, dims, vec, updated_at) "
-            "VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(note_id) DO UPDATE SET "
-            "model = excluded.model, dims = excluded.dims, vec = excluded.vec, "
-            "updated_at = excluded.updated_at",
-            (note_id, model, len(vec), blob, now),
-        )
-    return True
+        cursor = conn.execute(_NOTE_UPSERT, (note_id, model, len(vec), blob, now, note_id))
+    return cursor.rowcount > 0
 
 
 def semantic_fact_scores(
@@ -678,10 +758,12 @@ def semantic_fact_scores(
     time_param: str,
     min_similarity: float | None = None,
     query_vec: Sequence[float] | None = None,
+    category: str | None = None,
 ) -> tuple[dict[str, float], dict[str, tuple[sqlite3.Connection, sqlite3.Row]]]:
     """Cosine similarity scores for visible facts matching the active embedding model.
 
-    `min_similarity` defaults to the model's calibrated `recall_floor`.
+    `min_similarity` defaults to the model's calibrated `recall_floor`. `category`, when
+    given, limits the scan to facts of that category (before the top-k cut, not after).
     """
     cfg = ctx.scope.embeddings
     if not is_enabled(cfg):
@@ -694,13 +776,15 @@ def semantic_fact_scores(
     dims = len(vec)
     scores: dict[str, float] = {}
     rows_out: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
+    in_category = " AND f.category = :category" if category is not None else ""
     for conn in ctx.connections():
-        # Phase 1: lightweight scan of (fact_id, vec) without reading full fact text/JSON.
+        # Phase 1: lightweight scan of (fact_id, vec) without reading full fact text/JSON,
+        # streamed in chunks so the table is never held in memory at once.
         sql = (
             "SELECT e.fact_id, e.vec FROM fact_embeddings e "
             "JOIN facts f ON f.id = e.fact_id "
             f"WHERE e.model = :model AND e.dims = :dims AND {validity_sql} "
-            f"AND {ctx.visible_sql(conn, alias='f')}"
+            f"AND {ctx.visible_sql(conn, alias='f')}{in_category}"
         )
         params: dict[str, Any] = {
             "model": model,
@@ -708,10 +792,11 @@ def semantic_fact_scores(
             "now": time_param,
             **ctx.params,
         }
-        raw_items = [(str(r["fact_id"]), bytes(r["vec"])) for r in conn.execute(sql, params)]
-        matched = score_blobs(
+        if category is not None:
+            params["category"] = category
+        matched = _scan_top(
             vec,
-            raw_items,
+            ((str(r["fact_id"]), bytes(r["vec"])) for r in conn.execute(sql, params)),
             dims,
             min_similarity=floor,
             top_k=MAX_SEMANTIC_CANDIDATES,
@@ -790,13 +875,12 @@ def semantic_note_scores(
     model = effective_model(cfg)
     dims = len(vec)
     sql = "SELECT note_id, vec FROM note_embeddings WHERE model = :model AND dims = :dims"
-    raw_items = [
-        (int(r["note_id"]), bytes(r["vec"]))
-        for r in ctx.business.execute(sql, {"model": model, "dims": dims})
-    ]
-    matched = score_blobs(
+    matched = _scan_top(
         vec,
-        raw_items,
+        (
+            (int(r["note_id"]), bytes(r["vec"]))
+            for r in ctx.business.execute(sql, {"model": model, "dims": dims})
+        ),
         dims,
         min_similarity=floor,
         top_k=MAX_SEMANTIC_CANDIDATES,
@@ -865,15 +949,11 @@ def reindex(ctx: Context, *, force: bool = False) -> ReindexReport:
                         if not error_reason:
                             error_reason = last_embed_error()
                         continue
-                    conn.execute(
-                        "INSERT INTO fact_embeddings (fact_id, model, dims, vec, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?) "
-                        "ON CONFLICT(fact_id) DO UPDATE SET "
-                        "model = excluded.model, dims = excluded.dims, vec = excluded.vec, "
-                        "updated_at = excluded.updated_at",
-                        (fid, model, len(vec), blob, ts),
-                    )
-                    facts_indexed += 1
+                    stored = conn.execute(_FACT_UPSERT, (fid, model, len(vec), blob, ts, fid))
+                    if stored.rowcount > 0:
+                        facts_indexed += 1
+                    else:  # forgotten while the model ran
+                        facts_skipped += 1
 
     with transaction(ctx.business):
         ctx.business.execute(
@@ -902,15 +982,11 @@ def reindex(ctx: Context, *, force: bool = False) -> ReindexReport:
                     if not error_reason:
                         error_reason = last_embed_error()
                     continue
-                ctx.business.execute(
-                    "INSERT INTO note_embeddings (note_id, model, dims, vec, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?) "
-                    "ON CONFLICT(note_id) DO UPDATE SET "
-                    "model = excluded.model, dims = excluded.dims, vec = excluded.vec, "
-                    "updated_at = excluded.updated_at",
-                    (nid, model, len(vec), blob, ts),
-                )
-                notes_indexed += 1
+                stored = ctx.business.execute(_NOTE_UPSERT, (nid, model, len(vec), blob, ts, nid))
+                if stored.rowcount > 0:
+                    notes_indexed += 1
+                else:  # replaced by a new ingest while the model ran
+                    notes_skipped += 1
 
     return ReindexReport(
         model=model,
