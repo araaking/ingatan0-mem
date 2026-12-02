@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from dataclasses import dataclass
 from datetime import timedelta
@@ -93,10 +94,14 @@ def _log_failure(home: Path | None, exc: BaseException) -> None:
     try:
         folder = home if home is not None else data_home()
         folder.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            folder.chmod(0o700)
         message = redact(f"{type(exc).__name__}: {exc}").replace("\r", " ").replace("\n", " ")
         line = f"{timeutil.iso(timeutil.now())}\t{message}\n"
         with (folder / ERROR_LOG_NAME).open("a", encoding="utf-8") as handle:
             handle.write(line)
+        with contextlib.suppress(OSError):
+            (folder / ERROR_LOG_NAME).chmod(0o600)
     except Exception:  # the caller must never see a capture failure
         pass
 

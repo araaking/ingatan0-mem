@@ -35,6 +35,12 @@ __all__ = ["RememberResult", "create_fact", "insert_proposal", "remember"]
 TIERS = ("agent", "business", "global")
 KINDS = ("stable", "volatile")
 
+# Bounds against DoS via a single huge fact (M3). 8k chars is ~2k tokens,
+# generous for a one-sentence fact yet far below a document dump.
+MAX_FACT_CHARS = 8_000
+MAX_FIELD_CHARS = 500
+MAX_FIELDS_PER_CALL = 100
+
 
 @dataclass(frozen=True)
 class RememberResult:
@@ -52,11 +58,16 @@ def create_fact(
     Must run inside `transaction(conn)`. `fields` holds already cleaned values:
     text, entities, keywords, tier, agent, kind, source, and optionally review_after,
     review_interval_days, id, `similar` (ids to open conflict pairs with) and `_extra`
-    (extra keys for the log entry's `after`, used by approval).
+    (extra keys for the log entry's `after`, used by approval). Text, entities and
+    keywords are redacted again here as defence in depth, so a caller that forgot
+    to clean a value cannot store a secret.
     """
     now = now_iso()
     fact_id = str(fields.get("id") or new_id("f_"))
     kind = str(fields["kind"])
+    safe_text = redact(str(fields["text"]))
+    safe_entities = clean_list(fields.get("entities") or [])  # type: ignore[arg-type]
+    safe_keywords = clean_list(fields.get("keywords") or [])  # type: ignore[arg-type]
     review_after: str | None = None
     interval: int | None = None
     if kind == "volatile":
@@ -69,9 +80,9 @@ def create_fact(
     pinned = 1 if fields.get("pinned") else 0
     row: dict[str, Any] = {
         "id": fact_id,
-        "text": fields["text"],
-        "entities": json.dumps(list(fields.get("entities") or []), ensure_ascii=False),
-        "keywords": json.dumps(list(fields.get("keywords") or []), ensure_ascii=False),
+        "text": safe_text,
+        "entities": json.dumps(safe_entities, ensure_ascii=False),
+        "keywords": json.dumps(safe_keywords, ensure_ascii=False),
         "tier": fields["tier"],
         "agent": fields["agent"],
         "kind": kind,
@@ -82,7 +93,7 @@ def create_fact(
         "review_interval_days": interval,
         "source": json.dumps(dict(fields["source"]), ensure_ascii=False),
         "created_at": now,
-        "text_key": fact_text_key(str(fields["text"])),
+        "text_key": fact_text_key(safe_text),
     }
     names = ", ".join(row)
     marks = ", ".join(f":{k}" for k in row)
@@ -327,6 +338,20 @@ def remember(
     clean_text = redact(text or "").strip()
     if not clean_text:
         raise ValidationError("The fact text is empty.")
+    if len(clean_text) > MAX_FACT_CHARS:
+        raise ValidationError(
+            f"The fact text is too long ({len(clean_text)} characters). "
+            f"Maximum is {MAX_FACT_CHARS}; split it into separate facts."
+        )
+    for label, fields in (("keywords", keywords), ("entities", entities)):
+        items = [fields] if isinstance(fields, str) else list(fields or [])
+        if len(items) > MAX_FIELDS_PER_CALL:
+            raise ValidationError(f"Too many {label}: maximum is {MAX_FIELDS_PER_CALL}.")
+        for item in items:
+            if len(str(item)) > MAX_FIELD_CHARS:
+                raise ValidationError(
+                    f"A {label} entry is too long (maximum {MAX_FIELD_CHARS} characters)."
+                )
     entity_list = clean_list([entities] if isinstance(entities, str) else entities)
     keyword_list = clean_list([keywords] if isinstance(keywords, str) else keywords)
     if not keyword_list:

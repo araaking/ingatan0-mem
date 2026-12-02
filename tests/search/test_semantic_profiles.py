@@ -31,6 +31,27 @@ E5 = "fake/multilingual-e5-small"
 Embedder = Callable[..., list[float]]
 
 
+def test_remote_url_validation_refuses_public_http() -> None:
+    from ingatan.errors import IngatanError
+    from ingatan.search.embed import _validate_remote_url
+
+    _validate_remote_url("https://api.openai.com/v1/embeddings")
+    _validate_remote_url("http://localhost:11434/api/embed")
+    with pytest.raises(IngatanError):
+        _validate_remote_url("http://attacker.example/v1")
+    with pytest.raises(IngatanError):
+        _validate_remote_url("https://user:pass@api.example/v1")
+
+
+def test_model_name_with_query_or_traversal_is_refused() -> None:
+    from ingatan.errors import IngatanError
+    from ingatan.search.embed import _validate_model_name
+
+    assert _validate_model_name("gemini-embedding-001") == "gemini-embedding-001"
+    with pytest.raises(IngatanError):
+        _validate_model_name("../../evil?x=1")
+
+
 def _at(cosine: float) -> list[float]:
     """A unit vector whose cosine with (1, 0) is `cosine`."""
     return [cosine, math.sqrt(1.0 - cosine * cosine)]

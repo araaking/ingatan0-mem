@@ -47,7 +47,9 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> None:
 
     dirty: list[sqlite3.Connection] = []
     # Work in the other file first: if something fails, the fact is still there and a
-    # second forget can finish the job.
+    # second forget can finish the job. Always track the business file too: its
+    # conflicts/edges (and any re-scanned proposals) changed even when the fact
+    # itself lived in global.db, so its WAL must be checkpointed as well.
     for other in ctx.connections():
         if other is conn:
             continue
@@ -60,6 +62,7 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> None:
         )
         ctx.business.execute("DELETE FROM edges WHERE src_id = ? OR dst_id = ?", (fact_id, fact_id))
         episodes_gone = _delete_episodes(ctx, row, by_user)
+        episodes_gone = _delete_episodes_by_text(ctx, row, by_user) or episodes_gone
     with transaction(conn):
         _scrub_proposals(conn, fact_id)
         audit.scrub(conn, fact_id)
@@ -78,7 +81,8 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> None:
         )
     if conn not in dirty:
         dirty.append(conn)
-    if episodes_gone and ctx.business not in dirty:
+    # The business file was always touched above (conflicts/edges), so purge it too.
+    if ctx.business not in dirty:
         dirty.append(ctx.business)
     for target in dirty:
         _purge(target)
@@ -100,6 +104,39 @@ def _delete_episodes(ctx: Context, row: sqlite3.Row, by_user: bool) -> bool:
             "DELETE FROM episodes WHERE id = ? AND agent = ?", (episode, ctx.scope.agent)
         )
     return cursor.rowcount > 0
+
+
+def _delete_episodes_by_text(ctx: Context, row: sqlite3.Row, by_user: bool) -> bool:
+    """Delete episodes that quote this fact's text verbatim.
+
+    A captured turn can quote the same secret/fact without carrying
+    `source.episode`. Only an exact substring match on the full fact text is
+    used, and only for agent-tier visibility: by_user (CLI) clears all agents,
+    an agent only its own turns.
+    """
+    try:
+        text = str(row["text"])
+    except Exception:
+        return False
+    if len(text.strip()) < 12:
+        return False
+    deleted = False
+    with transaction(ctx.business):
+        if by_user:
+            cur = ctx.business.execute(
+                "DELETE FROM episodes "
+                "WHERE instr(user_text, ?) > 0 OR instr(assistant_text, ?) > 0",
+                (text, text),
+            )
+        else:
+            cur = ctx.business.execute(
+                "DELETE FROM episodes "
+                "WHERE agent = ? AND "
+                "(instr(user_text, ?) > 0 OR instr(assistant_text, ?) > 0)",
+                (ctx.scope.agent, text, text),
+            )
+        deleted = cur.rowcount > 0
+    return deleted
 
 
 def _scrub_proposals(conn: sqlite3.Connection, fact_id: str) -> bool:
