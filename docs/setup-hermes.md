@@ -15,8 +15,7 @@ Two different programs use Ingatan here, and each needs it in its own place:
   embedding process. Install it as a tool, with the `vector` extra if you want semantic search:
 
   ```
-  uv tool install --editable /path/to/ingatan \
-    --with numpy --with onnxruntime --with sentencepiece     # the three: semantic search only
+  uv tool install "ingatan[vector]"     # or `ingatan` alone without semantic search
   ```
 
 - **The plugin** runs inside Hermes and imports the `ingatan` package, so the package must be
@@ -26,15 +25,17 @@ Two different programs use Ingatan here, and each needs it in its own place:
 
   ```
   head -1 "$(command -v hermes)"                 # e.g. #!/home/you/.hermes/.../venv/bin/python
-  /home/you/.hermes/.../venv/bin/python -m pip install -e /path/to/ingatan
+  /home/you/.hermes/.../venv/bin/python -m pip install ingatan
   ```
 
   The model packages are not needed there: the plugin never loads the model itself.
 
 When Hermes manages its own environment, `hermes update` may recreate it and drop the second
 install; run the `pip install` again after an update (`hermes memory status` reports the
-provider as unavailable when the package is missing). `--editable` keeps both installs on
-your checkout, so a `git pull` reaches them after you restart Hermes and the MCP server.
+provider as unavailable when the package is missing). Keep both installs on the same version:
+after `uv tool upgrade ingatan`, run the same `pip install --upgrade ingatan` in Hermes' Python.
+From a checkout, `uv tool install --editable /path/to/ingatan` and `pip install -e
+/path/to/ingatan` keep both on it, so a `git pull` reaches them after a restart.
 
 With semantic search on and `[embeddings] shared` (the default), the first caller that finds
 no shared embedding process starts one. When that caller is the plugin, Hermes' Python usually

@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
+First release on PyPI (`uv tool install ingatan`).
+
 General usability, search precision, and operational improvements based on real-world multi-project agent usage and codebase audits.
 
 A full audit of the code base (search, facts/audit/proposals, MCP/HTTP/scope/redaction, CLI/ingest/extract/brief, integrations, CI) found the problems listed first in each section below; each fix has a regression test that fails on the code before it. A user running the Hermes plugin on Hermes v0.23.3 reported the two Hermes bugs.

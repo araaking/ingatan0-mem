@@ -179,7 +179,7 @@ cd your-project
 ingatan setup
 ```
 
-The editable-checkout install moves to the Development section. The sentence "this does not work yet" stays until the owner has pushed the release tag.
+Done with 0.1.0: the editable-checkout install is in the Development section, and the README installs from PyPI.
 - [ ] **Step 3: replace the four-step semantic instructions** in `README.md` and `docs/EMBEDDINGS.md` with `uv tool install "ingatan[vector]"` and `ingatan embeddings enable`.
 - [ ] **Step 4: CHECK, commit. Remove §9 from `docs/ROADMAP.md`.**
 

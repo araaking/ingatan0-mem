@@ -15,8 +15,7 @@ No real Claude Code session has run these hooks yet (PLAN T-19, first checkbox).
 uv tool install ingatan          # or: pip install ingatan
 ```
 
-*not verified*: the package is not on PyPI yet. From a checkout use
-`uv tool install D:\path\to\ingatan0-mem`. The hooks need an `ingatan` command on the `PATH`
+From a checkout use `uv tool install D:\path\to\ingatan0-mem` instead. The hooks need an `ingatan` command on the `PATH`
 that Claude Code starts (whether a bare command name is found on Windows is *not verified*).
 
 In the project folder create `.ingatan.toml` (`ingatan init` writes it):

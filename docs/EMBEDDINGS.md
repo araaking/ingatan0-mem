@@ -17,8 +17,8 @@ ingatan embeddings enable   # model (123 MB, once), provider = "local", vectors,
 ```
 
 The three packages are the `vector` extra of the package (`pip install -e '.[vector]'` in a
-checkout does the same). Ingatan is not on PyPI yet, so `uv tool install "ingatan[vector]"`
-does not work today.
+checkout does the same). From PyPI, `uv tool install "ingatan[vector]"` installs Ingatan with
+the three.
 
 `ingatan embeddings enable` does the rest in one step and stops at the first thing it cannot
 do: it refuses to start when a package is missing (nothing is downloaded or changed), downloads

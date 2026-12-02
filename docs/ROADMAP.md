@@ -20,7 +20,6 @@ this roadmap most:
 
 | Order | Item | Why here |
 |---|---|---|
-| 1 | [Easier installation](#9-easier-installation) | Built; only the release to PyPI is left, and that is the owner's to do |
 | 2 | [Deferred embedding](#2-deferred-embedding-on-write) | Built; the timing still has to be measured on a machine that has the model |
 | 3 | [Shared model process](#1-shared-model-process) | Built; the saving still has to be measured on a machine that has the model |
 | 6 | [LLM fact extraction](#7-llm-fact-extraction-optional) | Built; the share of correct and invented facts still has to be measured with a real model |
@@ -92,24 +91,3 @@ an extracted fact may ever be written directly.
 
 **Done when.** An eval measures how many extracted facts are correct and how many are
 invented, on scenarios with a known answer, and the README states that number.
-
-## 9. Easier installation
-
-**Status.** Built, except the release itself. `ingatan setup`, `ingatan embeddings enable`,
-the three-command start in the README, a rehearsal path to TestPyPI and a tag guard in the
-release workflow are in (see the changelog). CI is set up to run `setup` and a remember and
-recall round trip from the built wheel on Windows, macOS and Linux; that job has not run
-yet, because the branch has not been pushed. The same steps pass by hand on macOS.
-
-**What is left, all of it the owner's.**
-1. Check that the package name is free on PyPI and on TestPyPI. If it is not, choose a
-   distribution name; the import name and the command stay `ingatan`.
-2. Register the trusted publishers (this repository, workflow `release.yml`, environments
-   `pypi` and `testpypi`) and create both GitHub environments.
-3. Rehearse on TestPyPI with a pre-release number (Actions, Release, Run workflow), because
-   a published version cannot be replaced.
-4. Push the release tag. Then take "does not work yet" out of the README and move the
-   install from a checkout to its Development section.
-
-**Done when.** A new user goes from nothing to a working `recall` in a client with one
-install command and one setup command, on Windows, macOS and Linux.
