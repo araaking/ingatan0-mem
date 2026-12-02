@@ -122,3 +122,71 @@ def test_forget_without_episode_still_works(ctx: Context) -> None:
     assert result.fact_id is not None
     facts.forget(ctx, result.fact_id)
     assert len(episode_ids(ctx)) == 1
+
+
+def test_remember_keeps_the_business_of_the_episode(ctx: Context) -> None:
+    episode = episodes.record(ctx, "Retur maksimal 7 hari", "Dicatat.")
+    result = facts.remember(ctx, "Retur maksimal 7 hari", tier="global", episode=episode)
+    row = ctx.glob.execute("SELECT source FROM facts WHERE id = ?", (result.fact_id,)).fetchone()
+    assert json.loads(row["source"])["episode_business"] == "tokoku"
+
+
+def test_forget_global_fact_from_another_business_keeps_that_business_episode(
+    make_ctx: MakeContext,
+) -> None:
+    # Episode ids count rows of one business file: toko-a's episode 1 and toko-b's episode 1
+    # are different turns. Forgetting a global fact from toko-b must not touch toko-b's.
+    toko_a = make_ctx(business="toko-a")
+    toko_b = make_ctx(business="toko-b")
+    ep_a = episodes.record(toko_a, "Ingat ya, retur maksimal 7 hari", "Oke dicatat")
+    ep_b = episodes.record(toko_b, "Pelanggan Budi minta invoice ulang", "Baik")
+    assert ep_a == ep_b == 1
+    fact_id = facts.remember(toko_a, "Retur maksimal 7 hari", tier="global", episode=ep_a).fact_id
+    assert fact_id is not None
+
+    facts.forget(toko_b, fact_id, by_user=True)
+
+    assert episode_ids(toko_b) == [ep_b]
+    assert episode_ids(toko_a) == [ep_a]
+
+
+def test_forget_global_fact_from_its_own_business_deletes_its_episode(
+    make_ctx: MakeContext,
+) -> None:
+    toko_a = make_ctx(business="toko-a")
+    ep_a = episodes.record(toko_a, "Ingat ya, retur maksimal 7 hari", "Oke dicatat")
+    fact_id = facts.remember(toko_a, "Retur maksimal 7 hari", tier="global", episode=ep_a).fact_id
+    assert fact_id is not None
+    facts.forget(toko_a, fact_id, by_user=True)
+    assert episode_ids(toko_a) == []
+
+
+def test_forget_old_global_fact_without_episode_business_keeps_episodes(
+    make_ctx: MakeContext,
+) -> None:
+    # A row saved before the business was kept with the episode id: for a global fact the
+    # business it came from is unknown, so no episode is deleted by its number.
+    toko_b = make_ctx(business="toko-b")
+    ep_b = episodes.record(toko_b, "Pelanggan Budi minta invoice ulang", "Baik")
+    fact_id = facts.remember(toko_b, "Retur maksimal 7 hari", tier="global").fact_id
+    toko_b.glob.execute(
+        "UPDATE facts SET source = ? WHERE id = ?",
+        (json.dumps({"agent": "claude-code", "date": "2026-11-11", "episode": ep_b}), fact_id),
+    )
+    assert fact_id is not None
+    facts.forget(toko_b, fact_id, by_user=True)
+    assert episode_ids(toko_b) == [ep_b]
+
+
+def test_forget_old_agent_fact_without_episode_business_still_deletes_its_episode(
+    ctx: Context,
+) -> None:
+    episode = episodes.record(ctx, "Sandi gudang lama", "Oke.")
+    fact_id = facts.remember(ctx, "Ada kode gudang lama", keywords=["gudang"]).fact_id
+    ctx.business.execute(
+        "UPDATE facts SET source = ? WHERE id = ?",
+        (json.dumps({"agent": "claude-code", "date": "2026-11-11", "episode": episode}), fact_id),
+    )
+    assert fact_id is not None
+    facts.forget(ctx, fact_id)
+    assert episode_ids(ctx) == []
