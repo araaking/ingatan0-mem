@@ -46,14 +46,26 @@ __all__ = [
 
 TOKEN_PREFIX = "igt_"
 FILE_NAME = "tokens.json"
+LOCK_NAME = ".tokens.lock"
 
 _LOCK_MAP_GUARD = threading.Lock()
 _PATH_LOCKS: dict[Path, threading.Lock] = {}
 
 
+def _private_folder(home: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        home.chmod(0o700)
+
+
 @contextlib.contextmanager
 def _tokens_lock(home: Path) -> Iterator[None]:
-    """Serialize `tokens.json` read-modify-write cycles across threads and POSIX processes."""
+    """Serialize `tokens.json` read-modify-write cycles across threads and POSIX processes.
+
+    The lock file lives in the data folder itself (mode 0700), not in the shared temp
+    folder: there its name was predictable, so another local user could create it first
+    and make `ingatan token add` and `ingatan token revoke` fail for good.
+    """
     key = tokens_path(home).resolve()
     with _LOCK_MAP_GUARD:
         lock = _PATH_LOCKS.get(key)
@@ -66,9 +78,9 @@ def _tokens_lock(home: Path) -> Iterator[None]:
         if os.name == "posix":
             import fcntl
 
-            digest = hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:16]
-            lock_path = Path(tempfile.gettempdir()) / f"ingatan-tokens-{digest}.lock"
-            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            _private_folder(home)
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(home / LOCK_NAME, flags, 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX)
         try:
             yield
@@ -142,9 +154,7 @@ def _write(path: Path, records: list[Token]) -> None:
 
     `mkstemp` creates the file with mode 0600 on POSIX; Windows has no such mode bits.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        path.parent.chmod(0o700)
+    _private_folder(path.parent)
     payload = json.dumps(
         {"tokens": [asdict(r) for r in records]}, ensure_ascii=False, indent=2, sort_keys=True
     )
@@ -263,7 +273,12 @@ class TokenStore:
         return len(self._records)
 
     def lookup(self, raw: str) -> Scope | None:
-        """The scope of a valid token, else None. Compares hashes in constant time."""
+        """The scope of a valid token, else None. Compares hashes in constant time.
+
+        Raises `ConfigError` when the token is valid but `config.toml` of the data folder
+        is not: that is the server's problem, not a wrong token, and saying "unauthorized"
+        (and counting it as a failed attempt) would hide it from whoever runs the server.
+        """
         self._refresh()
         digest = hash_token(raw)
         match: Token | None = None
@@ -273,30 +288,33 @@ class TokenStore:
         if match is None:
             return None
         try:
-            home_cfg = self._refresh_home_config()
-            budget = DEFAULT_TOKEN_BUDGET
-            brief_section = home_cfg.get("brief")
-            if isinstance(brief_section, dict) and "token_budget" in brief_section:
-                raw_b = brief_section["token_budget"]  # pyright: ignore[reportUnknownVariableType]
-                if not isinstance(raw_b, bool) and isinstance(raw_b, int) and raw_b > 0:
-                    budget = raw_b
-            raw_approval_env = (os.environ.get("INGATAN_REQUIRE_APPROVAL") or "").strip()
-            if raw_approval_env:
-                require_approval = parse_bool(raw_approval_env, label="INGATAN_REQUIRE_APPROVAL")
-            elif "require_approval" in home_cfg:
-                require_approval = parse_bool(
-                    home_cfg["require_approval"], label="require_approval"
-                )
-            else:
-                require_approval = False
-            embeddings = parse_embeddings(os.environ, {}, home_cfg)
-            return Scope(
-                business=validate_business(match.business),
-                agent=validate_agent(match.agent),
-                home=self.home,
-                token_budget=budget,
-                require_approval=require_approval,
-                embeddings=embeddings,
-            )
+            business = validate_business(match.business)
+            agent = validate_agent(match.agent)
         except ConfigError:
             return None  # a hand-edited record with a bad name routes nowhere
+        home_cfg = self._refresh_home_config()
+        home_origin = str(self.home / "config.toml")
+        budget = DEFAULT_TOKEN_BUDGET
+        brief_section = home_cfg.get("brief")
+        if isinstance(brief_section, dict) and "token_budget" in brief_section:
+            raw_b = brief_section["token_budget"]  # pyright: ignore[reportUnknownVariableType]
+            if not isinstance(raw_b, bool) and isinstance(raw_b, int) and raw_b > 0:
+                budget = raw_b
+        raw_approval_env = (os.environ.get("INGATAN_REQUIRE_APPROVAL") or "").strip()
+        if raw_approval_env:
+            require_approval = parse_bool(raw_approval_env, label="INGATAN_REQUIRE_APPROVAL")
+        elif "require_approval" in home_cfg:
+            require_approval = parse_bool(
+                home_cfg["require_approval"], label=f"require_approval in {home_origin}"
+            )
+        else:
+            require_approval = False
+        embeddings = parse_embeddings(os.environ, {}, home_cfg, home_origin=home_origin)
+        return Scope(
+            business=business,
+            agent=agent,
+            home=self.home,
+            token_budget=budget,
+            require_approval=require_approval,
+            embeddings=embeddings,
+        )

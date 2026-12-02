@@ -7,8 +7,10 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -116,13 +118,17 @@ def test_a_failed_rewrite_leaves_the_old_file_and_no_temp_file(
         tokens.add(ingatan_home, "kopi", "a2")
     monkeypatch.undo()
     assert tokens.tokens_path(ingatan_home).read_bytes() == before
-    assert sorted(p.name for p in ingatan_home.iterdir()) == ["tokens.json"]
+    assert sorted(p.name for p in ingatan_home.iterdir() if p.name != tokens.LOCK_NAME) == [
+        "tokens.json"
+    ]
 
 
 def test_a_successful_rewrite_leaves_no_temp_file(ingatan_home: Path) -> None:
     tokens.add(ingatan_home, "kopi", "a1")
     tokens.add(ingatan_home, "kopi", "a2")
-    assert sorted(p.name for p in ingatan_home.iterdir()) == ["tokens.json"]
+    assert sorted(p.name for p in ingatan_home.iterdir() if p.name != tokens.LOCK_NAME) == [
+        "tokens.json"
+    ]
 
 
 def test_a_corrupt_file_is_a_config_error_for_the_cli_functions(ingatan_home: Path) -> None:
@@ -222,3 +228,49 @@ def test_concurrent_token_add_and_revoke_preserve_all_tokens(ingatan_home: Path)
     for revoked_raw, kept_raw in results:
         assert store.lookup(revoked_raw) is None
         assert store.lookup(kept_raw) is not None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the cross-process file lock is POSIX only")
+def test_the_lock_file_lives_in_the_private_data_folder(
+    ingatan_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # It used to be `<tmp>/ingatan-tokens-<hash of the path>.lock`: a name any local user
+    # could compute and create first, after which `token add` and `revoke` failed for good.
+    shared_tmp = tmp_path / "shared-tmp"
+    shared_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(shared_tmp))
+    _raw, record = tokens.add(ingatan_home, "kopi", "claude-mac")
+    tokens.revoke(ingatan_home, record.id)
+    assert list(shared_tmp.iterdir()) == []
+    lock = ingatan_home / tokens.LOCK_NAME
+    assert lock.is_file()
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+    assert stat.S_IMODE(ingatan_home.stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="O_NOFOLLOW is POSIX only")
+def test_the_lock_file_is_not_followed_through_a_symlink(
+    ingatan_home: Path, tmp_path: Path
+) -> None:
+    ingatan_home.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "elsewhere"
+    (ingatan_home / tokens.LOCK_NAME).symlink_to(target)
+    with pytest.raises(OSError, match="symbolic link"):
+        tokens.add(ingatan_home, "kopi", "claude-mac")
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    "config",
+    ["[embeddings]\ntimeout = -1\n", 'require_approval = "maybe"\n', "not toml ["],
+)
+def test_a_valid_token_with_a_broken_home_config_raises_instead_of_unknown(
+    ingatan_home: Path, config: str
+) -> None:
+    # Before, lookup said None (as for a wrong token), so HTTP answered 401 and throttled.
+    raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
+    (ingatan_home / "config.toml").write_text(config, encoding="utf-8")
+    store = tokens.TokenStore(ingatan_home)
+    with pytest.raises(ConfigError):
+        store.lookup(raw)
+    assert store.lookup(tokens.new_secret()) is None  # a wrong token is still just wrong
