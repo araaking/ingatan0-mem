@@ -6,6 +6,7 @@ loads a model, downloads anything or leaves the machine.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import socket
@@ -222,6 +223,9 @@ def test_text_is_not_sent_to_a_listener_that_cannot_prove_the_token(ingatan_home
         json.dumps({"v": 1, "pid": 1, "port": rogue.getsockname()[1], "token": "cd" * 32}),
         encoding="utf-8",
     )
+    # A file the caller trusts (private to this user), so the handshake itself is tested.
+    state_file(ingatan_home).parent.chmod(0o700)
+    state_file(ingatan_home).chmod(0o600)
     try:
         with pytest.raises(shared.Unavailable):
             shared.request(["harga rahasia Rp 15.000"], **CALL)
@@ -619,3 +623,166 @@ def test_a_state_file_that_is_not_text_counts_as_no_process(
         assert shared.request(["a"], **CALL) == [[1.0, 1.0]]
     finally:
         running.stop()
+
+
+# ---- what another local user can do to it ----------------------------------------------------
+
+
+class _FlakyListener:
+    """A listening socket whose first `accept` calls fail like a process out of descriptors."""
+
+    def __init__(self, real: socket.socket, failures: int) -> None:
+        self.real = real
+        self.failures = failures
+
+    def accept(self) -> tuple[socket.socket, Any]:
+        if self.failures:
+            self.failures -= 1
+            raise OSError(errno.EMFILE, "Too many open files")
+        return self.real.accept()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.real, name)
+
+
+def test_running_out_of_descriptors_for_a_moment_does_not_end_the_process(
+    model: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A flood of connections that never prove the token used to make it leave."""
+    real_listen = shared._listen  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(shared, "_listen", lambda: _FlakyListener(real_listen(), failures=3))
+    running = Process().start()
+    try:
+        assert shared.request(["a"], **CALL) == [[1.0, 1.0]]
+    finally:
+        running.stop()
+
+
+def _handlers() -> int:
+    return sum("handle" in thread.name for thread in threading.enumerate())
+
+
+def test_callers_that_never_prove_the_token_are_held_to_a_few_at_a_time(
+    model: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shared, "MAX_PENDING_HANDSHAKES", 3, raising=False)
+    running = Process().start()
+    state = shared._read_state()  # pyright: ignore[reportPrivateUsage]
+    assert state is not None
+    silent = [socket.create_connection(("127.0.0.1", state.port)) for _ in range(8)]
+    try:
+        time.sleep(0.5)
+        assert _handlers() <= 3
+    finally:
+        for sock in silent:
+            sock.close()
+    assert wait_for(lambda: shared.status() is not None)
+    assert shared.request(["a"], **CALL) == [[1.0, 1.0]]
+    running.stop()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX owners and modes")
+@pytest.mark.parametrize("problem", ["readable by others", "folder writable by others", "symlink"])
+def test_a_state_file_another_user_could_have_written_is_not_trusted(
+    process: Process, ingatan_home: Path, problem: str
+) -> None:
+    path = state_file(ingatan_home)
+    assert shared.status() is not None
+    if problem == "readable by others":
+        path.chmod(0o644)
+    elif problem == "folder writable by others":
+        path.parent.chmod(0o777)
+    else:
+        moved = path.with_name("elsewhere.json")
+        path.rename(moved)
+        path.symlink_to(moved)
+    try:
+        assert shared.status() is None
+        with pytest.raises(shared.Unavailable):
+            shared.request(["rahasia toko"], **CALL)
+    finally:
+        path.parent.chmod(0o700)
+        if path.is_symlink():
+            target = path.resolve()
+            path.unlink()
+            target.rename(path)
+        path.chmod(0o600)
+    assert shared.status() is not None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+def test_writing_the_state_file_never_writes_through_a_planted_link(
+    ingatan_home: Path, tmp_path: Path
+) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me", encoding="utf-8")
+    path = state_file(ingatan_home)
+    path.parent.mkdir(parents=True)
+    path.with_name(f"{path.name}.{os.getpid()}.tmp").symlink_to(victim)
+    state = shared._State(pid=os.getpid(), port=1234, token=b"t" * 32)  # pyright: ignore[reportPrivateUsage]
+    shared._write_state(path, state)  # pyright: ignore[reportPrivateUsage]
+    assert victim.read_text(encoding="utf-8") == "keep me"
+    assert json.loads(path.read_text(encoding="utf-8"))["port"] == 1234
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+# ---- leaving while a request is on its way ----------------------------------------------------
+
+
+def _send_frame(sock: socket.socket, payload: bytes) -> None:
+    sock.sendall(len(payload).to_bytes(4, "big") + payload)
+
+
+def _read_frame(sock: socket.socket) -> bytes:
+    def exactly(count: int) -> bytes:
+        data = b""
+        while len(data) < count:
+            chunk = sock.recv(count - len(data))
+            assert chunk, "the process closed the connection"
+            data += chunk
+        return data
+
+    return exactly(int.from_bytes(exactly(4), "big"))
+
+
+def test_a_caller_that_proved_the_token_is_answered_even_past_the_idle_limit(
+    ingatan_home: Path, model: list[list[str]]
+) -> None:
+    running = Process(idle_unload_seconds=1).start()
+    state = shared._read_state()  # pyright: ignore[reportPrivateUsage]
+    assert state is not None
+    sock = shared._connect(state, 2.0)  # pyright: ignore[reportPrivateUsage]
+    try:
+        sock.settimeout(5)
+        time.sleep(1.6)  # past the idle limit, request not sent yet
+        assert running.thread.is_alive(), "it left while a caller was being served"
+        _send_frame(sock, json.dumps({"op": "embed", "texts": ["dua kata"]}).encode())
+        header = json.loads(_read_frame(sock))
+        assert header["ok"] is True and header["count"] == 1
+    finally:
+        sock.close()
+    running.thread.join(5)
+    assert not running.thread.is_alive()  # and then it leaves
+
+
+def test_leaving_on_idle_lets_a_handshake_already_accepted_finish(
+    ingatan_home: Path, model: list[list[str]]
+) -> None:
+    running = Process(idle_unload_seconds=1).start()
+    state = shared._read_state()  # pyright: ignore[reportPrivateUsage]
+    assert state is not None
+    sock = socket.create_connection(("127.0.0.1", state.port), timeout=5)
+    try:
+        mine = os.urandom(32)
+        _send_frame(sock, mine)
+        answer = _read_frame(sock)
+        theirs = answer[:32]
+        time.sleep(1.6)  # the process stops accepting now, mid-handshake
+        assert running.thread.is_alive(), "it left in the middle of a caller's handshake"
+        _send_frame(sock, shared._proof(state.token, b"client", theirs, mine))  # pyright: ignore[reportPrivateUsage]
+        _send_frame(sock, json.dumps({"op": "embed", "texts": ["a"]}).encode())
+        assert json.loads(_read_frame(sock))["ok"] is True
+    finally:
+        sock.close()
+    running.thread.join(5)
+    assert not running.thread.is_alive()
