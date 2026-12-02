@@ -50,6 +50,8 @@ class ScenarioResult:
     notes: list[str] = field(default_factory=lambda: [])
     records: list[CheckRecord] = field(default_factory=lambda: [])
     log: list[str] = field(default_factory=lambda: [])
+    # Why a failure was expected in this run: `xfail`, or `xfail_embeddings` with a model.
+    xfail_reason: str | None = None
 
 
 @dataclass
@@ -422,6 +424,8 @@ def run_scenario(
     """
     timeutil.set_now(FROZEN_START)
     driver = driver_factory(home, scenario)
+    with_model = bool(getattr(driver, "embeddings_enabled", False))
+    xfail_reason = scenario.xfail or (scenario.xfail_embeddings if with_model else None)
     if (
         honor_needs
         and scenario.needs == "embeddings"
@@ -446,12 +450,14 @@ def run_scenario(
         timeutil.set_now(None)
 
     if run.failures:
-        status = XFAIL if scenario.xfail else FAIL
+        status = XFAIL if xfail_reason else FAIL
     elif run.skipped:
         status = SKIP
     else:
-        status = XPASS if scenario.xfail else PASS
-    return ScenarioResult(scenario, status, run.failures, run.notes, run.records, run.log)
+        status = XPASS if xfail_reason else PASS
+    return ScenarioResult(
+        scenario, status, run.failures, run.notes, run.records, run.log, xfail_reason
+    )
 
 
 def run_all(
