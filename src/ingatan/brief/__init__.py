@@ -24,6 +24,10 @@ CHARS_PER_TOKEN = 4
 TARGET_CHARS_PER_TOKEN = 3.5
 # Below this many spare characters an episode is not worth showing, even cut short.
 MIN_EPISODE_CHARS = 120
+# When facts fill the brief, up to this share of it is given up (least used facts first) so
+# that one pending episode, cut short, is still shown. Without it a store with enough facts
+# would never offer an episode again, and its captured turns would never be digested.
+EPISODE_SHARE = 0.20
 # When a brief overflows its budget and normal facts exist, cap `## Check first` so stale
 # review items never crowd out pinned rules, global facts, and core business context.
 CHECK_FIRST_MAX_ITEMS = 5
@@ -159,8 +163,8 @@ def _char_limit(budget: int) -> int:
     return min(budget * CHARS_PER_TOKEN, max(1, int(budget * TARGET_CHARS_PER_TOKEN)))
 
 
-def _fit_core(header: str, check: list[_Item], tiers: dict[str, list[_Item]], budget: int) -> str:
-    limit = _char_limit(budget)
+def _fit_core(header: str, check: list[_Item], tiers: dict[str, list[_Item]], limit: int) -> str:
+    """The core sections cut down to at most `limit` characters."""
     tiers = {name: list(items) for name, items in tiers.items()}
     has_normal = any(tiers.values())
 
@@ -255,8 +259,10 @@ def _peek_episodes(ctx: Context, limit: int) -> list[episodes.Episode]:
 def _episode_block(
     ep: episodes.Episode, user_limit: int | None, assistant_limit: int | None
 ) -> str:
+    # On one line each, like a fact: a captured turn is data, and a line break in it must
+    # not start a heading or a `- [f_...]` line that reads as part of the brief itself.
     def clip(text: str, limit: int | None) -> str:
-        flat = text.strip()
+        flat = _flat(text)
         if limit is None or len(flat) <= limit:
             return flat
         return flat[: max(limit - 1, 0)].rstrip() + "…"
@@ -268,10 +274,12 @@ def _episode_block(
     )
 
 
-def _with_episodes(core: str, found: list[episodes.Episode], budget: int) -> tuple[str, int]:
-    """`core` plus as many episodes as fit. Returns the text and how many were used."""
-    limit = _char_limit(budget)
-    head = f"{core}\n\n## Episodes to digest\n{_EPISODE_INTRO}"
+_EPISODES_HEAD = f"\n\n## Episodes to digest\n{_EPISODE_INTRO}"
+
+
+def _with_episodes(core: str, found: list[episodes.Episode], limit: int) -> tuple[str, int]:
+    """`core` plus as many episodes as fit in `limit` characters, and how many were used."""
+    head = f"{core}{_EPISODES_HEAD}"
     for count in range(len(found), 0, -1):
         text = head + "\n" + "\n".join(_episode_block(e, None, None) for e in found[:count])
         if len(text) <= limit:
@@ -297,15 +305,27 @@ def build(ctx: Context, *, offer_episodes: bool = True) -> str:
         f"# Ingatan brief: {ctx.scope.business} / {ctx.scope.agent}\n"
         f"Pending proposals waiting for the user: {proposals.pending_count(ctx)}"
     )
+    limit = _char_limit(budget)
     check, tiers = _facts(ctx)
     text = _core(header, check, 0, tiers)
-    if len(text) > _char_limit(budget):
-        text = _fit_core(header, check, tiers, budget)
+    if len(text) > limit:
+        text = _fit_core(header, check, tiers, limit)
 
     if offer_episodes:
-        _, count = _with_episodes(text, _peek_episodes(ctx, episodes.MAX_OFFER), budget)
+        found = _peek_episodes(ctx, episodes.MAX_OFFER)
+        _, count = _with_episodes(text, found, limit)
+        if found and not count:
+            # Facts filled the brief: give the least used of them up for one episode.
+            room = min(
+                len(_EPISODES_HEAD) + 1 + len(_episode_block(found[0], None, None)),
+                int(limit * EPISODE_SHARE),
+            )
+            smaller = _fit_core(header, check, tiers, limit - room)
+            _, count = _with_episodes(smaller, found, limit)
+            if count:
+                text = smaller
         if count:
             # Only what fits is offered, so nothing is counted as offered without being shown.
-            final, _ = _with_episodes(text, episodes.offer(ctx, limit=count), budget)
+            final, _ = _with_episodes(text, episodes.offer(ctx, limit=count), limit)
             text = final
     return text

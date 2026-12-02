@@ -11,15 +11,30 @@ cannot be connected to, is busy or refuses the key. A request the endpoint refus
 text, and are a plain `IngatanError`. `TimedOut` is in between: the request went out and the
 model did not finish in time, which a long text on a slow model does and a hung endpoint
 does too. The caller counts the second and the third kind against the text.
+
+The request goes to the configured endpoint and nowhere else:
+
+- A redirect is refused, never followed: following one would send the key header to
+  whatever host the redirect names, and trust that host's answer as the model's.
+- A loopback or private endpoint (a local Ollama) is reached directly, never through the
+  `HTTP_PROXY` of the environment, which would carry the conversation off the machine.
+- `[llm] timeout` bounds the whole call, not each socket read: an endpoint that sends one
+  byte at a time cannot keep a pass waiting for ever.
 """
 
 from __future__ import annotations
 
+import contextlib
 import http.client
+import ipaddress
 import json
 import os
+import socket
+import threading
 import urllib.error
+import urllib.parse
 import urllib.request
+from types import TracebackType
 from typing import Any
 
 from ingatan.errors import IngatanError
@@ -29,10 +44,12 @@ __all__ = [
     "DEFAULT_BASES",
     "DEFAULT_KEY_ENV",
     "MAX_RESPONSE_BYTES",
+    "RedirectRefused",
     "TimedOut",
     "Unreachable",
     "chat",
     "ensure_configured",
+    "is_local_host",
     "model_label",
 ]
 
@@ -54,9 +71,139 @@ class TimedOut(IngatanError):
     """The request was sent and no answer came within `[llm] timeout`."""
 
 
+class RedirectRefused(Exception):
+    """The endpoint answered with a redirect, which is never followed."""
+
+    def __init__(self, code: int, location: str) -> None:
+        parsed = urllib.parse.urlsplit(location)
+        # Only where it points, not its path or query: those can carry tokens of their own.
+        self.target = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else "another path"
+        self.code = code
+        super().__init__(f"HTTP {code} redirect to {self.target}")
+
+
 def model_label(cfg: LlmConfig) -> str:
     """`provider/model`, the name an extracted fact carries as its origin."""
     return f"{cfg.provider}/{cfg.model.strip()}"
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        with contextlib.suppress(Exception):
+            fp.close()
+        raise RedirectRefused(code, newurl)
+
+
+class _Deadline:
+    """Shuts the request's socket once `seconds` have passed, whatever it is waiting for.
+
+    A socket timeout only bounds each read, and a reply that trickles in one byte at a time
+    starts it again with every byte. This bounds the call as a whole.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self.expired = False
+        self._sockets: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+
+    def watch(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._sockets.append(sock)
+            if self.expired:
+                _shut(sock)
+
+    def _expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            for sock in self._sockets:
+                _shut(sock)
+
+    def __enter__(self) -> _Deadline:
+        self._timer.start()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._timer.cancel()
+
+
+def _shut(sock: socket.socket) -> None:
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+
+
+def _watched(base: type[http.client.HTTPConnection], deadline: _Deadline) -> Any:
+    """`base` with its socket handed to `deadline` as soon as it is connected."""
+
+    class Watched(base):  # type: ignore[valid-type, misc]
+        def connect(self) -> None:
+            super().connect()
+            if self.sock is not None:
+                deadline.watch(self.sock)
+
+    return Watched
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, deadline: _Deadline) -> None:
+        super().__init__()
+        self._deadline = deadline
+
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_watched(http.client.HTTPConnection, self._deadline), req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, deadline: _Deadline) -> None:
+        super().__init__()
+        self._deadline = deadline
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        # The default context: certificates and host names are verified.
+        context = getattr(self, "_context", None)
+        return self.do_open(
+            _watched(http.client.HTTPSConnection, self._deadline), req, context=context
+        )
+
+
+def is_local_host(host: str | None) -> bool:
+    """Whether `host` is this machine or a private network: such a request skips proxies."""
+    name = (host or "").strip().rstrip(".").casefold()
+    if not name:
+        return False
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    try:
+        addr = ipaddress.ip_address(name.strip("[]"))
+    except ValueError:
+        return False
+    return bool(addr.is_loopback or addr.is_private or addr.is_link_local)
+
+
+def _opener(url: str, deadline: _Deadline) -> urllib.request.OpenerDirector:
+    handlers: list[urllib.request.BaseHandler] = [
+        _RefuseRedirects(),
+        _HTTPHandler(deadline),
+        _HTTPSHandler(deadline),
+    ]
+    if is_local_host(urllib.parse.urlsplit(url).hostname):
+        # An empty proxy map: no `HTTP_PROXY` of the environment is used for this request.
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
 
 
 def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
@@ -66,11 +213,25 @@ def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeo
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        raw = response.read(MAX_RESPONSE_BYTES + 1)
-        if len(raw) > MAX_RESPONSE_BYTES:
-            raise ValueError(f"response exceeded {MAX_RESPONSE_BYTES} bytes")
+    with _Deadline(timeout) as deadline:
+        try:
+            with _opener(url, deadline).open(request, timeout=timeout) as response:
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+        except (OSError, http.client.HTTPException) as exc:
+            # urllib wraps in URLError what fails while connecting and sending: then the
+            # request never went out, and that stays a failure to reach the endpoint.
+            if deadline.expired and not isinstance(exc, urllib.error.URLError):
+                raise TimeoutError(f"no complete answer within {timeout:g} s") from exc
+            raise
+        if deadline.expired:
+            # The socket was shut while the answer came in: what arrived may be cut short.
+            raise TimeoutError(f"no complete answer within {timeout:g} s")
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise ValueError(f"response exceeded {MAX_RESPONSE_BYTES} bytes")
+    try:
         return json.loads(raw.decode("utf-8"))
+    except RecursionError as exc:  # nested past what Python will parse
+        raise ValueError("the answer is nested too deeply to read") from exc
 
 
 def _content(provider: str, data: Any) -> str:
@@ -133,6 +294,13 @@ def chat(cfg: LlmConfig, system: str, user: str) -> str:
             headers["Authorization"] = f"Bearer {key}"
     try:
         data = _post_json(url, payload, headers, cfg.timeout)
+    except RedirectRefused as exc:
+        raise Unreachable(
+            f"The {cfg.provider} model {model} at {base} answered with a redirect "
+            f"(HTTP {exc.code} to {exc.target}). Ingatan does not follow redirects, so neither "
+            "the key nor the text goes to a host you did not configure: set [llm] api_base "
+            "to the final address."
+        ) from exc
     except urllib.error.HTTPError as exc:
         if exc.code in _REFUSED_REQUEST:
             raise IngatanError(

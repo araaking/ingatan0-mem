@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
 
 from ingatan import audit, facts, search
 from ingatan.errors import NotFoundError
-from ingatan.ingest import ingest_path
+from ingatan.ingest import forget_note, ingest_path, parse_note_id
 from ingatan.ingest.markdown import split_sections
 from ingatan.redact import MARKER
 from ingatan.scope import Context
@@ -248,3 +249,100 @@ class TestSplitSections:
     def test_no_headings_gives_one_section(self) -> None:
         assert len(split_sections("hanya teks", "x.md")) == 1
         assert split_sections("   \n\n", "x.md") == []
+
+
+# ---- what a run reads ---------------------------------------------------------------------
+
+
+def test_a_link_to_a_file_outside_the_folder_is_not_followed(ctx: Context, tmp_path: Path) -> None:
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "credentials").write_text("[default]\nzzrahasiaprivatzz\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "README.md").symlink_to(private / "credentials")
+    (repo / "dangling.md").symlink_to(tmp_path / "tidak-ada.md")
+    (repo / "docs.md").write_text("# Dokumen\nisi dokumen\n", encoding="utf-8")
+    (repo / "alias.md").symlink_to(repo / "docs.md")  # inside the folder: fine
+    report = ingest_path(ctx, repo)
+    assert "zzrahasiaprivatzz" not in " ".join(text for _, text in notes(ctx))
+    reasons = {Path(skip.path).name: skip.reason for skip in report.skipped}
+    assert reasons["README.md"] == "link to a file outside the folder"
+    assert "broken link" in reasons["dangling.md"]
+    assert notes(ctx) == [("Dokumen", "isi dokumen")]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a POSIX FIFO")
+def test_a_fifo_is_skipped_without_waiting_for_a_writer(ctx: Context, tmp_path: Path) -> None:
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    os.mkfifo(folder / "pipa.md")
+    (folder / "biasa.md").write_text("# Biasa\nisi\n", encoding="utf-8")
+    report = ingest_path(ctx, folder)
+    assert [(Path(s.path).name, s.reason) for s in report.skipped] == [
+        ("pipa.md", "not a regular file")
+    ]
+    lone = ingest_path(ctx, folder / "pipa.md")  # named directly: still not read
+    assert [s.reason for s in lone.skipped] == ["not a regular file"]
+    assert notes(ctx) == [("Biasa", "isi")]
+
+
+def test_a_full_run_says_what_it_left_and_the_next_run_goes_on(
+    ctx: Context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ingatan.ingest as ingest_module
+
+    monkeypatch.setattr(ingest_module, "MAX_INGEST_FILES", 2)
+    for n in range(5):
+        (tmp_path / f"n{n}.md").write_text(f"# Catatan {n}\nisi {n}\n", encoding="utf-8")
+    first = ingest_path(ctx, tmp_path)
+    assert (first.created, first.not_read) == (2, 3)
+    second = ingest_path(ctx, tmp_path)
+    assert (second.created, second.not_read) == (2, 1)
+    third = ingest_path(ctx, tmp_path)
+    assert (third.created, third.not_read) == (1, 0)
+    assert len(notes(ctx)) == 5
+    assert ingest_path(ctx, tmp_path).created == 0
+
+
+# ---- forgetting a note --------------------------------------------------------------------
+
+NOTE_MARK = "zzcatatanrahasiazz"
+
+
+def _raw_bytes(home: Path, name: str) -> bytes:
+    blob = b""
+    for suffix in ("", "-wal", "-shm"):
+        path = home / f"{name}.db{suffix}"
+        if path.exists():
+            blob += path.read_bytes()
+    return blob
+
+
+def test_parse_note_id() -> None:
+    assert parse_note_id("n_12") == 12
+    assert parse_note_id(" n_3 ") == 3
+    for value in ("n_0", "n_", "f_12", "n_12x", "12", "n_-1"):
+        assert parse_note_id(value) is None
+
+
+def test_forget_note_removes_every_byte_of_its_text(
+    ctx: Context, tmp_path: Path, ingatan_home: Path
+) -> None:
+    doc = tmp_path / "toko.md"
+    doc.write_text(f"# Rahasia\nPIN brankas {NOTE_MARK}\n\n# Umum\nJam buka 08.00\n", "utf-8")
+    ingest_path(ctx, doc)
+    ctx.business.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    assert NOTE_MARK.encode() in _raw_bytes(ingatan_home, "tokoku")
+    [secret_id] = [
+        int(r["id"]) for r in ctx.business.execute("SELECT id FROM notes WHERE heading = 'Rahasia'")
+    ]
+    forgotten = forget_note(ctx, secret_id)
+    assert forgotten.heading == "Rahasia"
+    assert notes(ctx) == [("Umum", "Jam buka 08.00")]
+    assert search.recall(ctx, "PIN brankas").notes == []
+    assert NOTE_MARK.encode() not in _raw_bytes(ingatan_home, "tokoku")
+    [entry] = audit.entries(ctx, fact_id=f"n_{secret_id}", newest_first=True)[:1]
+    assert entry.op == "forget" and entry.change is None
+    with pytest.raises(NotFoundError):
+        forget_note(ctx, secret_id)

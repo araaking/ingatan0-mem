@@ -2,6 +2,11 @@
 
 Notes are searchable through `search.recall` (as `RecallResult.notes`) and are never part
 of a brief. They skip the proposal queue because the user ran the command.
+
+What a run reads is the folder it was given: a link to a file outside that folder is not
+followed, a FIFO or a device is not opened for reading, and no file is read past
+`MAX_INGEST_BYTES`. A note can be forgotten for good with `forget_note` (the CLI's
+`ingatan forget n_<id>`), with the same byte-level guarantee as a forgotten fact.
 """
 
 from __future__ import annotations
@@ -9,18 +14,30 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import re
+import sqlite3
+import stat
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ingatan import audit, timeutil
 from ingatan.db import transaction
-from ingatan.errors import NotFoundError
+from ingatan.errors import IngatanError, NotFoundError
 from ingatan.ingest.markdown import split_sections
 from ingatan.redact import redact
 from ingatan.scope import Context
 from ingatan.search import embed as embed_store
 
-__all__ = ["IngestReport", "Skipped", "ingest_path"]
+__all__ = [
+    "IngestReport",
+    "Note",
+    "Skipped",
+    "find_note",
+    "forget_note",
+    "ingest_path",
+    "parse_note_id",
+]
 
 
 @dataclass(frozen=True)
@@ -38,37 +55,97 @@ class IngestReport:
 
     `files`: Markdown files looked at. `created`: notes written. `replaced`: old notes
     deleted because their file changed. `skipped`: files not ingested, with the reason
-    (unchanged, not UTF-8, unreadable).
+    (unchanged, not UTF-8, unreadable, a link out of the folder, not a regular file).
+    `not_read`: files left for the next run, because this one already wrote
+    `MAX_INGEST_FILES` files; running the same command again goes on with them.
     """
 
     files: int = 0
     created: int = 0
     replaced: int = 0
     skipped: list[Skipped] = field(default_factory=lambda: [])
+    not_read: int = 0
+
+
+@dataclass(frozen=True)
+class Note:
+    id: int
+    path: str
+    heading: str
+    text: str
 
 
 _SKIP_DIRS = frozenset({".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__"})
 
 # Single-file cap: a .md larger than this is skipped, not loaded whole in RAM.
 MAX_INGEST_BYTES = 10 * 1024 * 1024
+# Files one run writes notes for. An unchanged file does not count, so a run after a full
+# one goes on where it stopped instead of reading the same first files again.
 MAX_INGEST_FILES = 1_000
 
+_NOTE_ID = re.compile(r"n_([1-9][0-9]{0,18})")
+_CHECKPOINT_TRIES = 5
+_TOO_LARGE = "too large (over 10 MiB, skipped)"
 
-def _files(path: Path) -> list[Path]:
-    if path.is_dir():
-        found: list[Path] = []
-        for root, dirnames, filenames in os.walk(path):
-            dirnames[:] = sorted(
-                name for name in dirnames if name not in _SKIP_DIRS and not name.startswith(".")
-            )
-            root_path = Path(root)
-            for name in sorted(filenames):
-                if name.lower().endswith(".md"):
-                    candidate = root_path / name
-                    if candidate.is_file():
-                        found.append(candidate)
-        return sorted(found)
-    return [path]
+
+def _files(target: Path) -> tuple[list[Path], list[Skipped]]:
+    """The `.md` files under `target` (sorted), and the links that point out of it."""
+    if not target.is_dir():
+        return [target], []
+    root = target.resolve()
+    found: list[Path] = []
+    outside: list[Skipped] = []
+    for dirpath, dirnames, filenames in os.walk(target):
+        # Not followed into linked folders either (os.walk's default).
+        dirnames[:] = sorted(
+            name for name in dirnames if name not in _SKIP_DIRS and not name.startswith(".")
+        )
+        folder = Path(dirpath)
+        for name in sorted(filenames):
+            if not name.lower().endswith(".md"):
+                continue
+            candidate = folder / name
+            if candidate.is_symlink():
+                try:
+                    resolved = candidate.resolve(strict=True)
+                except (OSError, RuntimeError):
+                    outside.append(Skipped(candidate.as_posix(), "broken link, not followed"))
+                    continue
+                if not resolved.is_relative_to(root):
+                    # A cloned repository can hold `README.md -> ~/.ssh/...`: what is read
+                    # is the folder the user named, not whatever its links point at.
+                    outside.append(
+                        Skipped(candidate.as_posix(), "link to a file outside the folder")
+                    )
+                    continue
+            found.append(candidate)
+    return sorted(found), outside
+
+
+def _read(file: Path) -> bytes | str:
+    """The bytes of a regular file of at most `MAX_INGEST_BYTES`, or why it is skipped.
+
+    Opened without blocking and checked on the open handle: a FIFO or a device named
+    `*.md` is never read from, and a file that grows after the check is still cut off.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(file, flags)
+    except OSError as exc:
+        return f"cannot read: {exc.strerror or exc}"
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return "not a regular file"
+            if info.st_size > MAX_INGEST_BYTES:
+                return _TOO_LARGE
+            raw = handle.read(MAX_INGEST_BYTES + 1)
+    except OSError as exc:
+        return f"cannot read: {exc.strerror or exc}"
+    if len(raw) > MAX_INGEST_BYTES:
+        return _TOO_LARGE
+    return raw
 
 
 def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
@@ -76,18 +153,17 @@ def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
     target = Path(path).expanduser()
     if not target.exists():
         raise NotFoundError(f"No file or folder at {path}.")
-    files = created = replaced = 0
-    skipped: list[Skipped] = []
-    for file in _files(target)[:MAX_INGEST_FILES]:
+    files = created = replaced = written = not_read = 0
+    found, skipped = _files(target)
+    for position, file in enumerate(found):
+        if written >= MAX_INGEST_FILES:
+            not_read = len(found) - position
+            break
         files += 1
         stored = file.resolve().as_posix()
-        try:
-            if file.stat().st_size > MAX_INGEST_BYTES:
-                skipped.append(Skipped(stored, "too large (over 10 MiB, skipped)"))
-                continue
-            raw = file.read_bytes()
-        except OSError as exc:
-            skipped.append(Skipped(stored, f"cannot read: {exc.strerror or exc}"))
+        raw = _read(file)
+        if isinstance(raw, str):
+            skipped.append(Skipped(stored, raw))
             continue
         try:
             content = raw.decode("utf-8-sig")
@@ -104,6 +180,7 @@ def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
         if hashes == {digest}:
             skipped.append(Skipped(stored, "unchanged"))
             continue
+        written += 1
         sections = [
             (redact(section.heading), redact(section.text))
             for section in split_sections(content, file.name)
@@ -174,4 +251,75 @@ def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
                 ctx.business.execute(f"INSERT INTO {table} ({table}) VALUES ('optimize')")
         with contextlib.suppress(Exception):
             ctx.business.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-    return IngestReport(files=files, created=created, replaced=replaced, skipped=skipped)
+    return IngestReport(
+        files=files, created=created, replaced=replaced, skipped=skipped, not_read=not_read
+    )
+
+
+# ---- forgetting a note ------------------------------------------------------------------
+
+
+def parse_note_id(value: str) -> int | None:
+    """The number in a note id such as `n_12`, or None when `value` is not one."""
+    match = _NOTE_ID.fullmatch(value.strip())
+    return int(match.group(1)) if match else None
+
+
+def find_note(ctx: Context, note_id: int) -> Note | None:
+    row = ctx.business.execute(
+        "SELECT id, path, heading, text FROM notes WHERE id = ?", (note_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return Note(int(row["id"]), str(row["path"]), str(row["heading"]), str(row["text"]))
+
+
+def forget_note(ctx: Context, note_id: int) -> Note:
+    """Delete one ingested note and every copy of its text, down to the bytes on disk.
+
+    The note row, its search index rows, its vector and the text in its `ingest` log
+    entries go, and one content-free `forget` entry is written. Notes belong to the business
+    and were put there by the user, so this is for the CLI, like `forget` of a shared fact.
+    Raises `NotFoundError` for an unknown id. The file on disk is not touched: ingesting it
+    again after a change brings its sections back.
+    """
+    note = find_note(ctx, note_id)
+    if note is None:
+        raise NotFoundError(f"No note n_{note_id}.")
+    with transaction(ctx.business):
+        audit.scrub(ctx.business, f"n_{note_id}")
+        ctx.business.execute("DELETE FROM note_embeddings WHERE note_id = ?", (note_id,))
+        ctx.business.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+        audit.write(
+            ctx.business,
+            agent=ctx.scope.agent,
+            op="forget",
+            fact_id=f"n_{note_id}",
+            tier="business",
+            owner=ctx.scope.agent,
+            before=None,
+            after=None,
+        )
+    _purge(ctx.business)
+    return note
+
+
+def _purge(conn: sqlite3.Connection) -> None:
+    """Make the deleted bytes unrecoverable in the database file and the WAL file.
+
+    `secure_delete` (set by `db.connect`) zeroes the freed pages and the FTS5 tables of
+    notes use `secure-delete`; `optimize` rewrites their segments and the checkpoint copies
+    the zeroed pages into the file and empties the write-ahead log.
+    """
+    for table in ("notes_fts", "notes_tri"):
+        conn.execute(f"INSERT INTO {table} ({table}) VALUES ('optimize')")
+    for attempt in range(_CHECKPOINT_TRIES):
+        busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if not busy:
+            return
+        time.sleep(0.2 * (attempt + 1))
+    raise IngatanError(
+        "The note was deleted, but another process kept the database busy, so the old "
+        "bytes may still be in its write-ahead log until that process finishes. Close the "
+        "other Ingatan processes and forget another note or fact, or restart."
+    )

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ingatan import db, timeutil, tokens
+from ingatan.cli.render import safe
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.scope import (
     GLOBAL_NAME,
@@ -442,10 +443,11 @@ def run_checks(
 
 
 def render(checks: list[Check]) -> str:
+    """The report. Values read from config files are shown as text, never run by the terminal."""
     lines: list[str] = []
     for check in checks:
-        lines.append(f"[{check.status}] {check.name}: {check.detail}")
-        lines.extend(f"       {note}" for note in check.notes)
+        lines.append(safe(f"[{check.status}] {check.name}: {check.detail}"))
+        lines.extend(safe(f"       {note}") for note in check.notes)
     failed = sum(1 for check in checks if check.failed)
     lines.append("")
     lines.append("All checks passed." if failed == 0 else f"{failed} check(s) failed.")
