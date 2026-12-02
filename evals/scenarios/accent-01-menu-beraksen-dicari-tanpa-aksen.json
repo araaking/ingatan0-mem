@@ -1,0 +1,66 @@
+{
+  "id": "accent-01-menu-beraksen-dicari-tanpa-aksen",
+  "title": "Pertanyaan yang diketik tanpa aksen ('creme brulee di cafe') menemukan fakta 'crème brûlée' di 'café'",
+  "category": "accent",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "penutup",
+      "text": "Menu penutup andalan café toko-a: crème brûlée dengan gula aren, Rp 28.000 per porsi.",
+      "keywords": [
+        "menu penutup",
+        "dessert",
+        "gula aren"
+      ],
+      "entities": [
+        "toko-a"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "minuman",
+      "text": "Minuman dingin di toko-a: es kopi susu dan es teh lemon, Rp 18.000.",
+      "keywords": [
+        "minuman",
+        "es kopi"
+      ],
+      "entities": [
+        "toko-a"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "jam",
+      "text": "Dapur toko-a berhenti menerima pesanan makanan pukul 21.00.",
+      "keywords": [
+        "jam dapur",
+        "pesanan"
+      ],
+      "entities": [
+        "toko-a"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "creme brulee di cafe",
+      "expect_first": "penutup",
+      "expect_top5": [
+        "penutup"
+      ],
+      "expect_absent": [
+        "minuman",
+        "jam"
+      ]
+    }
+  ]
+}

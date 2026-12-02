@@ -14,6 +14,7 @@ from typing import Any
 __all__ = [
     "BRIEF_SECTIONS",
     "CATEGORIES",
+    "FACT_CATEGORIES",
     "OPS",
     "Actor",
     "Scenario",
@@ -40,6 +41,9 @@ CATEGORIES = (
     "semantic",
     "usage",
     "graph",
+    "filter",
+    "accent",
+    "ranking",
 )
 SOURCES = ("pattern", "incident")
 NEEDS = ("keywords", "trigram", "embeddings")
@@ -59,6 +63,8 @@ OPS = (
 RELATIONS = ("related_to", "part_of")
 TIERS = ("agent", "business", "global")
 KINDS = ("stable", "volatile")
+# A fact's own category (`remember`), and the filter of a `recall` step.
+FACT_CATEGORIES = ("fact", "rule", "procedure", "preference")
 
 _KEY = re.compile(r"^[A-Za-z0-9_]+$")
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
@@ -67,7 +73,7 @@ _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _FIELDS: dict[str, tuple[set[str], set[str]]] = {
     "remember": (
         {"text", "keywords"},
-        {"key", "entities", "tier", "kind", "review_in_days"},
+        {"key", "entities", "tier", "kind", "review_in_days", "category"},
     ),
     "supersede": ({"old", "new"}, {"as"}),
     "confirm": ({"key", "reason"}, set()),
@@ -90,6 +96,7 @@ _FIELDS: dict[str, tuple[set[str], set[str]]] = {
             "expect_first",
             "expect_related",
             "repeat",
+            "category",
         },
     ),
     "brief": (
@@ -329,6 +336,8 @@ def _validate_step(
             raise _fail(at, f"'tier' must be one of: {', '.join(TIERS)}")
         if body.get("kind", "volatile") not in KINDS:
             raise _fail(at, f"'kind' must be one of: {', '.join(KINDS)}")
+        if body.get("category", "fact") not in FACT_CATEGORIES:
+            raise _fail(at, f"'category' must be one of: {', '.join(FACT_CATEGORIES)}")
         days = body.get("review_in_days")
         if days is not None and (isinstance(days, bool) or not isinstance(days, int)):
             raise _fail(at, "'review_in_days' must be an integer")
@@ -390,6 +399,8 @@ def _validate_recall(at: str, body: dict[str, Any], keys: dict[str, str]) -> Non
         raise _fail(at, "'limit' must be an integer of at least 5")
     if not isinstance(body.get("include_closed", False), bool):
         raise _fail(at, "'include_closed' must be true or false")
+    if "category" in body and body["category"] not in FACT_CATEGORIES:
+        raise _fail(at, f"'category' must be one of: {', '.join(FACT_CATEGORIES)}")
     for name in ("expect_top5", "expect_absent", "expect_related"):
         if name in body:
             for key in _str_list(at, name, body[name], non_empty=True):
