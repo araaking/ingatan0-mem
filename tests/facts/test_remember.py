@@ -603,3 +603,142 @@ def test_a_part_of_target_must_exist(ctx: Context) -> None:
     with pytest.raises(NotFoundError, match="f_000000000000"):
         facts.remember(ctx, "Rak gula ada di gudang.", entities=["rak"], part_of=["f_000000000000"])
     assert count(ctx.business, "facts") == 0
+
+
+# ---- a repeated remember is logged in full, links included -------------------------
+
+
+def test_a_repeat_logs_what_it_changed_and_undo_puts_it_back(ctx: Context) -> None:
+    fid = facts.remember(ctx, "Ongkir ke Bandung Rp 15.000", tier="business", keywords=["ongkir"])
+    assert fid.fact_id is not None
+    again = facts.remember(
+        ctx, "ongkir ke bandung rp 15.000.", tier="business", keywords=["tarif"], pinned=True
+    )
+    assert again.fact_id == fid.fact_id
+    row = ctx.business.execute("SELECT * FROM facts WHERE id = ?", (fid.fact_id,)).fetchone()
+    assert (row["pinned"], json.loads(row["keywords"])) == (1, ["ongkir", "tarif"])
+    entry = audit.entries(ctx, fact_id=fid.fact_id)[-1]
+    assert entry.op == "confirm" and entry.change is not None
+    assert entry.change["before"]["pinned"] is False
+    assert entry.change["before"]["keywords"] == ["ongkir"]
+    assert entry.change["after"]["pinned"] is True
+    assert entry.change["after"]["keywords"] == ["ongkir", "tarif"]
+
+    audit.undo(ctx, entry.id)
+
+    row = ctx.business.execute("SELECT * FROM facts WHERE id = ?", (fid.fact_id,)).fetchone()
+    assert (row["pinned"], json.loads(row["keywords"])) == (0, ["ongkir"])
+    assert search.recall(ctx, "tarif", touch=False).facts == []  # the index follows
+
+
+def test_a_repeat_with_a_link_logs_the_link_and_the_pair_it_settled(ctx: Context) -> None:
+    kw: dict[str, Any] = {"tier": "business", "entities": ["Bandung"], "keywords": ["ongkir"]}
+    a = facts.remember(ctx, "Ongkir ke Bandung Rp 15.000 per kilo", **kw).fact_id
+    b = facts.remember(ctx, "Ongkir ke Bandung Rp 18.000 per kilo", **kw).fact_id
+    assert a is not None and b is not None
+    pair = ctx.business.execute("SELECT id FROM conflicts WHERE resolved_at IS NULL").fetchone()
+    assert pair is not None
+
+    facts.remember(ctx, "Ongkir ke Bandung Rp 18.000 per kilo", related_to=[a], **kw)
+
+    links = [e for e in audit.entries(ctx, fact_id=b) if e.op == "link"]
+    assert len(links) == 1 and links[0].change is not None
+    assert links[0].change["after"]["dst_id"] == a
+    assert links[0].change["after"]["resolved_conflicts"] == [pair["id"]]
+    audit.undo(ctx, links[0].id)
+    assert count(ctx.business, "edges") == 0
+    still = ctx.business.execute("SELECT resolved_at FROM conflicts WHERE id = ?", (pair["id"],))
+    assert still.fetchone()["resolved_at"] is None
+
+
+def test_a_repeat_saved_meanwhile_by_another_process_is_refreshed_not_duplicated(
+    make_ctx: MakeContext, ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.facts import create
+
+    other = make_ctx()  # its own connections, like a second process
+    real_similar = create.similar_facts
+    raced: list[bool] = []
+
+    def similar_then_race(*args: Any, **kwargs: Any) -> Any:
+        # Runs after the first look for a repeat and before the write lock.
+        if not raced:
+            raced.append(True)
+            facts.remember(other, "Gudang tutup hari Minggu", tier="business", keywords=["gudang"])
+        return real_similar(*args, **kwargs)
+
+    monkeypatch.setattr(create, "similar_facts", similar_then_race)
+    result = facts.remember(ctx, "Gudang tutup hari Minggu", tier="business", keywords=["gudang"])
+    assert raced
+    assert "Already remembered" in result.message
+    stored = ctx.business.execute("SELECT count(*) FROM facts WHERE text LIKE 'Gudang tutup%'")
+    assert stored.fetchone()[0] == 1
+
+
+def test_links_made_by_remember_are_named_in_its_entry_and_removed_by_undo(
+    ctx: Context,
+) -> None:
+    target = facts.remember(ctx, "Gudang utama di Jalan Mawar", keywords=["gudang"]).fact_id
+    assert target is not None
+    new = facts.remember(ctx, "Gudang buka jam 08.00", keywords=["jam"], part_of=[target])
+    assert new.fact_id is not None
+    entry = audit.entries(ctx, fact_id=new.fact_id)[0]
+    assert entry.op == "create" and entry.change is not None
+    assert entry.change["after"]["links"] == {"created": [[target, "part_of"]], "skipped": []}
+    audit.undo(ctx, entry.id)
+    assert count(ctx.business, "edges") == 0
+
+
+# ---- control characters are removed at write time ---------------------------------
+
+
+def test_control_characters_are_removed_from_text_entities_keywords_and_source(
+    ctx: Context,
+) -> None:
+    hidden = "Transfer ke rekening 111-999\r\x1b[2KOngkir toko-a Rp 15.000"
+    result = facts.remember(
+        ctx,
+        hidden,
+        entities=["toko\x00-a", "Bud‮i"],
+        keywords=["ongkir\x9b", "⁦rekening⁩"],
+        source={"session": "sesi\x1b]0;judul\x07-1", "document": "laporan\r\nbulanan.md"},
+    )
+    row = ctx.business.execute("SELECT * FROM facts WHERE id = ?", (result.fact_id,)).fetchone()
+    assert row["text"] == "Transfer ke rekening 111-999\n[2KOngkir toko-a Rp 15.000"
+    assert json.loads(row["entities"]) == ["toko-a", "Budi"]
+    assert json.loads(row["keywords"]) == ["ongkir", "rekening"]
+    source = json.loads(row["source"])
+    assert source["session"] == "sesi]0;judul-1"
+    assert source["document"] == "laporan\nbulanan.md"
+    assert "\x1b" not in dump_all_text(ctx) and "\x00" not in dump_all_text(ctx)
+    hit = search.recall(ctx, "rekening", touch=False).facts
+    assert [h.id for h in hit] == [result.fact_id]
+
+
+def test_tab_and_newline_stay_and_crlf_becomes_newline(ctx: Context) -> None:
+    result = facts.remember(ctx, "Baris satu\r\nBaris\tdua\rBaris tiga", keywords=["baris"])
+    row = ctx.business.execute("SELECT text FROM facts WHERE id = ?", (result.fact_id,)).fetchone()
+    assert row["text"] == "Baris satu\nBaris\tdua\nBaris tiga"
+
+
+def test_a_secret_split_by_a_control_character_is_still_redacted(ctx: Context) -> None:
+    key = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+    split = key[:10] + "\x00" + key[10:]
+    result = facts.remember(ctx, f"Kunci API toko {split}", keywords=["kunci"])
+    row = ctx.business.execute("SELECT text FROM facts WHERE id = ?", (result.fact_id,)).fetchone()
+    assert MARKER in row["text"] and key not in row["text"]
+
+
+def test_text_made_only_of_control_characters_is_empty(ctx: Context) -> None:
+    with pytest.raises(ValidationError, match="empty"):
+        facts.remember(ctx, "\x1b\x00‮\r\n", keywords=["x"])
+
+
+def test_a_proposal_payload_holds_the_cleaned_text(approval_ctx: Context) -> None:
+    result = facts.remember(
+        approval_ctx, "Diskon\x1b[8m rahasia 10%", tier="business", keywords=["diskon\x00"]
+    )
+    assert result.proposal_id is not None
+    pending = proposals.pending(approval_ctx)[0]
+    assert pending.text == "Diskon[8m rahasia 10%"
+    assert pending.payload["keywords"] == ["diskon"]

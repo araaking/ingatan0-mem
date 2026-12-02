@@ -130,3 +130,32 @@ def test_business_x_cannot_touch_business_y_by_id(make_ctx: MakeContext) -> None
         with pytest.raises(NotFoundError):
             facts.history(x, target)
     assert snapshot(x) == before
+
+
+def test_approval_never_pairs_a_shared_fact_with_another_agents_private_fact(
+    make_ctx: MakeContext,
+) -> None:
+    from ingatan import audit, proposals
+
+    writer = make_ctx(agent="agent-a", require_approval=True)
+    user = make_ctx(agent="agent-b", require_approval=True)
+    private = facts.remember(
+        writer, "Ongkir ke Bandung Rp 15.000", keywords=["ongkir"], entities=["Bandung"]
+    ).fact_id
+    pid = facts.remember(
+        writer,
+        "Ongkir ke Bandung Rp 18.000",
+        keywords=["ongkir"],
+        entities=["Bandung"],
+        tier="business",
+    ).proposal_id
+    assert private is not None and pid is not None
+    stored = writer.business.execute("SELECT similar FROM proposals WHERE id = ?", (pid,))
+    assert private in stored.fetchone()["similar"]  # the writer saw its own note as similar
+
+    fact_id = proposals.approve(user, pid)  # decided by someone who cannot see that note
+
+    pairs = user.business.execute("SELECT fact_a, fact_b FROM conflicts").fetchall()
+    assert [tuple(p) for p in pairs] == []
+    entry = next(e for e in audit.entries(user, fact_id=fact_id) if e.op == "approve")
+    assert entry.change is not None and private not in str(entry.change)

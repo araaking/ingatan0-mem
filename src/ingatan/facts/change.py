@@ -13,19 +13,31 @@ from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts import backfill
 from ingatan.facts._util import (
+    clean_list,
+    clean_text,
     fact_dict,
     is_closed,
     now_iso,
+    reload_open,
     resolve_conflicts,
 )
 from ingatan.facts.create import create_fact, insert_proposal
-from ingatan.redact import redact
 from ingatan.scope import Context, find_fact
 from ingatan.search import embed as embed_store
 
-__all__ = ["ConfirmResult", "SupersedeResult", "confirm", "find_own_proposal", "supersede"]
+__all__ = [
+    "MAX_REASON_CHARS",
+    "ConfirmResult",
+    "SupersedeResult",
+    "confirm",
+    "find_own_proposal",
+    "supersede",
+]
 
 _FACT_ID = re.compile(r"f_[0-9a-f]{12}")
+
+# A reason says how the agent knows a fact is still true: a sentence or two, not a document.
+MAX_REASON_CHARS = 2_000
 
 
 @dataclass(frozen=True)
@@ -91,11 +103,12 @@ def supersede(ctx: Context, old_id: str, new_id: str) -> SupersedeResult:
                 "An agent fact is replaced by another fact, not by a proposal. "
                 "Pass the id of the new fact."
             )
-        return _close_old(ctx, old_conn, old_row, new_id)
+        assert new_fact is not None
+        return _close_old(ctx, old_conn, old_row, new_fact[0], new_id)
     if not ctx.scope.require_approval and new_fact is not None:
         source_row = new_fact[1]
         if source_row["tier"] == old_row["tier"]:
-            return _close_old(ctx, old_conn, old_row, new_id)
+            return _close_old(ctx, old_conn, old_row, new_fact[0], new_id)
         if source_row["tier"] == "agent":
             return _promote_and_supersede(ctx, old_conn, old_row, source_row)
         raise ValidationError(
@@ -148,6 +161,9 @@ def _promote_and_supersede(
     }
     now = now_iso()
     with transaction(ctx.business), transaction(old_conn):
+        # Read again under the write lock: another process may have closed either fact.
+        old_row = reload_open(old_conn, str(old_row["id"]))
+        reload_open(ctx.business, str(source_row["id"]))
         promoted_id = create_fact(old_conn, ctx, fields, _write_audit=False)
         if vec:
             embed_store.store_fact_embedding(
@@ -168,7 +184,11 @@ def _promote_and_supersede(
             fact_id=old_row["id"],
             tier=old_row["tier"],
             owner=old_row["agent"],
-            before={"valid_to": old_row["valid_to"], "superseded_by": old_row["superseded_by"]},
+            before={
+                "valid_to": old_row["valid_to"],
+                "superseded_by": old_row["superseded_by"],
+                "pending_proposal": old_row["pending_proposal"],
+            },
             after={
                 "valid_to": now,
                 "superseded_by": promoted_id,
@@ -189,10 +209,18 @@ def _promote_and_supersede(
 
 
 def _close_old(
-    ctx: Context, conn: sqlite3.Connection, old: sqlite3.Row, new_id: str
+    ctx: Context,
+    conn: sqlite3.Connection,
+    old: sqlite3.Row,
+    new_conn: sqlite3.Connection,
+    new_id: str,
 ) -> SupersedeResult:
     now = now_iso()
     with transaction(ctx.business), transaction(conn):
+        # Read again under the write lock: another process may have closed either fact since
+        # `supersede` looked, and the log entry must hold what is replaced now.
+        old = reload_open(conn, str(old["id"]))
+        reload_open(new_conn, new_id)
         conn.execute(
             "UPDATE facts SET valid_to = ?, superseded_by = ?, pending_proposal = NULL "
             "WHERE id = ?",
@@ -206,7 +234,11 @@ def _close_old(
             fact_id=old["id"],
             tier=old["tier"],
             owner=old["agent"],
-            before={"valid_to": old["valid_to"], "superseded_by": old["superseded_by"]},
+            before={
+                "valid_to": old["valid_to"],
+                "superseded_by": old["superseded_by"],
+                "pending_proposal": old["pending_proposal"],
+            },
             after={"valid_to": now, "superseded_by": new_id, "resolved_conflicts": resolved},
         )
     return SupersedeResult(
@@ -223,29 +255,36 @@ def _queue_change(
     new_fact: tuple[sqlite3.Connection, sqlite3.Row] | None,
 ) -> SupersedeResult:
     """FR-59: a business or global fact is never closed by an agent, only by approval."""
-    old_id = old["id"]
-    waiting = old["pending_proposal"]
-    if (
-        waiting
-        and conn.execute(
-            "SELECT 1 FROM proposals WHERE id = ? AND status = 'pending'", (waiting,)
-        ).fetchone()
-    ):
-        raise ValidationError(
-            f"Fact {old_id} already has a change waiting for approval ({waiting}). "
-            "The user has to approve or reject it first."
-        )
+    old_id = str(old["id"])
     after: dict[str, Any]
     with transaction(conn):
+        # Everything is checked under the write lock, so two agents cannot both queue a
+        # change for the same fact.
+        old = reload_open(conn, old_id)
+        # A change waits when the fact is marked with it, and also when the mark was cleared
+        # by `confirm` while the proposal itself still waits: approving it closes the fact.
+        waiting = conn.execute(
+            "SELECT id FROM proposals WHERE status = 'pending' "
+            "AND (supersedes = :old OR id = :mark) ORDER BY created_at, id LIMIT 1",
+            {"old": old_id, "mark": old["pending_proposal"]},
+        ).fetchone()
+        if waiting is not None:
+            raise ValidationError(
+                f"Fact {old_id} already has a change waiting for approval ({waiting['id']}). "
+                "The user has to approve or reject it first."
+            )
         if proposal is not None:
             p = proposal[1]
-            if p["status"] != "pending":
-                raise ValidationError(f"Proposal {p['id']} is already {p['status']}.")
             if p["tier"] != old["tier"]:
                 raise ValidationError(
                     f"Proposal {p['id']} is for the {p['tier']} tier but {old_id} is a "
                     f"{old['tier']} fact. Propose it in the same tier."
                 )
+            p = conn.execute("SELECT * FROM proposals WHERE id = ?", (p["id"],)).fetchone()
+            if p is None:
+                raise NotFoundError(f"No pending proposal {proposal[1]['id']}.")
+            if p["status"] != "pending":
+                raise ValidationError(f"Proposal {p['id']} is already {p['status']}.")
             if p["supersedes"] not in (None, old_id):
                 raise ValidationError(f"Proposal {p['id']} already replaces another fact.")
             proposal_id = p["id"]
@@ -269,9 +308,11 @@ def _queue_change(
             elif source_row["tier"] == "agent":
                 payload = fact_dict(source_row)
                 content = {
-                    "text": payload["text"],
-                    "entities": payload["entities"],
-                    "keywords": payload["keywords"],
+                    # Cleaned again: a row written before control characters were removed
+                    # at write time may still hold some.
+                    "text": clean_text(str(payload["text"])),
+                    "entities": clean_list(payload["entities"]),
+                    "keywords": clean_list(payload["keywords"]),
                     "kind": payload["kind"],
                     "category": payload["category"],
                     "pinned": bool(payload.get("pinned", False)),
@@ -311,20 +352,33 @@ def _queue_change(
 
 
 def confirm(ctx: Context, fact_id: str, reason: str) -> ConfirmResult:
-    """Say a fact is still true: push `review_after` out and clear its doubt flags."""
-    clean_reason = redact(reason or "").strip()
-    if not clean_reason:
-        raise ValidationError("confirm needs a reason: say how you know the fact is still true.")
+    """Say a fact is still true: push `review_after` out and clear its doubt flags.
+
+    The cheap checks come first: the fact must exist and the reason must be at most
+    `MAX_REASON_CHARS` long before any work is done on its text.
+    """
     found = find_fact(ctx, fact_id)
     if found is None:
         raise NotFoundError(f"No fact {fact_id}.")
+    raw_reason = reason or ""
+    if len(raw_reason) > MAX_REASON_CHARS:
+        raise ValidationError(
+            f"The reason is too long ({len(raw_reason)} characters). Maximum is {MAX_REASON_CHARS}."
+        )
+    clean_reason = clean_text(raw_reason)
+    if not clean_reason:
+        raise ValidationError("confirm needs a reason: say how you know the fact is still true.")
     conn, row = found
     _require_open(row, "Fact")
     named = set(_FACT_ID.findall(clean_reason.lower()))
-    new_review = row["review_after"]
-    if row["kind"] == "volatile" and row["review_interval_days"]:
-        new_review = timeutil.iso(timeutil.now() + timedelta(days=row["review_interval_days"]))
     with transaction(ctx.business), transaction(conn):
+        # Read again under the write lock, so the log entry holds the values replaced now.
+        row = reload_open(conn, fact_id)
+        new_review = row["review_after"]
+        if row["kind"] == "volatile" and row["review_interval_days"]:
+            new_review = timeutil.iso(
+                timeutil.now() + timedelta(days=int(row["review_interval_days"]))
+            )
         conn.execute(
             "UPDATE facts SET review_after = ?, pending_proposal = NULL WHERE id = ?",
             (new_review, fact_id),

@@ -24,7 +24,7 @@ from ingatan.errors import IngatanError, NotFoundError, ScopeError
 from ingatan.facts._util import now_iso
 from ingatan.scope import Context, find_fact
 
-__all__ = ["forget"]
+__all__ = ["forget", "purge_freed_bytes"]
 
 _CHECKPOINT_TRIES = 5
 
@@ -89,13 +89,28 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> None:
 
 
 def _delete_episodes(ctx: Context, row: sqlite3.Row, by_user: bool) -> bool:
-    """Delete the episode this fact was digested from (its `source.episode`). True if any."""
+    """Delete the episode this fact was digested from (its `source.episode`). True if any.
+
+    An episode id numbers the rows of one business file. It is only looked up in the file
+    of the business it came from (`source.episode_business`): a global fact forgotten from
+    another business must not delete that business's episode with the same number.
+    """
     try:
         source = json.loads(row["source"])
     except (TypeError, ValueError):
         return False
-    episode = source.get("episode") if isinstance(source, dict) else None
+    if not isinstance(source, dict):
+        return False
+    episode = source.get("episode")  # pyright: ignore[reportUnknownMemberType]
     if isinstance(episode, bool) or not isinstance(episode, int):
+        return False
+    origin = source.get("episode_business")  # pyright: ignore[reportUnknownMemberType]
+    if origin is None:
+        # Saved before the business was kept with the id. An agent or business fact lives
+        # in this business's file and so did its episode; a global fact can come from any.
+        if row["tier"] == "global":
+            return False
+    elif origin != ctx.scope.business:
         return False
     if by_user:
         cursor = ctx.business.execute("DELETE FROM episodes WHERE id = ?", (episode,))
@@ -142,15 +157,19 @@ def _delete_episodes_by_text(ctx: Context, row: sqlite3.Row, by_user: bool) -> b
 def _scrub_proposals(conn: sqlite3.Connection, fact_id: str) -> bool:
     """Remove the fact's content from proposals and their log entries. True if any changed."""
     rows = conn.execute(
-        "SELECT id, status, supersedes, fact_id, json_extract(payload, '$.origin_fact') AS origin "
-        "FROM proposals WHERE fact_id = :id OR origin = :id OR supersedes = :id",
+        "SELECT id, status, supersedes, fact_id, "
+        "json_extract(payload, '$.origin_fact') AS origin, "
+        "json_extract(payload, '$.retire_to') AS retire_to "
+        "FROM proposals WHERE fact_id = :id OR origin = :id OR retire_to = :id "
+        "OR supersedes = :id",
         {"id": fact_id},
     ).fetchall()
     touched = False
     for p in rows:
-        if p["fact_id"] == fact_id or p["origin"] == fact_id:
+        if p["fact_id"] == fact_id or p["origin"] == fact_id or p["retire_to"] == fact_id:
             # This proposal holds a copy of the text (it created the fact, or it was copied
-            # from it). Empty the payload, close it if pending and let go of its target.
+            # from it), or it would retire another fact in favour of this one, which is gone.
+            # Empty the payload, close it if pending and let go of its target.
             conn.execute(
                 "UPDATE proposals SET payload = '{}', "
                 "status = CASE WHEN status = 'pending' THEN 'rejected' ELSE status END, "
@@ -173,7 +192,15 @@ def _scrub_proposals(conn: sqlite3.Connection, fact_id: str) -> bool:
 
 
 def _purge(conn: sqlite3.Connection) -> None:
-    """Make deleted bytes unrecoverable in the database file and the WAL file."""
+    purge_freed_bytes(conn)
+
+
+def purge_freed_bytes(conn: sqlite3.Connection, what: str = "The fact") -> None:
+    """Make deleted bytes unrecoverable in the database file and the WAL file.
+
+    Called after the transaction that deleted or overwrote the content has committed.
+    `what` names the deleted thing in the error raised when the WAL cannot be emptied.
+    """
     for table in ("facts_fts", "facts_tri"):
         conn.execute(f"INSERT INTO {table} ({table}) VALUES ('optimize')")
     for attempt in range(_CHECKPOINT_TRIES):
@@ -182,7 +209,7 @@ def _purge(conn: sqlite3.Connection) -> None:
             return
         time.sleep(0.2 * (attempt + 1))
     raise IngatanError(
-        "The fact was deleted, but another process kept the database busy, so the old "
+        f"{what} was deleted, but another process kept the database busy, so the old "
         "bytes may still be in its write-ahead log until that process finishes. "
         "Close the other Ingatan processes and run a forget of any other fact, or restart."
     )

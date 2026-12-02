@@ -85,8 +85,13 @@ def test_keep_both_confirms_then_links(ctx: Context, pair: review.OpenConflict) 
     assert confirms[0].change is not None
     assert pair.older_id in confirms[0].change["after"]["reason"]
     assert edges(ctx) == [(pair.newer_id, pair.older_id, "related_to")]
-    # Both stay valid, and the decision can be taken back.
+    # Both stay valid, and the decision can be taken back, newest first: the link has an
+    # entry of its own, so undoing it removes the edge, then the confirm reopens the pair.
     assert row(ctx, pair.older_id)["superseded_by"] is None
+    links = [e for e in audit.entries(ctx) if e.op == "link"]
+    assert len(links) == 1 and links[0].fact_id == pair.newer_id
+    audit.undo(ctx, links[0].id)
+    assert edges(ctx) == []
     audit.undo(ctx, confirms[0].id)
     assert [p.id for p in review.open_pairs(ctx)] == [pair.id]
 
@@ -194,3 +199,12 @@ def test_keep_both_says_so_when_the_link_cannot_be_made_after_the_confirm(
     assert "not linked" in outcome.message and f"No fact {older.fact_id}." in outcome.message
     assert outcome.message.startswith("Kept both")
     assert review.open_pairs(ctx) == []
+
+
+def test_open_pairs_reads_only_the_facts_named_by_pairs(
+    ctx: Context, pair: review.OpenConflict
+) -> None:
+    unrelated = facts.remember(ctx, "Gudang tutup hari Minggu", keywords=["gudang"]).fact_id
+    assert unrelated is not None
+    found = review._valid_facts(ctx, [pair.newer_id, pair.older_id])  # pyright: ignore[reportPrivateUsage]
+    assert set(found) == {pair.newer_id, pair.older_id}
