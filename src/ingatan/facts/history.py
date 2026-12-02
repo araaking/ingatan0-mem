@@ -32,7 +32,8 @@ def _by_id(ctx: Context, key: str) -> list[audit.LogEntry]:
             {"key": key, **ctx.params},
         ).fetchall()
         for r in rows:
-            found.setdefault(r["id"], audit.get(ctx, r["id"]))
+            if r["id"] not in found:  # an entry already found is not read a second time
+                found[r["id"]] = audit.get(ctx, r["id"])
     if not found:
         raise NotFoundError(f"No history for {key}.")
     return sorted(found.values(), key=lambda e: (e.ts, e.id))

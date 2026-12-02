@@ -519,3 +519,21 @@ def test_a_database_with_texts_gains_the_failure_count_without_losing_them(tmp_p
         assert (note["text"], note["extract_failures"]) == ("Kaos Rp 65.000.", 0)
     finally:
         conn.close()
+
+
+def test_lookup_indexes_exist_and_serve_their_queries(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path / "toko.db")
+    try:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        assert {"proposals_fact_id", "proposals_supersedes", "log_undoes"} <= names
+        plans = {
+            "log_undoes": "SELECT id FROM log WHERE op = 'undo' "
+            "AND json_extract(change, '$.after.undoes') = 5",
+            "proposals_fact_id": "SELECT id FROM proposals WHERE fact_id = 'f_000000000001'",
+            "proposals_supersedes": "SELECT id FROM proposals WHERE supersedes = 'f_000000000001'",
+        }
+        for index, sql in plans.items():
+            plan = " ".join(str(r[3]) for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}"))
+            assert index in plan, plan
+    finally:
+        conn.close()
