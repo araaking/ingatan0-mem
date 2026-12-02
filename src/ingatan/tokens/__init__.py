@@ -14,6 +14,7 @@ import hmac
 import json
 import os
 import secrets
+import sys
 import tempfile
 import threading
 import time
@@ -59,7 +60,7 @@ _ACCESS_RETRIES = 20
 _ACCESS_RETRY_SECONDS = 0.05
 
 _LOCK_MAP_GUARD = threading.Lock()
-_PATH_LOCKS: dict[Path, threading.Lock] = {}
+_PATH_LOCKS: dict[str, threading.Lock] = {}
 
 
 def _private_folder(home: Path) -> None:
@@ -68,15 +69,29 @@ def _private_folder(home: Path) -> None:
         home.chmod(0o700)
 
 
+def _lock_key(home: Path) -> str:
+    r"""Which in-process lock guards `home`'s token file: a name worked out from the path
+    alone, never by asking the file system.
+
+    `Path.resolve()` opens the file on Windows, and while another handle holds it (a virus
+    scanner checking the file just replaced) it can come back as `\\?\C:\...` instead of
+    `C:\...`. Two threads then took two different locks for one file, wrote it at the same
+    time and lost each other's tokens.
+    """
+    return os.path.normcase(os.path.abspath(tokens_path(home)))
+
+
 @contextlib.contextmanager
 def _tokens_lock(home: Path) -> Iterator[None]:
-    """Serialize `tokens.json` read-modify-write cycles across threads and POSIX processes.
+    """Serialize `tokens.json` read-modify-write cycles across threads and processes.
 
-    The lock file lives in the data folder itself (mode 0700), not in the shared temp
-    folder: there its name was predictable, so another local user could create it first
-    and make `ingatan token add` and `ingatan token revoke` fail for good.
+    Threads of one process share a `threading.Lock`; processes lock `.tokens.lock` in the
+    data folder (`flock` on POSIX, `msvcrt.locking` on Windows). The lock file lives in the
+    data folder itself (mode 0700), not in the shared temp folder: there its name was
+    predictable, so another local user could create it first and make `ingatan token add`
+    and `ingatan token revoke` fail for good.
     """
-    key = tokens_path(home).resolve()
+    key = _lock_key(home)
     with _LOCK_MAP_GUARD:
         lock = _PATH_LOCKS.get(key)
         if lock is None:
@@ -92,6 +107,13 @@ def _tokens_lock(home: Path) -> Iterator[None]:
             flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(home / LOCK_NAME, flags, 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX)
+        elif sys.platform == "win32":
+            import msvcrt
+
+            _private_folder(home)
+            fd = os.open(home / LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o600)
+            # One byte at offset 0. LK_LOCK tries for about ten seconds, then raises.
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
         try:
             yield
         finally:
@@ -100,6 +122,12 @@ def _tokens_lock(home: Path) -> Iterator[None]:
 
                 with contextlib.suppress(OSError):
                     fcntl.flock(fd, fcntl.LOCK_UN)
+            elif fd is not None and sys.platform == "win32":
+                import msvcrt
+
+                with contextlib.suppress(OSError):
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     finally:
         if fd is not None:
             with contextlib.suppress(OSError):
