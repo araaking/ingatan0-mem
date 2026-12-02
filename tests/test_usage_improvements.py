@@ -395,7 +395,7 @@ def test_resolve_allowed_businesses_and_build_multi_server(
     async def exercise() -> None:
         async with Client(server) as client:
             tools = (await client.list_tools()).tools
-            assert len(tools) == 7
+            assert len(tools) == 8
             # Save in toko-a, verify isolation from toko-b, reject unauthorized business.
             saved = await client.call_tool(
                 "remember",

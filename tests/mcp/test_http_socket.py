@@ -85,7 +85,16 @@ def test_http_round_trip_over_a_real_socket(ingatan_home: Path) -> None:
         listed = rpc(base, raw, "tools/list")
         assert listed.status_code == 200, listed.text
         names = [t["name"] for t in listed.json()["result"]["tools"]]
-        assert names == ["brief", "recall", "remember", "supersede", "confirm", "forget", "history"]
+        assert names == [
+            "brief",
+            "recall",
+            "remember",
+            "supersede",
+            "confirm",
+            "retract",
+            "forget",
+            "history",
+        ]
 
         saved = rpc(
             base,
