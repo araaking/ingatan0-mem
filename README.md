@@ -39,7 +39,7 @@ flowchart LR
     end
 
     subgraph server["ingatan (one stdio process per agent)"]
-        mcp["MCP server<br/>brief · recall · remember · supersede<br/>confirm · forget · history"]
+        mcp["MCP server<br/>brief · recall · remember · supersede<br/>confirm · retract · forget · history"]
         hooks["Hooks and plugin<br/>capture turns, inject the brief"]
         core["facts · search · brief<br/>proposals · episodes · audit · redact"]
     end
@@ -68,7 +68,7 @@ Nama bisnis dan nama agen dikunci saat server menyala (atau dibatasi ke daftar `
 
 ## Bahasa Indonesia
 
-**Daftar isi:** [Ringkasan](#id-ringkasan) · [Fitur utama](#id-fitur) · [Persyaratan](#id-persyaratan) · [Instalasi](#id-instalasi) · [Mulai cepat](#id-mulai-cepat) · [Mode HTTP](#id-http) · [Konfigurasi](#id-konfigurasi) · [Tujuh tool](#id-tool) · [Tier dan antrean proposal](#id-tier) · [Status fakta](#id-status-fakta) · [Forget dan batasannya](#id-forget) · [CLI](#id-cli) · [Data dan privasi](#id-data) · [Angka terukur](#id-angka) · [Status](#id-status) · [Struktur proyek](#id-struktur) · [Pengembangan](#id-pengembangan) · [Peta jalan](#id-peta-jalan) · [Masalah umum](#id-masalah) · [Lisensi dan kredit](#id-lisensi)
+**Daftar isi:** [Ringkasan](#id-ringkasan) · [Fitur utama](#id-fitur) · [Persyaratan](#id-persyaratan) · [Instalasi](#id-instalasi) · [Mulai cepat](#id-mulai-cepat) · [Mode HTTP](#id-http) · [Konfigurasi](#id-konfigurasi) · [Delapan tool](#id-tool) · [Tier dan antrean proposal](#id-tier) · [Status fakta](#id-status-fakta) · [Forget dan batasannya](#id-forget) · [CLI](#id-cli) · [Data dan privasi](#id-data) · [Angka terukur](#id-angka) · [Status](#id-status) · [Struktur proyek](#id-struktur) · [Pengembangan](#id-pengembangan) · [Peta jalan](#id-peta-jalan) · [Masalah umum](#id-masalah) · [Lisensi dan kredit](#id-lisensi)
 
 **Mulai dalam tiga perintah:**
 
@@ -102,6 +102,7 @@ Ingatan dibuat untuk orang yang memakai beberapa agen (asisten umum, agen SEO, a
 | **Langsung simpan, bisa di-undo** | Bawaan memakai pola *write-then-undo* (fakta `business`/`global` langsung tersimpan dan selalu bisa dibatalkan lewat `ingatan undo`). Bila ingin antrean persetujuan manual, set `require_approval = true` di config. |
 | **Bisa diaudit dan dibatalkan** | Setiap perubahan masuk log append-only. Kamu bisa membaca, membandingkan, dan membatalkannya. |
 | **Lupa berarti benar-benar hilang** | `forget` menghapus isi fakta sampai ke byte di berkas database dan berkas WAL. |
+| **Nilai salah tidak masuk lagi** | `retract` menarik fakta yang tidak pernah benar dan menyimpannya sebagai *tombstone*: agen yang membaca sumber keliru yang sama dan mencoba menyimpannya lagi akan ditolak, disertai alasannya. |
 | **Rahasia disamarkan** | Teks yang mirip API key, kata sandi, atau token diganti `[redacted]` sebelum disimpan. |
 
 Perbandingan dengan mem0, Hindsight, Graphiti, dan claude-mem ada di [docs/DESIGN.md](docs/DESIGN.md). Perbandingan itu dibuat dengan membaca kode sumber mereka; tidak ada yang dijalankan.
@@ -196,6 +197,7 @@ agent = "claude-code"
 
 [brief]
 token_budget = 1000
+# episode_share = 0.2       # porsi anggaran yang boleh dilepas fakta demi satu episode (0 sampai 0,5)
 
 # Pencarian semantik opsional (bawaan: mati). Lihat docs/EMBEDDINGS.md.
 # [embeddings]
@@ -233,7 +235,7 @@ token_budget = 1000
 
 <a id="id-tool"></a>
 
-### Tujuh tool
+### Delapan tool
 
 | Tool | Fungsi |
 |---|---|
@@ -242,6 +244,7 @@ token_budget = 1000
 | `remember(text, ...)` | Menyimpan fakta (`keywords` opsional, `category`, `pinned`, `related_to`). Teks yang sama persis hanya menyegarkan fakta yang sudah ada (`dedup=true`); teks yang sekadar mirip selalu disimpan. Mengembalikan fakta serupa yang berpotensi konflik. |
 | `supersede(old, new)` | Menutup fakta lama dan menautkannya ke yang baru (langsung berlaku secara bawaan, atau jadi proposal jika `require_approval = true`). |
 | `confirm(id, reason)` | Menyatakan fakta yang diragukan masih benar dan memajukan tanggal tinjaunya. Alasan wajib dan dicatat. |
+| `retract(id, reason)` | Menarik fakta yang ternyata tidak pernah benar. Fakta ditutup dan disimpan sebagai *tombstone*, jadi `remember` berikutnya untuk pernyataan yang sama persis ditolak, disertai kapan dan kenapa ditarik. Hanya user yang bisa mengembalikannya (`ingatan undo`). Alasan wajib; aturan siapa yang boleh sama dengan `supersede`. |
 | `forget(id)` | Menghapus isi fakta untuk selamanya. Agen hanya boleh menghapus tier `agent`; `business`/`global` lewat CLI. |
 | `history(id atau entitas)` | Riwayat perubahan sebuah fakta, proposal, atau entitas. |
 
@@ -309,7 +312,9 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan undo <log_id> [--business NAMA]` | Membatalkan create, supersede, confirm, approve, link, unlink, atau pin (bukan forget) |
 | `ingatan proposals list`, `approve <id...> \| --all`, `reject <id...> \| --all` | Meninjau, menyetujui, atau menolak proposal (satuan atau massal) |
 | `ingatan proposals purge <id...> \| --all [--yes]` | Menghapus permanen teks proposal yang ditolak, termasuk salinannya di log |
-| `ingatan forget <fact_id \| n_id> [--yes] [--business NAMA]` | Melupakan fakta dari tier mana pun, atau satu catatan hasil ingest (`n_<id>`, terlihat di `ingatan log`); berkas di disk tidak disentuh |
+| `ingatan forget <fact_id \| n_id \| e_id> [--yes] [--business NAMA]` | Melupakan fakta dari tier mana pun, satu catatan hasil ingest (`n_<id>`, terlihat di `ingatan log`; berkas di disk tidak disentuh), atau satu episode yang ditangkap (`e_<id>`) |
+| `ingatan forget <fact_id> --also-episode-in BISNIS` | Untuk fakta global dari bisnis lain: sekalian menghapus episode asalnya dan giliran lain di bisnis itu yang mengutip fakta tersebut |
+| `ingatan retract <fact_id> --reason TEKS [--yes] [--agent NAMA] [--business NAMA]` | Menarik fakta dari tier mana pun sebagai user, tanpa antrean persetujuan |
 | `ingatan ingest <path> [--business NAMA]` | Membaca berkas Markdown menjadi catatan yang bisa dicari (melewati `.git`/`.venv`/`node_modules` dan tautan ke luar folder). Satu run menulis paling banyak 1.000 berkas yang berubah; jalankan lagi untuk melanjutkan |
 | `ingatan extract [--limit N] [--dry-run] [--documents] [--retry-failed] [--business NAMA] [--agent NAMA]` | Opsional: model yang kamu atur di `[llm]` membaca episode yang tertunda (atau, dengan `--documents`, catatan hasil ingest yang belum dibaca) dan mengusulkan fakta. Semuanya masuk antrean proposal dengan tanda `extracted by`; tidak ada yang menjadi fakta sebelum kamu setujui. Teks yang tiga kali gagal dibaca model dilewati sampai kamu memakai `--retry-failed`, dan usulan yang sudah kamu tolak tidak diusulkan lagi |
 | `ingatan import <file.jsonl\|json> [--dry-run] [--business NAMA] [--scan-conflicts]` | Impor massal fakta dengan tanggal asli (mendukung `--dry-run`). Semua rekaman diperiksa sebelum ada yang ditulis, dan rekaman yang sudah diimpor dilewati, jadi aman diulang |
@@ -341,30 +346,31 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 ### Angka terukur
 
-Sumber: [evals/reports/latest.md](evals/reports/latest.md) (dijalankan 2026-12-02, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (dijalankan 2026-11-23), [docs/RAM.md](docs/RAM.md), dan [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
+Sumber: [evals/reports/latest.md](evals/reports/latest.md) (dijalankan 2026-12-02, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (dijalankan 2026-12-02), [docs/RAM.md](docs/RAM.md), dan [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
 
-Eval berisi 53 skenario berbahasa Indonesia (46 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Kolom model lokal berasal dari run sebelum skenario `usage`, `graph`, dan insiden terbaru ditambahkan, dan sebelum urutan kandidat konflik diubah ke fusi peringkat (RRF); jalankan ulang `python -m evals --embeddings local` di mesin yang punya modelnya. Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), dan [CHANGELOG.md](CHANGELOG.md).
+Eval berisi 57 skenario berbahasa Indonesia (50 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Kedua kolom dijalankan pada kode yang sama. Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), dan [CHANGELOG.md](CHANGELOG.md).
 
 | Metrik | Bawaan (FTS5 saja) | Dengan model lokal | Target tebakan awal |
 |---|---|---|---|
-| Skenario | 53: 52 lulus, 1 dilewati | 46: 46 lulus | tidak ada |
-| recall@5 | 100,0% dari 58 pemeriksaan | 100,0% dari 53 pemeriksaan | di atas 80% |
-| Stale rate | 0,0% dari 81 pemeriksaan recall | 0,0% dari 74 pemeriksaan recall | di bawah 5% |
-| Leak rate | 0,0% (0 dari 114 hasil) | 0,0% (0 dari 111 hasil) | 0 |
-| Token per brief | rata-rata 77, maksimum 243 dari 21 brief | rata-rata 65, maksimum 260 dari 20 brief | sekitar 1.000 |
+| Skenario | 57: 56 lulus, 1 dilewati | 57: 56 lulus, 1 xfail | tidak ada |
+| recall@5 | 100,0% dari 62 pemeriksaan | 100,0% dari 64 pemeriksaan | di atas 80% |
+| Stale rate | 0,0% dari 88 pemeriksaan recall | 0,0% dari 90 pemeriksaan recall | di bawah 5% |
+| Leak rate | 0,0% (0 dari 128 hasil) | 0,0% (0 dari 146 hasil) | 0 |
+| Token per brief | rata-rata 76, maksimum 243 dari 22 brief | rata-rata 76, maksimum 243 dari 22 brief | sekitar 1.000 |
 
 Pemeriksaan kode, dijalankan 2026-12-02 di Linux dengan Python 3.13 (perintahnya ada di [Pengembangan](#id-pengembangan)):
 
 | Pemeriksaan | Hasil |
 |---|---|
-| Test (`pytest`) | 1.778 lulus, 5 dilewati (kelimanya butuh model embedding lokal) |
+| Test (`pytest`) | 1.880 lulus, 5 dilewati (kelimanya butuh model embedding lokal; dengan model, kelimanya lulus) |
 | Lint dan format (`ruff check`, `ruff format --check`) | bersih |
 | Type check (`pyright`) | 0 error, 0 peringatan |
-| Eval (`python -m evals`) | 52 lulus, 1 dilewati, 0 gagal; 0 percobaan jaringan |
+| Eval (`python -m evals`) | 56 lulus, 1 dilewati, 0 gagal; 0 percobaan jaringan |
+| Eval dengan model lokal (`--embeddings local`) | 56 lulus, 1 xfail, 0 gagal |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/eval-scenarios-dark.svg">
-  <img src="assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori. Lulus semua: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, graph 1. Dilewati: semantic 1.">
+  <img src="assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori. Lulus semua: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, accent 1, filter 1, graph 1, ranking 1, retract 1. Dilewati: semantic 1.">
 </picture>
 
 <details>
@@ -384,24 +390,28 @@ Pemeriksaan kode, dijalankan 2026-12-02 di Linux dengan Python 3.13 (perintahnya
 | supersede | 3 | 3 | 0 | 3 | 0 |
 | usage | 3 | 2 | 1 | 3 | 0 |
 | noise | 2 | 1 | 1 | 2 | 0 |
+| accent | 1 | 1 | 0 | 1 | 0 |
+| filter | 1 | 1 | 0 | 1 | 0 |
 | graph | 1 | 1 | 0 | 1 | 0 |
+| ranking | 1 | 1 | 0 | 1 | 0 |
+| retract | 1 | 1 | 0 | 1 | 0 |
 | semantic | 1 | 1 | 0 | 0 | 1 |
-| **Total** | **53** | **46** | **7** | **52** | **1** |
+| **Total** | **57** | **50** | **7** | **56** | **1** |
 
 </details>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/eval-briefs-dark.svg">
-  <img src="assets/eval-briefs-light.svg" width="720" alt="Grafik batang ukuran tiap brief sebagai porsi dari anggaran tokennya. Tiga brief dengan anggaran ketat memakai 81%, 77%, dan 52% anggarannya; 18 brief lainnya memakai kurang dari 16% dari anggaran 1.000 token. Tidak ada yang melebihi anggaran.">
+  <img src="assets/eval-briefs-light.svg" width="720" alt="Grafik batang ukuran tiap brief sebagai porsi dari anggaran tokennya. Tiga brief dengan anggaran ketat memakai 81%, 77%, dan 52% anggarannya; 19 brief lainnya memakai kurang dari 16% dari anggaran 1.000 token. Tidak ada yang melebihi anggaran.">
 </picture>
 
 Angka tiap brief (token dan anggarannya) ada di tabel *Briefs measured* di [evals/reports/latest.md](evals/reports/latest.md). Kedua grafik digambar oleh `scripts/render_eval_charts.py` dari laporan itu; sebuah test gagal bila grafik tertinggal dari laporannya.
 
 Ekstraksi fakta opsional (`ingatan extract`) **belum diukur**: `python -m evals.extraction` menghitung berapa bagian dari fakta hasil ekstraksi yang benar, berapa yang salah, dan berapa yang tidak ada di daftar jawaban (bisa benar, bisa karangan: penilainya tidak bisa membedakan), pada 7 kasus dengan jawaban yang sudah diketahui, tetapi butuh model yang kamu atur di `[llm]`. Sampai ada laporan di `evals/reports/latest-extraction.md`, README ini tidak menyebut angka apa pun untuknya.
 
-Semua skenario yang dijalankan lulus di kedua mode (kolom model lokal belum mencakup tujuh skenario `usage`, `graph`, dan insiden terbaru yang ditambahkan belakangan), jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
+Semua skenario lulus di kedua mode kecuali satu yang memang ditandai *xfail* khusus mode model: di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung (batas model yang tercatat di [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
 
-Memori satu proses server stdio setelah 500 fakta, di satu laptop Windows 11 (Python 3.14.3, mcp 2.3.0): 79,5 MB tanpa model, 275,0 MB dengan model lokal bawaan termuat (puncak 324,1 MB). Model dilepas setelah lima menit diam.
+Memori satu proses server stdio setelah 500 fakta, di satu laptop Windows 11 (Python 3.14.3, mcp 2.3.0): 79,5 MB tanpa model, 275,0 MB dengan model lokal bawaan termuat (puncak 324,1 MB). Di satu container Linux x86-64 (Python 3.13.18, 2026-12-02): 75,7 MB tanpa model, 285,9 MB dengan model (puncak 319,8 MB). Model dilepas setelah lima menit diam.
 
 Kecepatan di laptop yang sama, `scripts/bench_scale.py` (korpus sintetis 60 kata, kasus terburuk): satu `remember` sekitar 5 ms pada 1.300 fakta, 15 ms pada 4.300, dan 40 ms pada 16.300; satu `recall` sekitar 5, 10, dan 40 ms. Ini hasil terbaik dari beberapa run; saat mesin sedang sibuk, run yang sama memakan waktu sampai tiga kali lebih lama.
 
@@ -420,7 +430,7 @@ Yang **belum** diverifikasi:
 - Penyebaran mandiri (`deploy/`, backup/restore) belum pernah dijalankan di VPS nyata.
 - Set eval sudah memuat 7 skenario insiden nyata teranonimisasi (target awal sekitar sepuluh); skenario insiden tambahan masih sangat dibutuhkan — lihat [evals/scenarios/incidents/README.md](evals/scenarios/incidents/README.md).
 - Porsi kandidat konflik yang benar-benar diselesaikan agen belum diukur dari pemakaian nyata.
-- RAM di VPS Linux, dan di sistem selain laptop Windows di atas.
+- RAM di VPS Linux sungguhan dan di macOS (yang sudah diukur: laptop Windows 11 dan satu container Linux).
 - Ambang kemiripan model embedding opsional dikalibrasi pada 33 fakta sintetis di satu mesin x86-64. Model selain `multilingual-e5-small` belum diukur.
 - Konkurensi diuji dengan beberapa proses lokal, belum di network drive atau folder sinkronisasi.
 
@@ -445,7 +455,7 @@ src/ingatan/
   mcp/           server MCP (stdio, dan HTTP di http.py)
   cli/           perintah untuk manusia
   integrations/  hook Claude Code dan plugin Hermes
-evals/           harness dan 53 skenario
+evals/           harness dan 57 skenario
 tests/           satu folder per modul
 docs/            desain, PRD, rencana, kontrak, embedding, RAM, panduan setup
 scripts/         pengukuran: RAM, kecepatan, kalibrasi embedding; grafik eval
@@ -503,7 +513,7 @@ Pemetaan tangkap dan suntik ke hook tiap agen (hook Claude Code, antarmuka memor
 
 ## English
 
-**Contents:** [Overview](#en-overview) · [Key features](#en-features) · [Requirements](#en-requirements) · [Installation](#en-installation) · [Quick start](#en-quick-start) · [HTTP mode](#en-http) · [Configuration](#en-configuration) · [The seven tools](#en-tools) · [Tiers and the proposal queue](#en-tiers) · [Fact status](#en-fact-status) · [Forget and its limits](#en-forget) · [CLI](#en-cli) · [Data and privacy](#en-data) · [Measured numbers](#en-numbers) · [Status](#en-status) · [Project structure](#en-structure) · [Development](#en-development) · [Roadmap](#en-roadmap) · [Troubleshooting](#en-troubleshooting) · [License and credits](#en-license)
+**Contents:** [Overview](#en-overview) · [Key features](#en-features) · [Requirements](#en-requirements) · [Installation](#en-installation) · [Quick start](#en-quick-start) · [HTTP mode](#en-http) · [Configuration](#en-configuration) · [The eight tools](#en-tools) · [Tiers and the proposal queue](#en-tiers) · [Fact status](#en-fact-status) · [Forget and its limits](#en-forget) · [CLI](#en-cli) · [Data and privacy](#en-data) · [Measured numbers](#en-numbers) · [Status](#en-status) · [Project structure](#en-structure) · [Development](#en-development) · [Roadmap](#en-roadmap) · [Troubleshooting](#en-troubleshooting) · [License and credits](#en-license)
 
 **Start in three commands:**
 
@@ -537,6 +547,7 @@ It is built for people who use several agents (a general assistant, an SEO agent
 | **Write-then-undo by default** | Shared writes apply immediately and stay undoable via `ingatan undo`; set `require_approval = true` for a manual CLI proposal queue. |
 | **Auditable and reversible** | Every change goes to an append-only log. You can read it, diff it and undo it. |
 | **Forget means gone** | `forget` removes a fact's content down to the bytes in the database file and its WAL file. |
+| **Wrong values stay out** | `retract` withdraws a fact that was never true and keeps it as a tombstone: an agent that reads the same wrong source and tries to save it again is refused, with the reason. |
 | **Secrets are redacted** | Text that looks like an API key, password or token is replaced with `[redacted]` before it is stored. |
 
 The comparison with mem0, Hindsight, Graphiti and claude-mem is in [docs/DESIGN.md](docs/DESIGN.md). It was made by reading their source; nothing was run.
@@ -631,6 +642,7 @@ agent = "claude-code"
 
 [brief]
 token_budget = 1000
+# episode_share = 0.2       # share of the budget facts may give up for one pending episode (0 to 0.5)
 
 # Optional semantic search (off by default). See docs/EMBEDDINGS.md.
 # [embeddings]
@@ -668,7 +680,7 @@ A project `.ingatan.toml` can only **tighten** settings, because a cloned reposi
 
 <a id="en-tools"></a>
 
-### The seven tools
+### The eight tools
 
 | Tool | What it does |
 |---|---|
@@ -677,6 +689,7 @@ A project `.ingatan.toml` can only **tighten** settings, because a cloned reposi
 | `remember(text, ...)` | Saves a fact (`keywords` optional, `category`, `pinned`, `related_to`). An exact repeat of a stored text only refreshes that fact (`dedup=true`); a text that is merely similar is always saved. Returns similar existing facts. |
 | `supersede(old, new)` | Closes the old fact and links it to the new one (applied immediately by default, or queued as a proposal when `require_approval = true`). |
 | `confirm(id, reason)` | Says a doubtful fact is still true and moves its review date forward. A reason is required and logged. |
+| `retract(id, reason)` | Withdraws a fact that was never true. The fact is closed and kept as a tombstone, so a later `remember` of the exact same statement is refused, saying when and why it was withdrawn. Only the user brings it back (`ingatan undo`). A reason is required; who may retract follows `supersede`. |
 | `forget(id)` | Deletes a fact's content for good. Agents can forget `agent`-tier facts only; `business`/`global` require the CLI. |
 | `history(id or entity)` | The change history of a fact, a proposal or an entity. |
 
@@ -744,7 +757,9 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan undo <log_id> [--business NAME]` | Reverse a create, supersede, confirm, approve, link, unlink or pin (not a forget) |
 | `ingatan proposals list`, `approve <id...> \| --all`, `reject <id...> \| --all` | Review, approve, or reject proposals (single or bulk) |
 | `ingatan proposals purge <id...> \| --all [--yes]` | Remove the text of rejected proposals for good, their log copies included |
-| `ingatan forget <fact_id \| n_id> [--yes] [--business NAME]` | Forget a fact of any tier, or one ingested note (`n_<id>`, shown by `ingatan log`); the file on disk is not touched |
+| `ingatan forget <fact_id \| n_id \| e_id> [--yes] [--business NAME]` | Forget a fact of any tier, one ingested note (`n_<id>`, shown by `ingatan log`; the file on disk is not touched), or one captured episode (`e_<id>`) |
+| `ingatan forget <fact_id> --also-episode-in BUSINESS` | For a global fact from another business: also delete its source episode and the other turns there that quote it |
+| `ingatan retract <fact_id> --reason TEXT [--yes] [--agent NAME] [--business NAME]` | Retract a fact of any tier as the user, with no approval queue |
 | `ingatan ingest <path> [--business NAME]` | Read Markdown files into searchable notes (skips `.git`/`.venv`/`node_modules` and links that lead out of the folder). One run writes at most 1,000 changed files; run it again to continue |
 | `ingatan extract [--limit N] [--dry-run] [--documents] [--retry-failed] [--business NAME] [--agent NAME]` | Optional: the model you set under `[llm]` reads pending episodes (or, with `--documents`, ingested notes it has not read yet) and proposes facts. Everything goes to the proposal queue marked `extracted by`; nothing is a fact until you approve it. A text the model failed on three times is left out until you pass `--retry-failed`, and what you rejected is not proposed again |
 | `ingatan import <file.jsonl\|json> [--dry-run] [--business NAME] [--scan-conflicts]` | Bulk-import facts preserving original dates (supports `--dry-run`). Every record is checked before anything is written, and records already imported are skipped, so it is safe to repeat |
@@ -776,30 +791,31 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 ### Measured numbers
 
-Sources: [evals/reports/latest.md](evals/reports/latest.md) (run on 2026-12-02, no LLM, no network) and [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (run on 2026-11-23), [docs/RAM.md](docs/RAM.md) and [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
+Sources: [evals/reports/latest.md](evals/reports/latest.md) (run on 2026-12-02, no LLM, no network) and [evals/reports/latest-semantic.md](evals/reports/latest-semantic.md) (run on 2026-12-02), [docs/RAM.md](docs/RAM.md) and [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md).
 
-The eval contains 53 scenarios in Indonesian (46 pattern-based + 7 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. The local-model column is from a run made before the `usage`, `graph`, and recent incident scenarios were added, and before conflict candidates were ordered by rank fusion (RRF); run `python -m evals --embeddings local` again on a machine that has the model. These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [CHANGELOG.md](CHANGELOG.md).
+The eval contains 57 scenarios in Indonesian (50 pattern-based + 7 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. Both columns were run on the same code. These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [CHANGELOG.md](CHANGELOG.md).
 
 | Metric | Default (FTS5 only) | With the local model | First-guess target |
 |---|---|---|---|
-| Scenarios | 53: 52 pass, 1 skipped | 46: 46 pass | none |
-| recall@5 | 100.0% over 58 checks | 100.0% over 53 checks | over 80% |
-| Stale rate | 0.0% over 81 recall checks | 0.0% over 74 recall checks | under 5% |
-| Leak rate | 0.0% (0 of 114 results) | 0.0% (0 of 111 results) | 0 |
-| Tokens per brief | mean 77, max 243 over 21 briefs | mean 65, max 260 over 20 briefs | about 1,000 |
+| Scenarios | 57: 56 pass, 1 skipped | 57: 56 pass, 1 xfail | none |
+| recall@5 | 100.0% over 62 checks | 100.0% over 64 checks | over 80% |
+| Stale rate | 0.0% over 88 recall checks | 0.0% over 90 recall checks | under 5% |
+| Leak rate | 0.0% (0 of 128 results) | 0.0% (0 of 146 results) | 0 |
+| Tokens per brief | mean 76, max 243 over 22 briefs | mean 76, max 243 over 22 briefs | about 1,000 |
 
 Code checks, run on 2026-12-02 on Linux with Python 3.13 (the commands are under [Development](#en-development)):
 
 | Check | Result |
 |---|---|
-| Tests (`pytest`) | 1,778 pass, 5 skipped (all five need the local embedding model) |
+| Tests (`pytest`) | 1,880 pass, 5 skipped (all five need the local embedding model; with it, all five pass) |
 | Lint and format (`ruff check`, `ruff format --check`) | clean |
 | Type check (`pyright`) | 0 errors, 0 warnings |
-| Evals (`python -m evals`) | 52 pass, 1 skipped, 0 fail; 0 network attempts |
+| Evals (`python -m evals`) | 56 pass, 1 skipped, 0 fail; 0 network attempts |
+| Evals with the local model (`--embeddings local`) | 56 pass, 1 xfail, 0 fail |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/eval-scenarios-dark.svg">
-  <img src="assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category. All pass: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, graph 1. Skipped: semantic 1.">
+  <img src="assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category. All pass: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, accent 1, filter 1, graph 1, ranking 1, retract 1. Skipped: semantic 1.">
 </picture>
 
 <details>
@@ -819,24 +835,28 @@ Code checks, run on 2026-12-02 on Linux with Python 3.13 (the commands are under
 | supersede | 3 | 3 | 0 | 3 | 0 |
 | usage | 3 | 2 | 1 | 3 | 0 |
 | noise | 2 | 1 | 1 | 2 | 0 |
+| accent | 1 | 1 | 0 | 1 | 0 |
+| filter | 1 | 1 | 0 | 1 | 0 |
 | graph | 1 | 1 | 0 | 1 | 0 |
+| ranking | 1 | 1 | 0 | 1 | 0 |
+| retract | 1 | 1 | 0 | 1 | 0 |
 | semantic | 1 | 1 | 0 | 0 | 1 |
-| **Total** | **53** | **46** | **7** | **52** | **1** |
+| **Total** | **57** | **50** | **7** | **56** | **1** |
 
 </details>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/eval-briefs-dark.svg">
-  <img src="assets/eval-briefs-light.svg" width="720" alt="Bar chart of each brief's size as a share of its token budget. The three briefs with tight budgets use 81%, 77% and 52% of them; the other 18 use under 16% of a 1,000-token budget. None is over budget.">
+  <img src="assets/eval-briefs-light.svg" width="720" alt="Bar chart of each brief's size as a share of its token budget. The three briefs with tight budgets use 81%, 77% and 52% of them; the other 19 use under 16% of a 1,000-token budget. None is over budget.">
 </picture>
 
 The figures for each brief (tokens and budget) are in the *Briefs measured* table of [evals/reports/latest.md](evals/reports/latest.md). Both charts are drawn by `scripts/render_eval_charts.py` from that report; a test fails when a chart falls behind it.
 
 The optional fact extraction (`ingatan extract`) is **not measured yet**: `python -m evals.extraction` counts how much of what a model extracts is correct, how much is wrong, and how much is not on the list of answers (true or invented: the judge cannot tell), on 7 cases with a known answer, but it needs the model you configure under `[llm]`. Until there is a report in `evals/reports/latest-extraction.md`, this README states no figure for it.
 
-Every scenario that was run passes in both modes (the local-model column does not yet include the seven `usage`, `graph`, and recent incident scenarios added since), so these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
+Every scenario passes in both modes except one marked *xfail* for model runs only: in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly (the model limit recorded in [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
 
-Memory of one stdio server process after 500 facts, on one Windows 11 laptop (Python 3.14.3, mcp 2.3.0): 79.5 MB without a model, 275.0 MB with the default local model loaded (peak 324.1 MB). The model is unloaded after five idle minutes.
+Memory of one stdio server process after 500 facts, on one Windows 11 laptop (Python 3.14.3, mcp 2.3.0): 79.5 MB without a model, 275.0 MB with the default local model loaded (peak 324.1 MB). On one Linux x86-64 container (Python 3.13.18, 2026-12-02): 75.7 MB without a model, 285.9 MB with it (peak 319.8 MB). The model is unloaded after five idle minutes.
 
 Speed on the same laptop, `scripts/bench_scale.py` (a synthetic 60-word corpus, a hard case): one `remember` takes about 5 ms at 1,300 facts, 15 ms at 4,300 and 40 ms at 16,300; one `recall` about 5, 10 and 40 ms. These are the better of repeated runs; on a busy machine the same run took up to three times as long.
 
@@ -855,7 +875,7 @@ What is **not** verified yet:
 - Self-host deployment (`deploy/`, backup/restore) has not run on a real VPS.
 - The eval set currently has 7 anonymized real-incident scenarios (against an initial target of about ten); additional real incidents are still wanted — see [evals/scenarios/incidents/README.md](evals/scenarios/incidents/README.md).
 - The share of conflict candidates that agents actually resolve has not been measured from real use.
-- RAM on a Linux VPS, and on any system other than the Windows laptop above.
+- RAM on a real Linux VPS and on macOS (measured so far: a Windows 11 laptop and one Linux container).
 - The similarity cut-offs of the optional embedding model were calibrated on 33 synthetic facts on one x86-64 machine. No model other than `multilingual-e5-small` has been measured.
 - Concurrency is tested with several local processes, not on network drives or synced folders.
 
@@ -880,7 +900,7 @@ src/ingatan/
   mcp/           MCP server (stdio, and HTTP in http.py)
   cli/           commands for humans
   integrations/  Claude Code hooks and the Hermes plugin
-evals/           harness and 53 scenarios
+evals/           harness and 57 scenarios
 tests/           one folder per module
 docs/            design, PRD, plan, contract, embeddings, RAM, setup guides
 scripts/         measurements: RAM, speed, embedding calibration; eval charts

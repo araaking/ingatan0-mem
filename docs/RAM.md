@@ -93,3 +93,5 @@ standard library: `K32GetProcessMemoryInfo` on Windows, `/proc/<pid>/status` on 
 - Linux, including the 7.7 GB VPS: **not measured yet.** Run the two commands above there
   and commit the rows. OQ-19 (the threshold) stays open until then.
 - macOS: not measured.
+| 2026-12-02 | Linux 6.18.44-fc-v1098 (x86_64) | 3.13.18 | 2.3.0 | none | 500 | 71.5 | 75.7 | 75.7 |
+| 2026-12-02 | Linux 6.18.44-fc-v1098 (x86_64) | 3.13.18 | 2.3.0 | local (default model) | 500 | 71.5 | 285.9 | 319.8 |

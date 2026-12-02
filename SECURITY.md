@@ -92,8 +92,12 @@ Ingatan stores private memory, so these are treated as security problems:
   `ingatan forget n_<id>` (or until its file changes and is ingested again).
   Undigested captured turns are deleted 30 days after capture. Forgetting a
   global fact deletes the captured turn it came from only when that turn is in
-  the business the CLI is opened for: a turn in another business's file is left
-  there.
+  the business the CLI is opened for; a turn in another business's file is left
+  there unless you add `--also-episode-in BUSINESS` (which also deletes the turns
+  there that quote the fact), or delete it later with
+  `ingatan forget e_<id> --business BUSINESS`. A retracted fact keeps its text
+  and reason in the file, because the fact is its own tombstone, until it is
+  forgotten.
 
 ## Supported versions
 
