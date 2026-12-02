@@ -88,6 +88,10 @@ def model_label(cfg: LlmConfig) -> str:
 
 
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    # Python 3.10 has no 308 handler, so a 308 would surface as a plain HTTP error: refuse
+    # it like the others, with the same message, on every version.
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
     def redirect_request(
         self,
         req: urllib.request.Request,

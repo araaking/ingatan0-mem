@@ -379,6 +379,9 @@ class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
     `_validate_remote_url` never saw (plain http to a public host, say).
     """
 
+    # Python 3.10 has no 308 handler: refuse a 308 the same way on every version.
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
     def redirect_request(
         self,
         req: urllib.request.Request,

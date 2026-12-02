@@ -271,7 +271,8 @@ def test_a_redirect_is_refused_and_the_key_goes_nowhere_else(
     monkeypatch: pytest.MonkeyPatch, code: int
 ) -> None:
     monkeypatch.setenv("MY_LLM_KEY", "sk-test-redirect-123")
-    with _serve(lambda handler: handler.answer(_OK), host="127.0.0.2") as other:
+    # Another server on its own port stands for another host: macOS has no 127.0.0.2.
+    with _serve(lambda handler: handler.answer(_OK)) as other:
         location = f"{other.base}/steal?token=abc"
 
         def redirect(handler: _Handler) -> None:

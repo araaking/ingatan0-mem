@@ -260,7 +260,10 @@ def test_a_link_to_a_file_outside_the_folder_is_not_followed(ctx: Context, tmp_p
     (private / "credentials").write_text("[default]\nzzrahasiaprivatzz\n", encoding="utf-8")
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "README.md").symlink_to(private / "credentials")
+    try:
+        (repo / "README.md").symlink_to(private / "credentials")
+    except OSError:  # Windows without the right to create links
+        pytest.skip("cannot create symbolic links here")
     (repo / "dangling.md").symlink_to(tmp_path / "tidak-ada.md")
     (repo / "docs.md").write_text("# Dokumen\nisi dokumen\n", encoding="utf-8")
     (repo / "alias.md").symlink_to(repo / "docs.md")  # inside the folder: fine
@@ -276,7 +279,7 @@ def test_a_link_to_a_file_outside_the_folder_is_not_followed(ctx: Context, tmp_p
 def test_a_fifo_is_skipped_without_waiting_for_a_writer(ctx: Context, tmp_path: Path) -> None:
     folder = tmp_path / "docs"
     folder.mkdir()
-    os.mkfifo(folder / "pipa.md")
+    os.mkfifo(folder / "pipa.md")  # pyright: ignore[reportAttributeAccessIssue]
     (folder / "biasa.md").write_text("# Biasa\nisi\n", encoding="utf-8")
     report = ingest_path(ctx, folder)
     assert [(Path(s.path).name, s.reason) for s in report.skipped] == [
