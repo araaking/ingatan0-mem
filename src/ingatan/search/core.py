@@ -19,6 +19,7 @@ from ingatan.search.aliases import expand_query_with_aliases
 from ingatan.search.stopwords import (
     CONFLICT_NOISE_WORDS,
     STOPWORDS,
+    distinct_dated_snapshots,
     extract_content_tokens,
     extract_identifier_phrases,
     extract_resource_ids,
@@ -30,6 +31,7 @@ __all__ = [
     "NoteHit",
     "RecallResult",
     "is_valid_sql",
+    "open_conflict_ids",
     "recall",
     "similar_facts",
     "status_of",
@@ -55,6 +57,33 @@ EXPANDED_WEIGHT = 0.25
 # default review interval, so a fact starts to lose ground about when it is due for review.
 RECENCY_BOOST = 0.04
 RECENCY_HALF_LIFE_DAYS = 30.0
+# Usage: a fact that `recall` returned often and recently gains up to USAGE_BOOST. The score
+# is multiplied by 1 + USAGE_BOOST * often * recent, where `often` is
+# 1 - 0.5 ** (use_count / USAGE_COUNT_SATURATION) and `recent` is
+# 0.5 ** (days_since_last_used / USAGE_HALF_LIFE_DAYS). A fact never recalled keeps its score.
+#
+# What the 1% bound gives. It is smaller than the gap between two neighbouring ranks of one
+# signal among the first forty (1/100 against 1/101), so within a single signal usage cannot
+# reorder two facts. Fused scores of facts that several signals rank differently can be
+# closer than 1%, and there usage decides: that is what it is for, and it is why the bound
+# is no larger. The count saturates (five recalls give half the effect, twenty give 94%) and
+# the effect halves every 30 days without use, because `recall` itself raises the count:
+# without both, what was returned once would be returned more and more.
+#
+# What keeps a popular wrong value down. A fact named by an unresolved conflict pair gets no
+# boost at all: its popularity is exactly what is in doubt. That, and not the bound, is what
+# puts a newer fact ahead of the much recalled one it corrects. Where the two were never
+# paired (no shared entity, or `check_conflicts=False`), the older one can still lead a
+# fact that is only a few days younger: freshness separates two volatile facts by less than
+# 1% until they are about twelve days apart, and stable facts not at all.
+#
+# Measured with `python -m evals` without an embedding model (48 scenarios, 2026-11-23):
+# `usage-02-pemakaian-memecah-seri` passes (xfail before), `usage-01-fakta-populer-yang-salah`
+# still passes (through the conflict rule), no other scenario changes, recall@5 100.0% over
+# 55 checks. Not run with a model.
+USAGE_BOOST = 0.01
+USAGE_HALF_LIFE_DAYS = 30.0
+USAGE_COUNT_SATURATION = 5
 # A lexical hit this far below the best hit of its own index and file is a weak tail hit.
 LEXICAL_TAIL_RATIO = 0.25
 NOTE_TAIL_RATIO = 0.35
@@ -64,11 +93,20 @@ PHRASE_WEIGHT = 1.0
 ALIAS_WEIGHT = 0.85
 # Semantic embedding similarity weight in RRF (strong enough to surface synonym-only matches).
 SEMANTIC_WEIGHT = 1.5
+# Query-term coverage weight in RRF scale: ensures a fact matching most specific query tokens
+# outranks older facts that only match one or two common words plus generic signals.
+COVERAGE_WEIGHT = 1.5
+# Gentle discount for volatile facts whose `review_after` has passed (`check first`) when
+# competing against fresh valid facts. Never hides an overdue fact when it is the best match.
+OVERDUE_FACTOR = 0.94
 # Gentle tie-breaking boost for pinned facts, rules, and procedures.
 ROLE_BOOST = 0.25 / (RRF_K + 1)
 # Default maximum number of document excerpts and 1-hop related facts returned alongside hits.
 DEFAULT_NOTES_LIMIT = 2
 MAX_RELATED = 3
+# How many links away a related fact may be. Two reaches the fact behind a neighbour (an
+# order, its vendor, the vendor's closing day); more would return what nobody asked about.
+MAX_HOPS = 2
 
 # Conflict detection tuning (prevents false positives on generic entities and noisy overlaps).
 GENERIC_ENTITY_MIN_FACTS = 10
@@ -275,12 +313,14 @@ def _bm25_scores(
     return scores
 
 
-def _entity_count(entities: list[str], query: str) -> int:
+def _entity_count(entities: list[str], query: str, *, exclude: frozenset[str] = frozenset()) -> int:
     lowered = query.casefold()
     count = 0
     for entity in entities:
         name = entity.casefold().strip()
-        if name and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", lowered):
+        if not name or name in exclude:
+            continue
+        if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", lowered):
             count += 1
     return count
 
@@ -361,31 +401,102 @@ def _freshness_factor(row: sqlite3.Row, reference: datetime) -> float:
     return 1.0 + RECENCY_BOOST * (freshness - 0.5)
 
 
+def _usage_factor(row: sqlite3.Row, reference: datetime) -> float:
+    """Score multiplier between 1 and 1 + USAGE_BOOST (see the constants). Never used: 1."""
+    count = int(row["use_count"] or 0)
+    last_used = row["last_used"]
+    if count <= 0 or not last_used:
+        return 1.0
+    try:
+        used = timeutil.parse(str(last_used))
+    except ValidationError:
+        return 1.0
+    idle_days = max(0.0, (reference - used).total_seconds() / 86400.0)
+    often = 1.0 - 0.5 ** (count / USAGE_COUNT_SATURATION)
+    recent = 0.5 ** (idle_days / USAGE_HALF_LIFE_DAYS)
+    return 1.0 + USAGE_BOOST * often * recent
+
+
+def _open_conflict_ids(ctx: Context) -> set[str]:
+    """Every fact whose status would say `possible conflict`, found in one pass.
+
+    The rule of `_in_open_conflict`: an unresolved pair counts for a fact only while the
+    other fact of the pair is still valid and visible to the caller. Pairs live in the
+    business file; the facts they name may be in either file.
+    """
+    pairs = [
+        (str(row["fact_a"]), str(row["fact_b"]))
+        for row in ctx.business.execute(
+            "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL"
+        )
+    ]
+    if not pairs:
+        return set()
+    named = json.dumps(sorted({fact_id for pair in pairs for fact_id in pair}))
+    live: set[str] = set()
+    for conn in ctx.connections():
+        live.update(
+            str(row["id"])
+            for row in conn.execute(
+                "SELECT id FROM facts WHERE id IN (SELECT value FROM json_each(:ids)) "
+                f"AND {is_valid_sql()} AND {ctx.visible_sql(conn)}",
+                {"ids": named, "now": _now(), **ctx.params},
+            )
+        )
+    # Both must be live: a fact the caller cannot see is never named, not even here.
+    return {fact_id for pair in pairs if live.issuperset(pair) for fact_id in pair}
+
+
+open_conflict_ids = _open_conflict_ids
+
+
 def _row_blob(row: sqlite3.Row) -> str:
     ents = " ".join(_json_list(row["entities"]))
     kws = " ".join(_json_list(row["keywords"]))
     return f"{row['text']} {ents} {kws}".casefold()
 
 
-def _matched_term_count(blob: str, terms: Sequence[str], extra: Sequence[str]) -> int:
-    """Count distinct query tokens matched in `blob` (exact word or trigram/root substring)."""
+def _term_coverage(
+    blob: str, terms: Sequence[str], extra: Sequence[str]
+) -> tuple[int, int, set[int]]:
+    """Return `(exact_hits, root_only_hits, matched_indices)` for `terms` against `blob`."""
     words = {w.casefold() for w in _WORD.findall(blob)}
-    hits = 0
-    for tok in terms:
+    exact_hits = 0
+    root_hits = 0
+    matched: set[int] = set()
+    for idx, tok in enumerate(terms):
         low = tok.casefold()
         if low in words or (len(low) >= MIN_TRIGRAM_LENGTH and low in blob):
-            hits += 1
+            exact_hits += 1
+            matched.add(idx)
             continue
         for root in stem_id.candidates(low):
             if root in words or (len(root) >= MIN_TRIGRAM_LENGTH and root in blob):
-                hits += 1
+                root_hits += 1
+                matched.add(idx)
                 break
-    if hits == 0 and extra:
+    if exact_hits == 0 and root_hits == 0 and extra:
         for root in extra:
             if root in words or (len(root) >= MIN_TRIGRAM_LENGTH and root in blob):
-                hits += 1
+                root_hits += 1
                 break
-    return hits
+    return exact_hits, root_hits, matched
+
+
+def _matched_term_count(blob: str, terms: Sequence[str], extra: Sequence[str]) -> int:
+    """Count distinct query tokens matched in `blob` (exact word or trigram/root substring)."""
+    exact_hits, root_hits, _ = _term_coverage(blob, terms, extra)
+    return exact_hits + root_hits
+
+
+def _neighbor_ids(ctx: Context, fact_id: str) -> list[str]:
+    """The facts linked to `fact_id` in either direction, in the order they were linked."""
+    rows = ctx.business.execute(
+        "SELECT CASE WHEN src_id = :id THEN dst_id ELSE src_id END AS other "
+        "FROM edges WHERE src_id = :id OR dst_id = :id ORDER BY id ASC",
+        {"id": fact_id},
+    ).fetchall()
+    return [str(row["other"]) for row in rows]
 
 
 def _related_hits(
@@ -397,40 +508,39 @@ def _related_hits(
     as_of: str | None = None,
     limit: int = MAX_RELATED,
 ) -> list[FactHit]:
-    """1-hop traversal over `edges` for valid visible facts linked to the top `hits`."""
+    """Valid visible facts linked to the top `hits`, up to `MAX_HOPS` links away.
+
+    Breadth first: every direct neighbour comes before anything behind it, so a second hop
+    is shown only in the room the first hop leaves under `limit`. A fact that is closed, or
+    that the caller cannot see, is not shown and is not walked through either: nothing is
+    reached by way of a fact one may not read.
+    """
     if not hits or limit <= 0:
         return []
     seen = {h.id for h in hits}
-    neighbor_ids: list[str] = []
-    for hit in hits:
-        rows = ctx.business.execute(
-            "SELECT CASE WHEN src_id = :id THEN dst_id ELSE src_id END AS other "
-            "FROM edges WHERE src_id = :id OR dst_id = :id ORDER BY id ASC",
-            {"id": hit.id},
-        ).fetchall()
-        for r in rows:
-            other = str(r["other"])
-            if other not in seen:
-                seen.add(other)
-                neighbor_ids.append(other)
-                if len(neighbor_ids) >= limit * 2:
-                    break
-        if len(neighbor_ids) >= limit * 2:
-            break
-    if not neighbor_ids:
-        return []
     related: list[FactHit] = []
-    for fid in neighbor_ids:
-        for conn in ctx.connections():
-            row = conn.execute(
-                f"SELECT f.* FROM facts f WHERE f.id = :id AND {validity_sql} "
-                f"AND {ctx.visible_sql(conn, alias='f')}",
-                {"id": fid, "now": time_param, **ctx.params},
-            ).fetchone()
-            if row is not None:
-                related.append(_hit(ctx, _Candidate(row, conn), as_of=as_of))
-                break
-        if len(related) >= limit:
+    frontier = [h.id for h in hits]
+    for _hop in range(MAX_HOPS):
+        reached: list[str] = []
+        for fact_id in frontier:
+            for other in _neighbor_ids(ctx, fact_id):
+                if other in seen:
+                    continue
+                seen.add(other)
+                for conn in ctx.connections():
+                    row = conn.execute(
+                        f"SELECT f.* FROM facts f WHERE f.id = :id AND {validity_sql} "
+                        f"AND {ctx.visible_sql(conn, alias='f')}",
+                        {"id": other, "now": time_param, **ctx.params},
+                    ).fetchone()
+                    if row is not None:
+                        related.append(_hit(ctx, _Candidate(row, conn), as_of=as_of))
+                        reached.append(other)
+                        break
+                if len(related) >= limit:
+                    return related
+        frontier = reached
+        if not frontier:
             break
     return related
 
@@ -447,7 +557,7 @@ def recall(
     category: str | None = None,
     include_related: bool = True,
 ) -> RecallResult:
-    """Facts (both files, visibility applied), document notes, and 1-hop related facts."""
+    """Facts (both files, visibility applied), document notes, and related facts."""
     if category is not None and category not in CATEGORIES:
         raise ValidationError(
             f"Unknown category '{category}'. Use one of: {', '.join(CATEGORIES)}."
@@ -555,26 +665,46 @@ def recall(
         for fact_id, rank in _competition_ranks(sem_scores).items():
             scores[fact_id] += SEMANTIC_WEIGHT / (RRF_K + rank)
 
-    # A signal adds nothing for a fact it did not match, so an entity match lifts a fact
-    # above an otherwise equal one.
+    # A signal adds nothing for a fact it did not match, so a specific entity match lifts a
+    # fact above an otherwise equal one. Scope/generic entities (business name, agent name,
+    # or entities appearing in >= 35% of facts) are excluded so old facts carrying the business
+    # name do not outrank newer exact matches that omit it.
+    total_valid = _valid_fact_count(ctx) if pool else 0
+    generic_ents = (
+        frozenset(_generic_entities(ctx, total_valid, time_param)) if pool else frozenset()
+    )
     expanded_query = f"{query} {' '.join(alias_phrases)}" if alias_phrases else query
     entity_counts: dict[str, float] = {}
     for fact_id, cand in pool.items():
-        count = _entity_count(_json_list(cand.row["entities"]), expanded_query)
+        count = _entity_count(
+            _json_list(cand.row["entities"]), expanded_query, exclude=generic_ents
+        )
         if count:
             entity_counts[fact_id] = float(count)
     for fact_id, rank in _competition_ranks(entity_counts).items():
         scores[fact_id] += 1.0 / (RRF_K + rank)
 
+    # Precompute query-term coverage against every candidate once (used for ranking & noise gate).
+    target_terms = non_noise or tokens
+    blobs: dict[str, str] = {}
+    specific_counts: dict[str, int] = {}
+    matched_indices_by_fact: dict[str, set[int]] = {}
+    for fact_id, cand in pool.items():
+        blob = _row_blob(cand.row)
+        blobs[fact_id] = blob
+        exact_spec, root_spec, matched_idx = _term_coverage(blob, target_terms, extra)
+        specific_counts[fact_id] = exact_spec + root_spec
+        matched_indices_by_fact[fact_id] = matched_idx
+        if target_terms:
+            cov = (exact_spec + EXPANDED_WEIGHT * root_spec) / len(target_terms)
+            scores[fact_id] += COVERAGE_WEIGHT * cov / (RRF_K + 1)
+
     # Filter out noise-only hits on multi-term queries (preserving semantic & alias hits).
     if pool and len(tokens) >= 3 and non_noise:
         kept: dict[str, _Candidate] = {}
-        term_hits: dict[str, int] = {}
         for fact_id, cand in pool.items():
-            blob = _row_blob(cand.row)
-            specific_hits = _matched_term_count(blob, non_noise, extra)
-            all_hits = _matched_term_count(blob, tokens, extra)
-            term_hits[fact_id] = specific_hits
+            specific_hits = specific_counts[fact_id]
+            all_hits = _matched_term_count(blobs[fact_id], tokens, extra)
             if (
                 specific_hits >= 1
                 or all_hits >= 2
@@ -586,14 +716,32 @@ def recall(
             ):
                 kept[fact_id] = cand
         pool = kept
+        # Off-topic collision gate on non-trivial stores: if a 3+ specific-word query only
+        # matched ONE single token anywhere in the entire store (e.g. "resep rendang padang"
+        # colliding only on "resep") with no entity, phrase, alias, or semantic match, drop it.
+        if pool and len(non_noise) >= 3 and total_valid >= 8:
+            has_strong_signal = any(
+                fid in entity_counts
+                or fid in phrase_bm
+                or fid in sem_scores
+                or fid in alias_word_bm
+                or fid in alias_tri_bm
+                for fid in pool
+            )
+            if not has_strong_signal:
+                all_matched: set[int] = set()
+                for fid in pool:
+                    all_matched.update(matched_indices_by_fact.get(fid, ()))
+                if len(all_matched) <= 1:
+                    pool = {}
         # When the store is non-trivial, drop weak single-term tail hits: those far below
         # the best hit of their own index and file, with nothing else speaking for them.
-        if len(pool) > 1 and _valid_fact_count(ctx) >= 8:
+        if len(pool) > 1 and total_valid >= 8:
             pool = {
                 fid: cand
                 for fid, cand in pool.items()
                 if (
-                    term_hits.get(fid, 0) >= 2
+                    specific_counts.get(fid, 0) >= 2
                     or fid in entity_counts
                     or fid in phrase_bm
                     or fid in sem_scores
@@ -619,10 +767,27 @@ def recall(
         if is_pinned or cat in ("rule", "procedure"):
             scores[fact_id] += ROLE_BOOST
 
-    # Freshness: a bounded boost from the age of a volatile fact (see RECENCY_BOOST).
+    # Freshness: a bounded boost from the age of a volatile fact (see RECENCY_BOOST), plus a
+    # gentle discount when a volatile fact is past its review date (`check first`).
     reference = timeutil.parse(time_param)
     for fact_id, cand in pool.items():
         scores[fact_id] *= _freshness_factor(cand.row, reference)
+        if (
+            resolved_as_of is None
+            and cand.row["kind"] == "volatile"
+            and cand.row["review_after"] is not None
+            and cand.row["review_after"] < time_param
+        ):
+            scores[fact_id] *= OVERDUE_FACTOR
+
+    # Usage: a bounded boost for what was recalled often and recently (see USAGE_BOOST). Not
+    # for a look into the past, where today's usage says nothing, and not for a fact whose
+    # truth is in doubt.
+    if resolved_as_of is None and any(int(c.row["use_count"] or 0) > 0 for c in pool.values()):
+        doubted = _open_conflict_ids(ctx)
+        for fact_id, cand in pool.items():
+            if fact_id not in doubted:
+                scores[fact_id] *= _usage_factor(cand.row, reference)
 
     # ISO strings sort as text, so map them to ordinals for the tie-break below.
     stamps = sorted({c.row["valid_from"] for c in pool.values()})
@@ -715,17 +880,30 @@ def _notes(
 
     # Drop noise-only notes on multi-term queries and weak tail notes on non-trivial note stores.
     kept_ids = list(rows)
+    note_total = int(conn.execute("SELECT count(*) FROM notes").fetchone()[0])
     if len(tokens) >= 3 and non_noise:
-        kept_ids = [
-            nid
-            for nid in kept_ids
-            if nid in sem_note_ids
-            or _matched_term_count(
+        note_matched: dict[int, set[int]] = {}
+        filtered: list[int] = []
+        for nid in kept_ids:
+            exact_n, root_n, idx_n = _term_coverage(
                 f"{rows[nid]['heading']} {rows[nid]['text']}".casefold(), non_noise, extra
             )
-            >= 1
-        ]
-    note_total = int(conn.execute("SELECT count(*) FROM notes").fetchone()[0])
+            note_matched[nid] = idx_n
+            if nid in sem_note_ids or (exact_n + root_n) >= 1:
+                filtered.append(nid)
+        kept_ids = filtered
+        if (
+            kept_ids
+            and len(non_noise) >= 3
+            and note_total >= 4
+            and not alias_tokens
+            and not any(nid in sem_note_ids for nid in kept_ids)
+        ):
+            covered: set[int] = set()
+            for nid in kept_ids:
+                covered.update(note_matched.get(nid, ()))
+            if len(covered) <= 1:
+                kept_ids = []
     if len(kept_ids) > 1 and note_total >= 4 and strength:
         kept_ids = [
             nid
@@ -843,6 +1021,7 @@ def similar_facts(
     exclude_id: str | None = None,
     linked_ids: Sequence[str] = (),
     query_vec: Sequence[float] | None = None,
+    kind: str = "volatile",
     limit: int = 3,
 ) -> list[FactHit]:
     """Valid visible facts that share an entity (or strong semantic meaning) and overlap in topic.
@@ -940,6 +1119,16 @@ def similar_facts(
             and cand_res_ids
             and new_res_ids.isdisjoint(cand_res_ids)
             and ratio_all < 0.75
+        ):
+            continue
+
+        # Guard: two volatile snapshots/logs explicitly dated to different calendar dates or
+        # weeks (e.g. "Update 28 Nov" vs "Update 12 Nov", "Worklog W47" vs "W46") are separate
+        # time-series observations, not contradictions.
+        if (
+            kind == "volatile"
+            and row["kind"] == "volatile"
+            and distinct_dated_snapshots(text, str(row["text"]))
         ):
             continue
 
