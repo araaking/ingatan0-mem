@@ -156,6 +156,14 @@ class _Run:
         )
         if "key" in d:
             self.refs[d["key"]] = _Ref(result.fact_id, result.proposal_id, d["text"], actor)
+        if d.get("expect_not_saved"):
+            saved = result.fact_id or result.proposal_id
+            if saved is not None:
+                self.fail(
+                    step, f"expected the statement to be refused, but it was saved as {saved}"
+                )
+            self.log.append(f"  remember -> {saved or 'not saved (withdrawn before)'}")
+            return
         self.log.append(f"  remember {d.get('key', '')} -> {result.fact_id or result.proposal_id}")
 
     def _op_supersede(self, step: Step) -> None:
@@ -179,6 +187,18 @@ class _Run:
 
         reason = re.sub(r"\{(\w+)\}", sub, d["reason"])
         self.driver.confirm(self.actor(step), self.fact_id(d["key"]), reason)
+
+    def _op_retract(self, step: Step) -> None:
+        d = step.data
+        fact_id = self.fact_id(d["key"])
+        proposal_id = self.driver.retract(
+            self.actor(step), fact_id, d["reason"], by_user=bool(d.get("by_user", False))
+        )
+        if "as" in d and proposal_id is not None:
+            self.refs[d["as"]] = _Ref(None, proposal_id, self.refs[d["key"]].text, self.actor(step))
+        elif "as" in d:
+            raise _Stop(f"retract did not queue a proposal, so '{d['as']}' has no id")
+        self.log.append(f"  retract {d['key']} -> {proposal_id or 'retracted'}")
 
     def _op_forget(self, step: Step) -> None:
         d = step.data
@@ -279,7 +299,10 @@ class _Run:
                 problems.append(
                     f"LEAK: {hit.id} ({seen.reason}) was returned to {actor.business}/{actor.agent}"
                 )
-            if seen.closed and hit.status not in ("superseded", "expired"):
+            # A retracted fact is shown as `retracted` and as nothing else; any other closed
+            # fact as `superseded` or `expired`.
+            closed_ok = ("retracted",) if seen.retracted else ("superseded", "expired")
+            if seen.closed and hit.status not in closed_ok:
                 stale = True
                 problems.append(
                     f"STALE: closed fact {self.name_of(hit.id)} returned as '{hit.status}'"

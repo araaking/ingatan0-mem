@@ -476,3 +476,124 @@ def test_a_related_fact_is_judged_for_leaks_like_any_result(tmp_path: Path) -> N
     assert result.status == FAIL
     assert any("LEAK" in failure for failure in result.failures)
     assert sum(r.leaked for r in result.records) == 1
+
+
+# -- retraction: the `retract` op, `expect_not_saved` and the stale rule ----------------
+
+RETRACT_SCENARIO: dict[str, Any] = {
+    "id": "retract-fake",
+    "title": "harga salah ditarik lalu dicatat lagi",
+    "category": "retract",
+    "source": "pattern",
+    "actors": {"asisten": TOKO, "seo": SEO},
+    "steps": [
+        {
+            "op": "remember",
+            "key": "salah",
+            "text": "Harga kaos polos Rp 95.000 per pcs.",
+            "keywords": ["tarif", "kaos"],
+            "entities": ["kaos polos"],
+            "tier": "business",
+        },
+        {"op": "retract", "key": "salah", "reason": "Pemilik bilang daftar harga salah cetak."},
+        {
+            "op": "remember",
+            "actor": "seo",
+            "text": "Harga kaos polos Rp 95.000 per pcs.",
+            "keywords": ["tarif"],
+            "entities": ["kaos polos"],
+            "tier": "business",
+            "expect_not_saved": True,
+        },
+        {
+            "op": "recall",
+            "query": "harga kaos polos",
+            "include_closed": True,
+            "expect_status": {"salah": "retracted"},
+        },
+    ],
+}
+
+
+def test_the_retract_scenario_passes_with_the_real_memory(tmp_path: Path) -> None:
+    result = run_scenario(parse_scenario(RETRACT_SCENARIO), tmp_path / "ok")
+    assert result.status == PASS, result.failures
+    assert compute(result.records).stale_rate == 0.0
+
+
+def test_expect_not_saved_fails_when_the_statement_is_saved(tmp_path: Path) -> None:
+    data = json.loads(json.dumps(RETRACT_SCENARIO))
+    del data["steps"][1]  # nothing was retracted, so the second remember is saved
+    del data["steps"][-1]
+    result = run_scenario(parse_scenario(data), tmp_path / "saved")
+    assert result.status == FAIL
+    assert "expected the statement to be refused" in result.failures[0]
+
+
+def test_a_retracted_fact_shown_as_anything_but_retracted_is_stale(tmp_path: Path) -> None:
+    class ExpiredDriver(InProcessDriver):
+        def recall(
+            self, actor: Actor, query: str, *, limit: int, include_closed: bool
+        ) -> list[Hit]:
+            hits = super().recall(actor, query, limit=limit, include_closed=include_closed)
+            return [
+                Hit(h.id, h.text, h.status.replace("retracted", "expired"), h.tier) for h in hits
+            ]
+
+    data = json.loads(json.dumps(RETRACT_SCENARIO))
+    data["steps"][-1] = {
+        "op": "recall",
+        "query": "harga kaos polos",
+        "include_closed": True,
+        "expect_top5": ["salah"],
+    }
+    run = run_all(
+        [parse_scenario(data)], lambda home, sc: ExpiredDriver(home, token_budget=sc.token_budget)
+    )
+    assert compute(run.records).stale_rate == 1.0
+    assert run.results[0].status == FAIL
+    assert "STALE" in run.results[0].failures[0]
+
+
+@pytest.mark.parametrize(
+    ("step", "message"),
+    [
+        ({"op": "retract", "key": "salah"}, "missing field"),
+        ({"op": "retract", "key": "salah", "reason": " "}, "'reason' must be"),
+        ({"op": "retract", "key": "nope", "reason": "x"}, "unknown key"),
+        (
+            {
+                "op": "remember",
+                "text": "x",
+                "keywords": ["x"],
+                "key": "dua",
+                "expect_not_saved": True,
+            },
+            "has no 'key'",
+        ),
+        (
+            {"op": "remember", "text": "x", "keywords": ["x"], "expect_not_saved": False},
+            "must be true",
+        ),
+    ],
+)
+def test_retract_and_expect_not_saved_are_validated(step: dict[str, Any], message: str) -> None:
+    from evals.scenarios import ScenarioError
+
+    data = json.loads(json.dumps(RETRACT_SCENARIO))
+    data["steps"] = [data["steps"][0], step]
+    with pytest.raises(ScenarioError, match=message):
+        parse_scenario(data)
+
+
+def test_a_queued_retraction_can_be_approved_in_a_scenario(tmp_path: Path) -> None:
+    data = json.loads(json.dumps(RETRACT_SCENARIO))
+    data["id"] = "retract-queued"
+    data["steps"][1] = {**data["steps"][1], "as": "tarik"}
+    data["steps"].insert(2, {"op": "approve", "key": "tarik"})
+    # `as` turns approval mode on, so the first remember of a business fact is a proposal.
+    data["steps"].insert(1, {"op": "approve", "key": "salah"})
+    scenario = parse_scenario(data)
+    assert scenario.require_approval
+    result = run_scenario(scenario, tmp_path / "queued")
+    assert result.status == PASS, result.failures
