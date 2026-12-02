@@ -25,8 +25,8 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 </div>
 
 > [!WARNING]
-> **Pre-release.** Ingatan is not on PyPI yet. Core MCP stdio usage has been exercised in real sessions, while Claude Code hooks, the Hermes memory-provider plugin, and HTTP mode are not yet verified end to end. Read [Status](#en-status) before you rely on it.<br>
-> **Pra-rilis.** Ingatan belum ada di PyPI. Pemakaian inti MCP stdio sudah dijalankan di sesi nyata, sedangkan hook Claude Code, plugin memory-provider Hermes, dan mode HTTP belum diverifikasi ujung-ke-ujung. Baca [Status](#id-status) sebelum mengandalkannya.
+> **Pre-release.** Ingatan is not on PyPI yet. Core MCP stdio usage has been exercised in real sessions; Claude Code hooks, the Hermes memory-provider plugin, and HTTP behind a reverse proxy or private network are not yet verified end to end (a local loopback socket round-trip is tested). Read [Status](#en-status) before you rely on it.<br>
+> **Pra-rilis.** Ingatan belum ada di PyPI. Pemakaian inti MCP stdio sudah dijalankan di sesi nyata; hook Claude Code, plugin memory-provider Hermes, dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (putaran socket loopback lokal sudah teruji). Baca [Status](#id-status) sebelum mengandalkannya.
 
 ## Architecture · Arsitektur
 
@@ -158,7 +158,7 @@ Untuk Claude Code, bentuk singkatnya:
 claude mcp add --scope project ingatan -- ingatan serve
 ```
 
-Kedua panduan menandai mana yang sudah dan belum diverifikasi.
+Kedua panduan menandai mana yang sudah dan belum diverifikasi, ditambah `docs/setup-codex.md`.
 
 Begitu tersambung, agen memakai tool seperti ini:
 
@@ -364,7 +364,10 @@ Yang **belum** diverifikasi:
 - Belum pernah berjalan di sesi Claude Code sungguhan. Hook dan pengaturan MCP ditulis dari dokumentasi Claude Code dan diuji dengan masukan simulasi.
 - Plugin Hermes belum pernah dimuat oleh Hermes sungguhan. Plugin ditulis dari dokumentasi upstream dan plugin pihak ketiga.
 - Belum ada di PyPI. Workflow rilis baru berfungsi setelah trusted publisher PyPI dikonfigurasi.
-- CI (test, lint, type check, eval, dan instalasi wheel di Windows, macOS, Linux) sudah ditulis tetapi belum pernah berjalan di GitHub.
+- CI (test, lint, type check, eval, dan instalasi wheel di Windows, macOS, Linux) berjalan di GitHub; push terakhir ke `main` hijau. Proteksi branch bisa di-bypass saat push langsung ke `main`, jadi rapor CI bukan penahan otomatis.
+- Mode HTTP di balik reverse proxy/balik jaringan privat (Tailscale, WireGuard) dan oleh klien nyata belum diverifikasi ujung-ke-ujung; putaran MCP lewat socket loopback lokal sudah teruji otomatis.
+- Panduan Codex ditulis mengikuti pola klien MCP umum; belum dijalankan terhadap Codex nyata.
+- Penyebaran mandiri (`deploy/`, backup/restore) belum pernah dijalankan di VPS nyata.
 - Set eval sudah memuat 7 skenario insiden nyata teranonimisasi (target awal sekitar sepuluh); skenario insiden tambahan masih sangat dibutuhkan — lihat [evals/scenarios/incidents/README.md](evals/scenarios/incidents/README.md).
 - Porsi kandidat konflik yang benar-benar diselesaikan agen belum diukur dari pemakaian nyata.
 - RAM di VPS Linux, dan di sistem selain laptop Windows di atas.
@@ -539,7 +542,7 @@ For Claude Code the short form is:
 claude mcp add --scope project ingatan -- ingatan serve
 ```
 
-Both guides mark what has and has not been verified.
+All three guides mark what has and has not been verified.
 
 Once connected, an agent uses the tools like this:
 
@@ -745,7 +748,10 @@ What is **not** verified yet:
 - No run inside a real Claude Code session. The hooks and the MCP setup are written from the Claude Code documentation and tested with simulated input.
 - The Hermes plugin has never been loaded by a real Hermes. It is written from upstream docs and third-party plugins.
 - Not on PyPI. The release workflow only works after a PyPI trusted publisher is configured.
-- CI (tests, lint, type check, evals, and a wheel install on Windows, macOS and Linux) is written but has not run on GitHub yet.
+- CI (tests, lint, type check, evals, and a wheel install on Windows, macOS and Linux) runs on GitHub; recent pushes to `main` are green. Branch protection can be bypassed on direct pushes to `main`, so the CI report is not an automatic gate.
+- HTTP behind a reverse proxy or private network (Tailscale, WireGuard) and via a real client is not yet verified end to end; a local loopback socket round-trip is automated.
+- The Codex guide follows generic MCP-client patterns; it has not run against a real Codex.
+- Self-host deployment (`deploy/`, backup/restore) has not run on a real VPS.
 - The eval set currently has 7 anonymized real-incident scenarios (against an initial target of about ten); additional real incidents are still wanted — see [evals/scenarios/incidents/README.md](evals/scenarios/incidents/README.md).
 - The share of conflict candidates that agents actually resolve has not been measured from real use.
 - RAM on a Linux VPS, and on any system other than the Windows laptop above.
