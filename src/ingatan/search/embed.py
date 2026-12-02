@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import array
 import dataclasses
+import ipaddress
 import json
 import math
 import os
@@ -27,6 +28,7 @@ import sqlite3
 import struct
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
@@ -36,7 +38,8 @@ from typing import Any, TypeVar
 from ingatan import timeutil
 from ingatan.db import transaction
 from ingatan.errors import IngatanError
-from ingatan.scope import Context, EmbeddingConfig
+from ingatan.redact import redact
+from ingatan.scope import Context, EmbeddingConfig, validate_api_base
 from ingatan.search import local, shared
 
 __all__ = [
@@ -301,9 +304,47 @@ def unload_local_models() -> int:
     return local.unload()
 
 
+# Maximum bytes accepted from a remote embedding endpoint (a single vector JSON).
+_MAX_REMOTE_RESPONSE_BYTES = 1_000_000
+
+
+def _validate_remote_url(url: str) -> None:
+    """Defence in depth: never POST credentials/text over plain http to a public host.
+
+    Used even when a config was constructed without going through
+    `scope.parse_embeddings` (e.g. directly in code or tests).
+    """
+    parsed = urllib.parse.urlparse(url)
+    if parsed.username is not None or parsed.password is not None:
+        raise IngatanError("Embedding endpoint must not contain credentials.")
+    host = (parsed.hostname or "").casefold()
+    try:
+        addr = ipaddress.ip_address(host) if host else None
+    except ValueError:
+        addr = None
+    loopback_or_private = (
+        bool(addr and (addr.is_loopback or addr.is_private)) or host == "localhost"
+    )
+    if parsed.scheme == "https":
+        return
+    if parsed.scheme == "http" and loopback_or_private:
+        return
+    raise IngatanError(
+        f"Refusing to send embedding text/keys to {parsed.scheme or 'no-scheme'} endpoint "
+        f"{host!r}: use https, except http to a loopback/private address."
+    )
+
+
+def _validate_model_name(model_name: str) -> str:
+    if any(part in model_name for part in ("..", "?", "#", "\\", "\n", "\r")):
+        raise IngatanError(f"Invalid embedding model name {model_name!r}.")
+    return model_name
+
+
 def _http_post_json(
     url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float
 ) -> dict[str, Any]:
+    _validate_remote_url(url)
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -312,8 +353,13 @@ def _http_post_json(
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8")
-    parsed = json.loads(raw)
+        try:
+            raw = resp.read(_MAX_REMOTE_RESPONSE_BYTES + 1)
+        except TypeError:  # test doubles that accept no length argument
+            raw = resp.read()
+        if len(raw) > _MAX_REMOTE_RESPONSE_BYTES:
+            raise IngatanError("Remote embedding endpoint returned an oversized response.")
+    parsed = json.loads(raw.decode("utf-8"))
     return parsed if isinstance(parsed, dict) else {}
 
 
@@ -353,7 +399,10 @@ def _embed_local_batch(
 def _embed_ollama(
     cfg: EmbeddingConfig, model_name: str, text: str, *, is_query: bool
 ) -> list[float] | None:
-    base = (cfg.api_base or DEFAULT_BASES["ollama"]).rstrip("/")
+    model_name = _validate_model_name(model_name)
+    base = (
+        validate_api_base(cfg.api_base or DEFAULT_BASES["ollama"]) or DEFAULT_BASES["ollama"]
+    ).rstrip("/")
     prepared = _apply_model_prefix(model_name, text, is_query=is_query)
     data = _http_post_json(
         f"{base}/api/embed", {"model": model_name, "input": prepared}, {}, cfg.timeout
@@ -368,7 +417,10 @@ def _embed_ollama(
 
 
 def _embed_openai(cfg: EmbeddingConfig, model_name: str, text: str) -> list[float] | None:
-    base = (cfg.api_base or DEFAULT_BASES["openai"]).rstrip("/")
+    model_name = _validate_model_name(model_name)
+    base = (
+        validate_api_base(cfg.api_base or DEFAULT_BASES["openai"]) or DEFAULT_BASES["openai"]
+    ).rstrip("/")
     key_env = cfg.api_key_env or DEFAULT_KEY_ENVS["openai"]
     api_key = (os.environ.get(key_env) or "").strip()
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -386,12 +438,17 @@ def _embed_openai(cfg: EmbeddingConfig, model_name: str, text: str) -> list[floa
 def _embed_gemini(
     cfg: EmbeddingConfig, model_name: str, text: str, *, is_query: bool
 ) -> list[float] | None:
-    base = (cfg.api_base or DEFAULT_BASES["gemini"]).rstrip("/")
+    model_name = _validate_model_name(model_name)
+    base = (
+        validate_api_base(cfg.api_base or DEFAULT_BASES["gemini"]) or DEFAULT_BASES["gemini"]
+    ).rstrip("/")
     key_env = cfg.api_key_env or DEFAULT_KEY_ENVS["gemini"]
     api_key = (os.environ.get(key_env) or "").strip()
     if not api_key:
         return None
     full_model = model_name if model_name.startswith("models/") else f"models/{model_name}"
+    # Quote each path segment so a model name can never inject a query string or traversal.
+    quoted_model = "/".join(urllib.parse.quote(part, safe="") for part in full_model.split("/"))
     payload: dict[str, Any] = {
         "model": full_model,
         "content": {"parts": [{"text": text}]},
@@ -399,7 +456,7 @@ def _embed_gemini(
     }
     # The key travels in a header, not in the URL: URLs end up in logs and error messages.
     data = _http_post_json(
-        f"{base}/{full_model}:embedContent", payload, {"x-goog-api-key": api_key}, cfg.timeout
+        f"{base}/{quoted_model}:embedContent", payload, {"x-goog-api-key": api_key}, cfg.timeout
     )
     emb = data.get("embedding")
     if isinstance(emb, dict):
@@ -415,14 +472,18 @@ def _embed_raw(cfg: EmbeddingConfig, text: str, *, is_query: bool) -> list[float
     model_name = effective_model(cfg)
     if not model_name:
         return None
+    # Local provider never leaves the machine. Anything else is remote: redact
+    # secrets from the text before it is POSTed (queries in particular reach
+    # recall unredacted, unlike fact text which is cleaned at write time).
+    send_text = text if cfg.provider == "local" else redact(text)
     if cfg.provider == "local":
-        return _embed_local_batch(cfg, model_name, [text], is_query=is_query)[0]
+        return _embed_local_batch(cfg, model_name, [send_text], is_query=is_query)[0]
     if cfg.provider == "ollama":
-        return _embed_ollama(cfg, model_name, text, is_query=is_query)
+        return _embed_ollama(cfg, model_name, send_text, is_query=is_query)
     if cfg.provider == "openai":
-        return _embed_openai(cfg, model_name, text)
+        return _embed_openai(cfg, model_name, send_text)
     if cfg.provider == "gemini":
-        return _embed_gemini(cfg, model_name, text, is_query=is_query)
+        return _embed_gemini(cfg, model_name, send_text, is_query=is_query)
     return None
 
 
@@ -439,11 +500,17 @@ _EMBED_ERRORS = (
 
 
 def embed_text(cfg: EmbeddingConfig, text: str, *, is_query: bool = False) -> list[float] | None:
-    """Compute an L2-normalized embedding vector, returning `None` on any failure."""
+    """Compute an L2-normalized embedding vector, returning `None` on any failure.
+
+    Remote providers receive redacted text only (see `_embed_raw`); the query
+    cache key uses the same form, so a secret query is never kept in memory in
+    clear text.
+    """
     if not is_enabled(cfg) or not text.strip():
         return None
     model_name = effective_model(cfg)
-    cache_key = (id(_embed_raw), cfg.provider, model_name, text)
+    cache_text = text if cfg.provider == "local" else redact(text)
+    cache_key = (id(_embed_raw), cfg.provider, model_name, cache_text)
     if is_query:
         with _state_lock:
             cached = _query_cache.get(cache_key)

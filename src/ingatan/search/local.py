@@ -19,11 +19,13 @@ import gc
 import hashlib
 import http.client
 import importlib.util
+import ipaddress
 import os
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -216,6 +218,31 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _check_download_url(url: str) -> None:
+    """Model downloads require https, except http to a loopback address (local mirror/tests)."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        # Accessing .port forces validation of a malformed port/bracket.
+        _ = parsed.port
+        host = (parsed.hostname or "").casefold()
+    except ValueError as exc:
+        raise IngatanError(f"Could not download from {url!r}: malformed URL ({exc}).") from exc
+    if parsed.username is not None or parsed.password is not None:
+        raise IngatanError(f"Refusing to download from {url!r}: URL must not contain credentials.")
+    try:
+        addr = ipaddress.ip_address(host) if host else None
+    except ValueError:
+        addr = None
+    is_loopback = host == "localhost" or bool(addr and addr.is_loopback)
+    if parsed.scheme == "https":
+        return
+    if parsed.scheme == "http" and is_loopback:
+        return
+    if parsed.scheme not in ("http", "https"):
+        raise IngatanError(f"Refusing to download from {url!r}: not an http(s) address.")
+    raise IngatanError(f"Refusing to download from {url!r}: use https, except http to loopback.")
+
+
 def _download(
     spec: ModelFile,
     url: str,
@@ -223,8 +250,7 @@ def _download(
     timeout: float,
     progress: Callable[[ModelFile, int], None] | None,
 ) -> None:
-    if not url.startswith(("https://", "http://")):
-        raise IngatanError(f"Refusing to download from {url!r}: not an http(s) address.")
+    _check_download_url(url)
     part = target.with_name(target.name + ".part")
     digest = hashlib.sha256()
     received = 0

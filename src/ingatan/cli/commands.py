@@ -9,6 +9,7 @@ as that agent. The visibility filter itself is never weakened.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import importlib
 import json
@@ -1531,8 +1532,12 @@ def _log_hook_failure(event: str, exc: BaseException) -> None:
         line = redact(f"hook {event}: {message}").replace("\r", " ").replace("\n", " ")
         folder = data_home()
         folder.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            folder.chmod(0o700)
         with (folder / "capture-errors.log").open("a", encoding="utf-8") as handle:
             handle.write(f"{iso(now())}\t{line}\n")
+        with contextlib.suppress(OSError):
+            (folder / "capture-errors.log").chmod(0o600)
     except Exception:  # the hook must stay silent whatever happens
         pass
 

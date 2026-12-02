@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import os
 import re
 import sqlite3
 import sys
+import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +50,8 @@ __all__ = [
     "resolve_allowed_businesses",
     "resolve_scope",
     "validate_agent",
+    "validate_api_base",
+    "validate_api_key_env",
     "validate_business",
     "visible_sql",
 ]
@@ -229,12 +233,71 @@ def _parse_approval(
     return False
 
 
+def validate_api_base(value: str) -> str:
+    """Validate a remote embedding `api_base` URL.
+
+    Only `https` is allowed, except `http` to a loopback/private address
+    (for a local Ollama server). Credentials in the URL are refused, so a key
+    can never be smuggled inside the base URL.
+    """
+    text = value.strip()
+    if not text:
+        return ""
+    parsed = urllib.parse.urlparse(text)
+    if parsed.username is not None or parsed.password is not None:
+        raise ConfigError("[embeddings] api_base must not contain credentials.")
+    if not parsed.hostname:
+        raise ConfigError("[embeddings] api_base must be an absolute http(s) URL.")
+    host = parsed.hostname.casefold()
+    is_loopback = host in ("localhost",) or _is_loopback_or_private(host)
+    if parsed.scheme == "https":
+        return text
+    if parsed.scheme == "http" and is_loopback:
+        return text
+    raise ConfigError(
+        "[embeddings] api_base must use https, except http to a loopback or "
+        f"private address (local Ollama). Got {value!r}. "
+        "Set it in <INGATAN_HOME>/config.toml or INGATAN_EMBED_API_BASE, "
+        "not in a project .ingatan.toml."
+    )
+
+
+def _is_loopback_or_private(host: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return bool(addr.is_loopback or addr.is_private)
+
+
+_ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def validate_api_key_env(value: str) -> str:
+    """Validate an embedding `api_key_env` name (an environment variable name)."""
+    text = value.strip()
+    if not text:
+        return ""
+    if not _ENV_NAME_PATTERN.match(text):
+        raise ConfigError(
+            f"[embeddings] api_key_env must be a valid environment variable name, got {value!r}."
+        )
+    return text
+
+
 def parse_embeddings(
     source: Mapping[str, str],
     project_cfg: Mapping[str, Any],
     home_cfg: Mapping[str, Any],
 ) -> EmbeddingConfig:
-    """Resolve `[embeddings]` config: env > `.ingatan.toml` > `<home>/config.toml` > default."""
+    """Resolve `[embeddings]` config: env > `.ingatan.toml` > `<home>/config.toml` > default.
+
+    Security: `api_base` and `api_key_env` are the trust boundary for where API
+    keys and fact/query text leave the machine. A project `.ingatan.toml` can
+    be attacker-controlled when a repository is opened, so those two settings
+    are taken only from the environment or from `<home>/config.toml`, never
+    from the project file. Other settings keep env > project > home order.
+    """
     home_sec = home_cfg.get("embeddings")
     proj_sec = project_cfg.get("embeddings")
     merged: dict[str, Any] = {}
@@ -242,6 +305,7 @@ def parse_embeddings(
         merged.update(home_sec)  # pyright: ignore[reportUnknownArgumentType]
     if isinstance(proj_sec, dict):
         merged.update(proj_sec)  # pyright: ignore[reportUnknownArgumentType]
+    home_map: dict[str, Any] = dict(home_sec) if isinstance(home_sec, dict) else {}
 
     def pick_str(key: str, env_name: str) -> str:
         from_env = (source.get(env_name) or "").strip()
@@ -250,14 +314,21 @@ def parse_embeddings(
         val = merged.get(key)
         return val.strip() if isinstance(val, str) else ""
 
+    def pick_trusted(key: str, env_name: str) -> str:
+        from_env = (source.get(env_name) or "").strip()
+        if from_env:
+            return from_env
+        val = home_map.get(key)
+        return val.strip() if isinstance(val, str) else ""
+
     provider = (pick_str("provider", "INGATAN_EMBED_PROVIDER") or "none").casefold()
     if provider not in EMBED_PROVIDERS:
         raise ConfigError(
             f"Unknown embeddings provider {provider!r}. Use one of: {', '.join(EMBED_PROVIDERS)}."
         )
     model = pick_str("model", "INGATAN_EMBED_MODEL")
-    api_base = pick_str("api_base", "INGATAN_EMBED_API_BASE")
-    api_key_env = pick_str("api_key_env", "INGATAN_EMBED_API_KEY_ENV")
+    api_base = validate_api_base(pick_trusted("api_base", "INGATAN_EMBED_API_BASE"))
+    api_key_env = validate_api_key_env(pick_trusted("api_key_env", "INGATAN_EMBED_API_KEY_ENV"))
     raw_timeout = merged.get("timeout", 15.0)
     if (
         isinstance(raw_timeout, bool)
@@ -582,6 +653,8 @@ def open_context(scope: Scope) -> Context:
     business_name = validate_business(scope.business)
     validate_agent(scope.agent)
     scope.home.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        scope.home.chmod(0o700)
     business = db.connect(db_path(scope.home, business_name))
     try:
         glob = db.connect(db_path(scope.home, GLOBAL_NAME))

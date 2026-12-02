@@ -164,6 +164,18 @@ def test_a_server_with_no_tokens_lets_nobody_in(ingatan_home: Path) -> None:
     assert run_async(go()).status_code == 401
 
 
+def test_failed_auth_is_throttled(ingatan_home: Path) -> None:
+    tokens.add(ingatan_home, "kopi", "claude-mac")
+
+    async def go() -> list[int]:
+        async with serving(ingatan_home) as client:
+            return [(await client.post("/mcp", json={"x": 1})).status_code for _ in range(35)]
+
+    codes = run_async(go())
+    assert codes[:30] == [401] * 30
+    assert codes[30] == 429
+
+
 def test_healthz_answers_without_a_token_and_says_nothing_else(ingatan_home: Path) -> None:
     tokens.add(ingatan_home, "kopi", "claude-mac")
 

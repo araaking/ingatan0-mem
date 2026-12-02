@@ -13,6 +13,7 @@ MCP server uses.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import os
@@ -191,9 +192,13 @@ class IngatanProvider(_Base):
 
             home = scope.home if scope is not None else data_home()
             home.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError):
+                home.chmod(0o700)
             message = redact(f"hermes {where}: {type(exc).__name__}: {exc}").replace("\n", " ")
             with (home / "capture-errors.log").open("a", encoding="utf-8") as handle:
                 handle.write(f"{timeutil.iso(timeutil.now())}\t{message}\n")
+            with contextlib.suppress(OSError):
+                (home / "capture-errors.log").chmod(0o600)
         except Exception:
             pass
 

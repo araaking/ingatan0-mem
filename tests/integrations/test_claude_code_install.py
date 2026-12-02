@@ -48,7 +48,7 @@ def test_claude_code_change_keeps_other_servers(tmp_path: Path) -> None:
     assert data["mcpServers"]["other"] == {"command": "other-server", "args": []}
     assert data["mcpServers"]["ingatan"] == ENTRY
     # The file's own indentation is kept, so the diff shows only what is added.
-    assert '\n    "mcpServers": {\n' in change.after
+    assert '    "mcpServers": {' in change.after.replace("\r\n", "\n")
 
 
 def test_a_file_without_servers_gains_the_key(tmp_path: Path) -> None:

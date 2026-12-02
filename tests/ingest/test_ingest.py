@@ -203,6 +203,22 @@ def test_brief_never_shows_notes(ctx: Context, tmp_path: Path) -> None:
     assert "zzcatatanunikzz" not in brief.build(ctx)
 
 
+def test_reingest_scrubs_the_old_notes_audit_copy(ctx: Context, tmp_path: Path) -> None:
+    doc = tmp_path / "toko.md"
+    doc.write_text("# Harga\nzzoldtextzz\n", encoding="utf-8")
+    ingest_path(ctx, doc)
+    old_logs = ctx.business.execute("SELECT change FROM log WHERE fact_id LIKE 'n_%'").fetchall()
+    assert old_logs and any("zzoldtextzz" in (r["change"] or "") for r in old_logs)
+    doc.write_text("# Harga\nzznewtextzz\n", encoding="utf-8")
+    ingest_path(ctx, doc)
+    remaining = " ".join(
+        (r["change"] or "")
+        for r in ctx.business.execute("SELECT change FROM log WHERE fact_id LIKE 'n_%'").fetchall()
+    )
+    assert "zzoldtextzz" not in remaining
+    assert "zznewtextzz" in remaining
+
+
 class TestSplitSections:
     def test_hash_lines_in_fenced_code_are_not_headings(self) -> None:
         md = "# Atas\nteks\n```bash\n# komentar shell\necho hi\n```\nlanjut\n## Bawah\nisi\n"

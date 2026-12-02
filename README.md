@@ -343,8 +343,8 @@ Eval berisi 53 skenario berbahasa Indonesia (46 berbasis pola + 7 skenario insid
 | Skenario | 53: 52 lulus, 1 dilewati | 46: 46 lulus | tidak ada |
 | recall@5 | 100,0% dari 58 pemeriksaan | 100,0% dari 53 pemeriksaan | di atas 80% |
 | Stale rate | 0,0% dari 81 pemeriksaan recall | 0,0% dari 74 pemeriksaan recall | di bawah 5% |
-| Leak rate | 0,0% (0 dari 117 hasil) | 0,0% (0 dari 111 hasil) | 0 |
-| Token per brief | rata-rata 68, maksimum 256 dari 21 brief | rata-rata 65, maksimum 260 dari 20 brief | sekitar 1.000 |
+| Leak rate | 0,0% (0 dari 114 hasil) | 0,0% (0 dari 111 hasil) | 0 |
+| Token per brief | rata-rata 77, maksimum 243 dari 21 brief | rata-rata 65, maksimum 260 dari 20 brief | sekitar 1.000 |
 
 Ekstraksi fakta opsional (`ingatan extract`) **belum diukur**: `python -m evals.extraction` menghitung berapa bagian dari fakta hasil ekstraksi yang benar, berapa yang salah, dan berapa yang tidak ada di daftar jawaban (bisa benar, bisa karangan: penilainya tidak bisa membedakan), pada 7 kasus dengan jawaban yang sudah diketahui, tetapi butuh model yang kamu atur di `[llm]`. Sampai ada laporan di `evals/reports/latest-extraction.md`, README ini tidak menyebut angka apa pun untuknya.
 
@@ -723,8 +723,8 @@ The eval contains 53 scenarios in Indonesian (46 pattern-based + 7 anonymized in
 | Scenarios | 53: 52 pass, 1 skipped | 46: 46 pass | none |
 | recall@5 | 100.0% over 58 checks | 100.0% over 53 checks | over 80% |
 | Stale rate | 0.0% over 81 recall checks | 0.0% over 74 recall checks | under 5% |
-| Leak rate | 0.0% (0 of 117 results) | 0.0% (0 of 111 results) | 0 |
-| Tokens per brief | mean 68, max 256 over 21 briefs | mean 65, max 260 over 20 briefs | about 1,000 |
+| Leak rate | 0.0% (0 of 114 results) | 0.0% (0 of 111 results) | 0 |
+| Tokens per brief | mean 77, max 243 over 21 briefs | mean 65, max 260 over 20 briefs | about 1,000 |
 
 The optional fact extraction (`ingatan extract`) is **not measured yet**: `python -m evals.extraction` counts how much of what a model extracts is correct, how much is wrong, and how much is not on the list of answers (true or invented: the judge cannot tell), on 7 cases with a known answer, but it needs the model you configure under `[llm]`. Until there is a report in `evals/reports/latest-extraction.md`, this README states no figure for it.
 

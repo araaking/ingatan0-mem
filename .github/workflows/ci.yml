@@ -19,7 +19,7 @@ jobs:
         with:
           enable-cache: true
       - name: Install
-        run: uv sync --python ${{ matrix.python-version }}
+        run: uv sync --locked --python ${{ matrix.python-version }}
       - name: Ruff lint
         run: uv run ruff check .
       - name: Ruff format
