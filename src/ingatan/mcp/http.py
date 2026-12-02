@@ -130,9 +130,11 @@ class _ScopeServer:
 class HTTPApp:
     """The ASGI application. Use `async with app.lifespan():` when you drive it yourself."""
 
-    # Defence in depth against token guessing: 30 failed auth attempts per
-    # client IP per minute gets 429. Tokens are 256-bit, so this is a brake,
-    # not the lock.
+    # Defence in depth against token guessing: after 30 failed auth attempts per client IP
+    # per minute, further requests without a valid token get 429. Tokens are 256-bit, so
+    # this is a brake, not the lock. A valid token is never throttled: otherwise anyone who
+    # shares the client's IP (a web page posting to 127.0.0.1, every client behind one
+    # proxy) could lock that client out.
     MAX_FAILED_AUTH_PER_MINUTE = 30
     DRAIN_TIMEOUT_SECONDS = 10.0
 
@@ -142,6 +144,7 @@ class HTTPApp:
         self._servers: dict[tuple[str, str], _ScopeServer] = {}
         self._lock: asyncio.Lock | None = None
         self._failed_auth: dict[str, list[float]] = {}
+        self._last_config_error: str | None = None
 
     # ---- lifecycle ---------------------------------------------------------------------
 
@@ -162,7 +165,7 @@ class HTTPApp:
                 server.stop.set()
             await asyncio.gather(*(s.task for s in servers), return_exceptions=True)
             for server in servers:
-                server.context.close()
+                await asyncio.to_thread(server.context.close)
             unload_local_models()
 
     async def _lifespan_protocol(self, receive: Receive, send: Send) -> None:
@@ -184,7 +187,10 @@ class HTTPApp:
             await asyncio.wait_for(server.idle.wait(), timeout=self.DRAIN_TIMEOUT_SECONDS)
         server.stop.set()
         await asyncio.gather(server.task, return_exceptions=True)
-        server.context.close()
+        # `close` waits for the context lock, which a tool call still running in a worker
+        # thread holds (a slow remote embedding, say). Off the event loop, so that wait does
+        # not stop every other request of every scope.
+        await asyncio.to_thread(server.context.close)
 
     async def _get_or_start(self, scope: Scope, *, acquire: bool) -> _ScopeServer:
         key = (scope.business, scope.agent)
@@ -231,7 +237,8 @@ class HTTPApp:
 
     async def _start(self, scope: Scope) -> _ScopeServer:
         # `check_same_thread=False` + `context.lock` allow tool execution off the event loop.
-        context = open_context(scope)
+        # Opening runs the migrations and may wait on a busy file: off the event loop too.
+        context = await asyncio.to_thread(open_context, scope)
         if scope.embeddings.defer:
             backfill.notify(scope)  # catch up on what an earlier run left queued
         stop = asyncio.Event()
@@ -293,7 +300,10 @@ class HTTPApp:
         now = time.monotonic()
         ip = self._client_ip(scope)
         attempts = [t for t in self._failed_auth.get(ip, []) if now - t < 60.0]
-        self._failed_auth[ip] = attempts
+        if attempts:
+            self._failed_auth[ip] = attempts
+        else:
+            self._failed_auth.pop(ip, None)
         return len(attempts) >= self.MAX_FAILED_AUTH_PER_MINUTE
 
     def _note_failed_auth(self, scope: ASGIScope) -> None:
@@ -317,16 +327,24 @@ class HTTPApp:
         if path != MCP_PATH:
             await _respond(send, 404, {"error": "not found"})
             return
-        if self._throttled(scope):
-            await _respond(send, 429, {"error": "too many failed attempts"})
-            return
         raw = _bearer_token(scope)
-        who = self.tokens.lookup(raw) if raw is not None else None
+        try:
+            who = self.tokens.lookup(raw) if raw is not None else None
+        except ConfigError as exc:
+            # The token is valid; the data folder's config.toml is not. Tell the operator
+            # (once per distinct error), and the client only that the service is down.
+            self._report_config_error(exc)
+            await _respond(send, 503, {"error": "service unavailable"})
+            return
         if who is None:
+            if self._throttled(scope):
+                await _respond(send, 429, {"error": "too many failed attempts"})
+                return
             self._note_failed_auth(scope)
             await self._evict_revoked_scopes()
             await _unauthorized(send)
             return
+        self._last_config_error = None
         try:
             server = await self._acquire_server(who)
         except (IngatanError, sqlite3.Error):
@@ -337,6 +355,11 @@ class HTTPApp:
             await server.manager.handle_request(scope, receive, send)
         finally:
             self._release_server(server)
+
+    def _report_config_error(self, exc: ConfigError) -> None:
+        if exc.message != self._last_config_error:
+            self._last_config_error = exc.message
+            print(f"ingatan: {exc.message}", file=sys.stderr)
 
     async def _evict_revoked_scopes(self) -> None:
         """Close cached scope servers whose `(business, agent)` no longer has any valid token."""
