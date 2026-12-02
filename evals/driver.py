@@ -74,6 +74,7 @@ class MemoryDriver(Protocol):
         tier: str,
         kind: str | None,
         review_after: str | None,
+        category: str = "fact",
     ) -> Remembered: ...
 
     def supersede(self, actor: Actor, old_id: str, new_id: str) -> str | None:
@@ -164,6 +165,7 @@ class InProcessDriver:
         tier: str,
         kind: str | None,
         review_after: str | None,
+        category: str = "fact",
     ) -> Remembered:
         result = facts.remember(
             self.ctx(actor),
@@ -173,6 +175,7 @@ class InProcessDriver:
             tier=tier,
             kind=kind,
             review_after=review_after,
+            category=category,
         )
         if self.embeddings_enabled and self.embeddings.defer:
             # A server's background worker does this a moment after `remember` returns.
@@ -197,7 +200,22 @@ class InProcessDriver:
         proposals.reject(self.ctx(actor), proposal_id)
 
     def recall(self, actor: Actor, query: str, *, limit: int, include_closed: bool) -> list[Hit]:
-        result = search.recall(self.ctx(actor), query, limit=limit, include_closed=include_closed)
+        return self.recall_in_category(
+            actor, query, limit=limit, include_closed=include_closed, category=None
+        )
+
+    def recall_in_category(
+        self, actor: Actor, query: str, *, limit: int, include_closed: bool, category: str | None
+    ) -> list[Hit]:
+        """`recall` with its category filter. Optional for a driver: the runner calls it only
+        for a step that sets `category`, and fails that step when the driver lacks it."""
+        result = search.recall(
+            self.ctx(actor),
+            query,
+            limit=limit,
+            include_closed=include_closed,
+            category=category,
+        )
         self.last_related = [Hit(h.id, h.text, h.status, h.tier) for h in result.related]
         return [Hit(h.id, h.text, h.status, h.tier) for h in result.facts]
 

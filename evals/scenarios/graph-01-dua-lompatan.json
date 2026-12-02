@@ -3,6 +3,7 @@
   "title": "Jawaban ada dua tautan jauhnya: pesanan, vendor yang mencetaknya, lalu hari tutup vendor itu",
   "category": "graph",
   "source": "pattern",
+  "xfail_embeddings": "Dengan model E5 lokal, 'Kaos sablon dicetak oleh toko-b.' mendapat kemiripan 0,84 dengan pertanyaan 'pesanan besar minggu ini', di atas recall_floor 0,83, jadi muncul sebagai hasil langsung (lewat makna), bukan hanya sebagai fakta terkait. Ini batas E5 yang dicatat di docs/EMBEDDINGS.md (fakta yang tidak sejalan pun skornya tinggi); recall_floor hanya boleh diubah dengan angka dari scripts/calibrate_embeddings.py. Tanpa model skenario ini lulus.",
   "actors": {
     "asisten": {
       "business": "tokoku",

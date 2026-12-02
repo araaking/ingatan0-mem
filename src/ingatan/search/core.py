@@ -74,16 +74,20 @@ RECENCY_HALF_LIFE_DAYS = 30.0
 # without both, what was returned once would be returned more and more.
 #
 # What keeps a popular wrong value down. A fact named by an unresolved conflict pair gets no
-# boost at all: its popularity is exactly what is in doubt. That, and not the bound, is what
-# puts a newer fact ahead of the much recalled one it corrects. Where the two were never
-# paired (no shared entity, or `check_conflicts=False`), the older one can still lead a
-# fact that is only a few days younger: freshness separates two volatile facts by less than
-# 1% until they are about twelve days apart, and stable facts not at all.
+# boost at all: its popularity is exactly what is in doubt. And when both facts of such a
+# pair are among the results, the newer one is placed ahead of the older one, whatever their
+# scores (`_newer_of_a_pair_first`): without a model the withheld boost was enough, but a
+# semantic score a hair closer to the old value put it first again. Where the two were
+# never paired (no shared entity, or `check_conflicts=False`), the older one can still lead
+# a fact that is only a few days younger: freshness separates two volatile facts by less
+# than 1% until they are about twelve days apart, and stable facts not at all.
 #
 # Measured with `python -m evals` without an embedding model (48 scenarios, 2026-11-23):
 # `usage-02-pemakaian-memecah-seri` passes (xfail before), `usage-01-fakta-populer-yang-salah`
 # still passes (through the conflict rule), no other scenario changes, recall@5 100.0% over
-# 55 checks. Not run with a model.
+# 55 checks. With the local model (`--embeddings local`, 56 scenarios, 2026-12-02)
+# `usage-01` failed (the old value first) until the newer fact of a pair was put first; with
+# that rule it passes in both modes and no other scenario changes.
 USAGE_BOOST = 0.01
 USAGE_HALF_LIFE_DAYS = 30.0
 USAGE_COUNT_SATURATION = 5
@@ -876,6 +880,8 @@ def recall(
 
     # Ties on score fall back to the newest fact, then the id.
     ordered = sorted(pool, key=lambda i: (-round(scores[i], 12), -recency[i], i))[:limit]
+    if doubted:
+        ordered = _newer_of_a_pair_first(ctx, ordered, pool, doubted)
     for fact_id in ordered:
         pool[fact_id].score = scores[fact_id]
     hits = [_hit(ctx, pool[i], as_of=resolved_as_of, open_conflicts=doubted) for i in ordered]
@@ -910,6 +916,49 @@ def recall(
         else []
     )
     return RecallResult(facts=hits, notes=notes, related=related)
+
+
+def _newer_of_a_pair_first(
+    ctx: Context, ordered: list[str], pool: Mapping[str, _Candidate], doubted: set[str]
+) -> list[str]:
+    """`ordered` with the newer fact of each open conflict pair ahead of the older one.
+
+    Applies to a pair whose two facts are both among the results. Which of the two is true
+    is exactly what is in doubt, and the newer one is the likelier correction; a score that
+    puts the older first (a slightly closer meaning, a word more in common) says nothing
+    about that. The newer fact moves to just before the older one; nothing else changes
+    place, and both keep their `possible conflict` status. Facts written at the same moment
+    keep their order.
+    """
+    shown = [fact_id for fact_id in ordered if fact_id in doubted]
+    if len(shown) < 2:
+        return ordered
+    pairs = [
+        (str(row["fact_a"]), str(row["fact_b"]))
+        for row in ctx.business.execute(
+            "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL "
+            "AND fact_a IN (SELECT value FROM json_each(:ids)) "
+            "AND fact_b IN (SELECT value FROM json_each(:ids))",
+            {"ids": json.dumps(shown)},
+        )
+    ]
+    newer_older: list[tuple[str, str]] = []
+    for a, b in pairs:
+        written_a, written_b = str(pool[a].row["valid_from"]), str(pool[b].row["valid_from"])
+        if written_a != written_b:  # ISO timestamps compare as text
+            newer_older.append((a, b) if written_a > written_b else (b, a))
+    order = list(ordered)
+    # A chain of pairs can need more than one pass; the bound only guards against a loop.
+    for _ in range(len(order) * len(order)):
+        moved = False
+        for newer, older in newer_older:
+            at_newer, at_older = order.index(newer), order.index(older)
+            if at_newer > at_older:
+                order.insert(at_older, order.pop(at_newer))
+                moved = True
+        if not moved:
+            break
+    return order
 
 
 def _notes(

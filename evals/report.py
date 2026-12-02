@@ -116,12 +116,13 @@ def write_report(path: Path, run: RunResult, *, embeddings: str = "none (FTS5 on
         out.append(f"| {sc.id} | {sc.category} | {sc.source} | {r.status} | {first} |")
 
     out += ["", "## Expected failures (xfail)", ""]
-    expected = [r for r in run.results if r.scenario.xfail]
+    expected = [r for r in run.results if r.xfail_reason]
     if not expected:
         out.append("None.")
     for r in expected:
-        out += [f"### {r.scenario.id} ({r.status})", "", f"Reason: {r.scenario.xfail}", ""]
-        out += [f"- {f}" for f in r.failures] or ["- (it passes now: remove its `xfail`)"]
+        marker = "xfail" if r.scenario.xfail else "xfail_embeddings"
+        out += [f"### {r.scenario.id} ({r.status})", "", f"Reason: {r.xfail_reason}", ""]
+        out += [f"- {f}" for f in r.failures] or [f"- (it passes now: remove its `{marker}`)"]
         out.append("")
 
     unexpected = [r for r in run.results if r.status == FAIL]

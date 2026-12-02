@@ -321,7 +321,8 @@ def test_conflict_status_and_related_facts_are_looked_up_once_not_per_fact(
         result = search.recall(ctx, "harga kopi cabang", limit=8, touch=False)
     assert len(result.facts) == 8
     assert {h.id for h in result.facts if "possible conflict" in h.status} == set(hits[:2])
-    assert seen.count("FROM conflicts") <= 1
+    # One pass over the open pairs, and one for the order of the pairs shown: not one per fact.
+    assert seen.count("FROM conflicts") <= 2
     assert seen.count("FROM edges") <= core.MAX_HOPS
 
 

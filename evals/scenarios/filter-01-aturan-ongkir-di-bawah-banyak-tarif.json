@@ -1,0 +1,812 @@
+{
+  "id": "filter-01-aturan-ongkir-di-bawah-banyak-tarif",
+  "title": "Saring kategori 'rule': aturan ongkir tetap ditemukan walau 55 tarif ongkir lebih cocok dengan katanya",
+  "category": "filter",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "tarif_jakarta",
+      "text": "Ongkir ke Jakarta Rp 9.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "jakarta"
+      ],
+      "entities": [
+        "Jakarta"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_bandung",
+      "text": "Ongkir ke Bandung Rp 16.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "bandung"
+      ],
+      "entities": [
+        "Bandung"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_surabaya",
+      "text": "Ongkir ke Surabaya Rp 23.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "surabaya"
+      ],
+      "entities": [
+        "Surabaya"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_medan",
+      "text": "Ongkir ke Medan Rp 30.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "medan"
+      ],
+      "entities": [
+        "Medan"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_semarang",
+      "text": "Ongkir ke Semarang Rp 37.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "semarang"
+      ],
+      "entities": [
+        "Semarang"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_makassar",
+      "text": "Ongkir ke Makassar Rp 44.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "makassar"
+      ],
+      "entities": [
+        "Makassar"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_palembang",
+      "text": "Ongkir ke Palembang Rp 51.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "palembang"
+      ],
+      "entities": [
+        "Palembang"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_depok",
+      "text": "Ongkir ke Depok Rp 58.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "depok"
+      ],
+      "entities": [
+        "Depok"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_tangerang",
+      "text": "Ongkir ke Tangerang Rp 13.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "tangerang"
+      ],
+      "entities": [
+        "Tangerang"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_bekasi",
+      "text": "Ongkir ke Bekasi Rp 20.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "bekasi"
+      ],
+      "entities": [
+        "Bekasi"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_bogor",
+      "text": "Ongkir ke Bogor Rp 27.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "bogor"
+      ],
+      "entities": [
+        "Bogor"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_malang",
+      "text": "Ongkir ke Malang Rp 34.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "malang"
+      ],
+      "entities": [
+        "Malang"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_yogyakarta",
+      "text": "Ongkir ke Yogyakarta Rp 41.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "yogyakarta"
+      ],
+      "entities": [
+        "Yogyakarta"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_solo",
+      "text": "Ongkir ke Solo Rp 48.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "solo"
+      ],
+      "entities": [
+        "Solo"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_denpasar",
+      "text": "Ongkir ke Denpasar Rp 55.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "denpasar"
+      ],
+      "entities": [
+        "Denpasar"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_padang",
+      "text": "Ongkir ke Padang Rp 10.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "padang"
+      ],
+      "entities": [
+        "Padang"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_pekanbaru",
+      "text": "Ongkir ke Pekanbaru Rp 17.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "pekanbaru"
+      ],
+      "entities": [
+        "Pekanbaru"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_banjarmasin",
+      "text": "Ongkir ke Banjarmasin Rp 24.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "banjarmasin"
+      ],
+      "entities": [
+        "Banjarmasin"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_pontianak",
+      "text": "Ongkir ke Pontianak Rp 31.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "pontianak"
+      ],
+      "entities": [
+        "Pontianak"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_samarinda",
+      "text": "Ongkir ke Samarinda Rp 38.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "samarinda"
+      ],
+      "entities": [
+        "Samarinda"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_balikpapan",
+      "text": "Ongkir ke Balikpapan Rp 45.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "balikpapan"
+      ],
+      "entities": [
+        "Balikpapan"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_manado",
+      "text": "Ongkir ke Manado Rp 52.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "manado"
+      ],
+      "entities": [
+        "Manado"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_kupang",
+      "text": "Ongkir ke Kupang Rp 59.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "kupang"
+      ],
+      "entities": [
+        "Kupang"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_mataram",
+      "text": "Ongkir ke Mataram Rp 14.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "mataram"
+      ],
+      "entities": [
+        "Mataram"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_jambi",
+      "text": "Ongkir ke Jambi Rp 21.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "jambi"
+      ],
+      "entities": [
+        "Jambi"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_bengkulu",
+      "text": "Ongkir ke Bengkulu Rp 28.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "bengkulu"
+      ],
+      "entities": [
+        "Bengkulu"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_serang",
+      "text": "Ongkir ke Serang Rp 35.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "serang"
+      ],
+      "entities": [
+        "Serang"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_cirebon",
+      "text": "Ongkir ke Cirebon Rp 42.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "cirebon"
+      ],
+      "entities": [
+        "Cirebon"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_tasikmalaya",
+      "text": "Ongkir ke Tasikmalaya Rp 49.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "tasikmalaya"
+      ],
+      "entities": [
+        "Tasikmalaya"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_sukabumi",
+      "text": "Ongkir ke Sukabumi Rp 56.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "sukabumi"
+      ],
+      "entities": [
+        "Sukabumi"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_purwokerto",
+      "text": "Ongkir ke Purwokerto Rp 11.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "purwokerto"
+      ],
+      "entities": [
+        "Purwokerto"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_tegal",
+      "text": "Ongkir ke Tegal Rp 18.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "tegal"
+      ],
+      "entities": [
+        "Tegal"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_pekalongan",
+      "text": "Ongkir ke Pekalongan Rp 25.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "pekalongan"
+      ],
+      "entities": [
+        "Pekalongan"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_magelang",
+      "text": "Ongkir ke Magelang Rp 32.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "magelang"
+      ],
+      "entities": [
+        "Magelang"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_salatiga",
+      "text": "Ongkir ke Salatiga Rp 39.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "salatiga"
+      ],
+      "entities": [
+        "Salatiga"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_kudus",
+      "text": "Ongkir ke Kudus Rp 46.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "kudus"
+      ],
+      "entities": [
+        "Kudus"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_madiun",
+      "text": "Ongkir ke Madiun Rp 53.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "madiun"
+      ],
+      "entities": [
+        "Madiun"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_kediri",
+      "text": "Ongkir ke Kediri Rp 60.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "kediri"
+      ],
+      "entities": [
+        "Kediri"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_blitar",
+      "text": "Ongkir ke Blitar Rp 15.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "blitar"
+      ],
+      "entities": [
+        "Blitar"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_jember",
+      "text": "Ongkir ke Jember Rp 22.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "jember"
+      ],
+      "entities": [
+        "Jember"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_banyuwangi",
+      "text": "Ongkir ke Banyuwangi Rp 29.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "banyuwangi"
+      ],
+      "entities": [
+        "Banyuwangi"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_probolinggo",
+      "text": "Ongkir ke Probolinggo Rp 36.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "probolinggo"
+      ],
+      "entities": [
+        "Probolinggo"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_pasuruan",
+      "text": "Ongkir ke Pasuruan Rp 43.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "pasuruan"
+      ],
+      "entities": [
+        "Pasuruan"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_mojokerto",
+      "text": "Ongkir ke Mojokerto Rp 50.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "mojokerto"
+      ],
+      "entities": [
+        "Mojokerto"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_sidoarjo",
+      "text": "Ongkir ke Sidoarjo Rp 57.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "sidoarjo"
+      ],
+      "entities": [
+        "Sidoarjo"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_gresik",
+      "text": "Ongkir ke Gresik Rp 12.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "gresik"
+      ],
+      "entities": [
+        "Gresik"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_tuban",
+      "text": "Ongkir ke Tuban Rp 19.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "tuban"
+      ],
+      "entities": [
+        "Tuban"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_batam",
+      "text": "Ongkir ke Batam Rp 26.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "batam"
+      ],
+      "entities": [
+        "Batam"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_ambon",
+      "text": "Ongkir ke Ambon Rp 33.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "ambon"
+      ],
+      "entities": [
+        "Ambon"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_jayapura",
+      "text": "Ongkir ke Jayapura Rp 40.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "jayapura"
+      ],
+      "entities": [
+        "Jayapura"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_palu",
+      "text": "Ongkir ke Palu Rp 47.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "palu"
+      ],
+      "entities": [
+        "Palu"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_kendari",
+      "text": "Ongkir ke Kendari Rp 54.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "kendari"
+      ],
+      "entities": [
+        "Kendari"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_gorontalo",
+      "text": "Ongkir ke Gorontalo Rp 9.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "gorontalo"
+      ],
+      "entities": [
+        "Gorontalo"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_ternate",
+      "text": "Ongkir ke Ternate Rp 16.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "ternate"
+      ],
+      "entities": [
+        "Ternate"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "tarif_sorong",
+      "text": "Ongkir ke Sorong Rp 23.000 per kilo; ongkir di bawah satu kilo dihitung satu kilo.",
+      "keywords": [
+        "ongkir",
+        "tarif kirim",
+        "sorong"
+      ],
+      "entities": [
+        "Sorong"
+      ],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "aturan_berat",
+      "text": "Sebelum menyebut biaya ke pembeli, timbang paket setelah dikemas dan ukur kardusnya: yang dipakai untuk ongkir adalah yang lebih besar antara berat asli dan berat volume.",
+      "keywords": [
+        "berat volume",
+        "timbang",
+        "kemasan",
+        "aturan"
+      ],
+      "kind": "stable",
+      "category": "rule"
+    },
+    {
+      "op": "recall",
+      "query": "ongkir",
+      "category": "rule",
+      "expect_first": "aturan_berat",
+      "expect_top5": [
+        "aturan_berat"
+      ]
+    },
+    {
+      "op": "recall",
+      "query": "ongkir",
+      "category": "procedure",
+      "expect_none": true
+    }
+  ]
+}

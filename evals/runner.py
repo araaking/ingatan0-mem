@@ -50,6 +50,8 @@ class ScenarioResult:
     notes: list[str] = field(default_factory=lambda: [])
     records: list[CheckRecord] = field(default_factory=lambda: [])
     log: list[str] = field(default_factory=lambda: [])
+    # Why a failure was expected in this run: `xfail`, or `xfail_embeddings` with a model.
+    xfail_reason: str | None = None
 
 
 @dataclass
@@ -153,6 +155,8 @@ class _Run:
             tier=d.get("tier", "agent"),
             kind=d.get("kind"),
             review_after=review_after,
+            # Only when the step sets it, so a driver without the option still runs the rest.
+            **({"category": str(d["category"])} if "category" in d else {}),
         )
         if "key" in d:
             self.refs[d["key"]] = _Ref(result.fact_id, result.proposal_id, d["text"], actor)
@@ -218,15 +222,24 @@ class _Run:
         d = step.data
         actor = self.actor(step)
         query = d["query"] if "query" in d else self.refs[d["query_text_of"]].text
+        recall: Any = self.driver.recall
+        options: dict[str, Any] = {}
+        if "category" in d:
+            # An optional driver call (see `InProcessDriver.recall_in_category`).
+            recall = getattr(self.driver, "recall_in_category", None)
+            if recall is None:
+                raise _Stop("this driver cannot filter recall by category")
+            options["category"] = str(d["category"])
         hits: list[Any] = []
         # `repeat` is how a scenario makes a fact used: every recall raises the use count of
         # what it returns. Only the last result is judged.
         for _ in range(int(d.get("repeat", 1))):
-            hits = self.driver.recall(
+            hits = recall(
                 actor,
                 query,
                 limit=int(d.get("limit", 10)),
                 include_closed=bool(d.get("include_closed")),
+                **options,
             )
         related: list[Any] = list(getattr(self.driver, "last_related", []))
         top5 = hits[:5]
@@ -411,6 +424,8 @@ def run_scenario(
     """
     timeutil.set_now(FROZEN_START)
     driver = driver_factory(home, scenario)
+    with_model = bool(getattr(driver, "embeddings_enabled", False))
+    xfail_reason = scenario.xfail or (scenario.xfail_embeddings if with_model else None)
     if (
         honor_needs
         and scenario.needs == "embeddings"
@@ -435,12 +450,14 @@ def run_scenario(
         timeutil.set_now(None)
 
     if run.failures:
-        status = XFAIL if scenario.xfail else FAIL
+        status = XFAIL if xfail_reason else FAIL
     elif run.skipped:
         status = SKIP
     else:
-        status = XPASS if scenario.xfail else PASS
-    return ScenarioResult(scenario, status, run.failures, run.notes, run.records, run.log)
+        status = XPASS if xfail_reason else PASS
+    return ScenarioResult(
+        scenario, status, run.failures, run.notes, run.records, run.log, xfail_reason
+    )
 
 
 def run_all(
