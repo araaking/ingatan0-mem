@@ -26,11 +26,13 @@ else:  # pragma: no cover - exercised on Python 3.10 only
 
 __all__ = [
     "CONFIG_NAME",
+    "DEFAULT_EPISODE_SHARE",
     "DEFAULT_TOKEN_BUDGET",
     "EMBED_PROVIDERS",
     "GLOBAL_NAME",
     "HOME_CONFIG_NAME",
     "LLM_PROVIDERS",
+    "MAX_EPISODE_SHARE",
     "NAME_PATTERN",
     "PROJECT_EMBED_PROVIDERS",
     "PROJECT_LLM_PROVIDERS",
@@ -50,8 +52,10 @@ __all__ = [
     "open_context",
     "parse_bool",
     "parse_embeddings",
+    "parse_episode_share",
     "parse_llm",
     "resolve_allowed_businesses",
+    "resolve_episode_share",
     "resolve_scope",
     "validate_agent",
     "validate_api_base",
@@ -66,6 +70,11 @@ GLOBAL_NAME = "global"
 # `\Z`, not `$`: `$` also matches before a trailing newline, so "tokoku\n" would pass.
 NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 DEFAULT_TOKEN_BUDGET = 1000
+# `[brief] episode_share`: when facts fill the brief, the largest share of its budget given up
+# (least used facts first) so that one pending episode, cut short, is still shown. 0 never
+# gives up a fact for an episode.
+DEFAULT_EPISODE_SHARE = 0.20
+MAX_EPISODE_SHARE = 0.5
 EMBED_PROVIDERS = ("none", "local", "ollama", "openai", "gemini")
 LLM_PROVIDERS = ("none", "ollama", "openai")
 # What a project `.ingatan.toml` may choose. Every other provider sends text to a server, so
@@ -139,6 +148,7 @@ class Scope:
     require_approval: bool = False
     embeddings: EmbeddingConfig = EmbeddingConfig()
     llm: LlmConfig = LlmConfig()
+    episode_share: float = DEFAULT_EPISODE_SHARE
 
 
 def _warn(message: str) -> None:
@@ -238,6 +248,56 @@ def _parse_budget(config: Mapping[str, Any], origin: str) -> int | None:
             raise ConfigError(f"[brief] token_budget in {origin} must be a positive integer.")
         return raw
     return None
+
+
+def parse_episode_share(config: Mapping[str, Any], origin: str) -> float | None:
+    """`[brief] episode_share` of one config file, or None when the file does not set it.
+
+    A number from 0 to `MAX_EPISODE_SHARE`. It only moves room inside the brief, so a
+    project file may set it like `token_budget`.
+    """
+    brief_section = config.get("brief")
+    if not isinstance(brief_section, dict) or "episode_share" not in brief_section:
+        return None
+    raw = brief_section["episode_share"]  # pyright: ignore[reportUnknownVariableType]
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, (int, float))
+        or not 0 <= raw <= MAX_EPISODE_SHARE
+    ):
+        raise ConfigError(
+            f"[brief] episode_share in {origin} must be a number from 0 to "
+            f"{MAX_EPISODE_SHARE:g} (got {raw!r})."
+        )
+    return float(raw)
+
+
+def _pick_episode_share(
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> float:
+    share = parse_episode_share(project_cfg, project_origin)
+    if share is None:
+        share = parse_episode_share(home_cfg, home_origin)
+    return DEFAULT_EPISODE_SHARE if share is None else share
+
+
+def resolve_episode_share(start: Path | None = None, env: Mapping[str, str] | None = None) -> float:
+    """`[brief] episode_share` as `resolve_scope` resolves it: `.ingatan.toml`, else
+    `<INGATAN_HOME>/config.toml`, else the default. For callers that build a `Scope` by hand
+    (the multi-business server)."""
+    source = os.environ if env is None else env
+    home = data_home(source)
+    config_file = find_config(start)
+    config = _read_config(config_file) if config_file is not None else {}
+    return _pick_episode_share(
+        config,
+        str(config_file) if config_file is not None else CONFIG_NAME,
+        load_home_config(home),
+        str(home / HOME_CONFIG_NAME),
+    )
 
 
 def _parse_approval(
@@ -680,6 +740,7 @@ def resolve_scope(start: Path | None = None, env: Mapping[str, str] | None = Non
         require_approval=require_approval,
         embeddings=embeddings,
         llm=parse_llm(source, config, home_cfg, **origins),
+        episode_share=_pick_episode_share(config, project_origin, home_cfg, home_origin),
     )
 
 

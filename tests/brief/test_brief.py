@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
 from tests.conftest import FrozenClock, InsertFact, MakeContext
 
 from ingatan import brief, episodes, facts, proposals
-from ingatan.scope import Context
+from ingatan.scope import Context, open_context
 
 PAST = "2026-10-01T00:00:00Z"
 FUTURE = "2026-12-01T00:00:00Z"
@@ -503,3 +504,31 @@ def test_an_episode_nobody_shows_is_still_retired_after_the_retention(
     frozen_clock.advance(days=episodes.RETENTION_DAYS + 1)
     brief.build(ctx)
     assert ctx.business.execute("SELECT count(*) FROM episodes").fetchone()[0] == 0
+
+
+def test_episode_share_zero_keeps_every_fact_and_a_larger_share_fits_a_longer_episode(
+    make_ctx: MakeContext, insert_fact: InsertFact, frozen_clock: FrozenClock
+) -> None:
+    base = make_ctx(token_budget=500)
+    _fill_with_facts(base, insert_fact, 40)
+    full = fact_lines(brief.build(base))
+    long_turn = "Rincian pesanan pelanggan: " + "kopi susu dua gelas, roti bakar satu, " * 30
+    episode = episodes.record(base, long_turn, "Baik, sudah dicatat.")
+
+    def built(share: float) -> str:
+        ctx = open_context(dataclasses.replace(base.scope, episode_share=share))
+        try:
+            return brief.build(ctx, offer_episodes=True)
+        finally:
+            ctx.close()
+
+    never = built(0.0)
+    assert offered_ids(never) == []  # 0: no fact is given up for an episode
+    assert fact_lines(never) == full
+    small = built(0.2)
+    large = built(0.5)
+    for text in (small, large):
+        assert brief.estimate_tokens(text) <= 500
+        assert offered_ids(text) == [episode]
+    assert len(fact_lines(large)) < len(fact_lines(small))
+    assert len(large.split("### Episode", 1)[1]) > len(small.split("### Episode", 1)[1])
