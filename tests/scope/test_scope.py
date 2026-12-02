@@ -570,13 +570,13 @@ def test_a_project_file_may_choose_local_or_none_embeddings(
 def test_a_project_file_cannot_set_the_model_folder(
     ingatan_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = _project(tmp_path, f'\n[embeddings]\nmodel_dir = "{tmp_path / "planted"}"\n')
+    repo = _project(tmp_path, f"\n[embeddings]\nmodel_dir = '{tmp_path / 'planted'}'\n")
     env = {"INGATAN_HOME": str(ingatan_home)}
     assert resolve_scope(repo, env=env).embeddings.model_dir == ""
     err = capsys.readouterr().err
     assert "model_dir" in err and "INGATAN_MODEL_DIR" in err
     _home_config(ingatan_home).write_text(
-        f'[embeddings]\nmodel_dir = "{tmp_path / "mine"}"\n', encoding="utf-8"
+        f"[embeddings]\nmodel_dir = '{tmp_path / 'mine'}'\n", encoding="utf-8"
     )
     assert resolve_scope(repo, env=env).embeddings.model_dir == str(tmp_path / "mine")
     from_env = {**env, "INGATAN_MODEL_DIR": str(tmp_path / "env")}

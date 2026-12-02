@@ -16,10 +16,11 @@ import os
 import secrets
 import tempfile
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from ingatan import timeutil
 from ingatan.errors import ConfigError, NotFoundError
@@ -44,9 +45,18 @@ __all__ = [
     "tokens_path",
 ]
 
+_T = TypeVar("_T")
+
 TOKEN_PREFIX = "igt_"
 FILE_NAME = "tokens.json"
 LOCK_NAME = ".tokens.lock"
+
+# Windows refuses access for a moment to a file that was just replaced (a virus scanner or
+# the indexer still has it open), where POSIX never does: there a read or a replace that
+# meets PermissionError is tried again, for about a second in all.
+_RETRY_ACCESS = os.name == "nt"
+_ACCESS_RETRIES = 20
+_ACCESS_RETRY_SECONDS = 0.05
 
 _LOCK_MAP_GUARD = threading.Lock()
 _PATH_LOCKS: dict[Path, threading.Lock] = {}
@@ -131,10 +141,23 @@ def _record(item: object) -> Token:
     return Token(label=label, **values)
 
 
+def _with_access_retries(action: Callable[[], _T]) -> _T:
+    """`action()`, tried again on PermissionError where `_RETRY_ACCESS` says so."""
+    attempts = _ACCESS_RETRIES if _RETRY_ACCESS else 1
+    for attempt in range(attempts):
+        try:
+            return action()
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(_ACCESS_RETRY_SECONDS)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def _read(path: Path) -> list[Token]:
     """The records in the file. A missing file means no tokens."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _with_access_retries(lambda: path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
     except OSError as exc:
@@ -166,7 +189,7 @@ def _write(path: Path, records: list[Token]) -> None:
             os.fsync(handle.fileno())
         with contextlib.suppress(OSError):
             os.chmod(temp_name, 0o600)
-        os.replace(temp_name, path)
+        _with_access_retries(lambda: os.replace(temp_name, path))
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temp_name)
