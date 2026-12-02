@@ -219,18 +219,53 @@ def test_episodes_are_private_to_the_agent_that_captured_them(make_ctx: MakeCont
     assert [e.id for e in episodes.offer(alice)] == [mine]
 
 
-def test_purge_deletes_only_old_processed_episodes(ctx: Context, frozen_clock: Any) -> None:
+def test_purge_deletes_only_episodes_past_the_retention(ctx: Context, frozen_clock: Any) -> None:
     old_done = episodes.record(ctx, "old", "x")
-    old_pending = episodes.record(ctx, "pending", "x")
+    episodes.record(ctx, "pending", "x")  # never digested, never shown
     episodes.mark_processed(ctx, old_done)
     frozen_clock.advance(days=episodes.RETENTION_DAYS - 1)
     recent_done = episodes.record(ctx, "recent", "x")
+    recent_pending = episodes.record(ctx, "recent pending", "x")
     episodes.mark_processed(ctx, recent_done)
     assert episodes.purge(ctx) == 0  # nothing is older than the retention yet
     frozen_clock.advance(days=2)
-    assert episodes.purge(ctx) == 1
-    assert [r["id"] for r in rows(ctx)] == [old_pending, recent_done]
+    # The old processed one goes, and so does the old pending one: a turn nobody digested
+    # within the retention is not kept for ever.
+    assert episodes.purge(ctx) == 2
+    assert [r["id"] for r in rows(ctx)] == [recent_done, recent_pending]
     assert episodes.purge(ctx) == 0
+
+
+def test_a_pending_episode_is_kept_until_the_retention_from_its_capture(
+    ctx: Context, frozen_clock: Any
+) -> None:
+    kept = episodes.record(ctx, "pending", "x")
+    frozen_clock.advance(days=episodes.RETENTION_DAYS)
+    assert episodes.purge(ctx) == 0  # exactly the retention: still kept
+    assert [r["id"] for r in rows(ctx)] == [kept]
+    frozen_clock.advance(seconds=1)
+    assert episodes.purge(ctx) == 1
+
+
+def test_redaction_reads_only_what_can_be_kept(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ingatan.episodes as module
+
+    seen: list[int] = []
+    real = module.redact
+
+    def counting(text: str) -> str:
+        seen.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(module, "redact", counting)
+    huge = "kata " * 400_000  # 2 MB from a hook
+    episodes.record(ctx, huge, huge, session="s" * 100_000)
+    assert seen and max(seen) <= episodes.TRUNCATE_AT + episodes.REDACT_MARGIN
+    [row] = rows(ctx)
+    assert len(row["user_text"]) == episodes.TRUNCATE_AT
+    assert len(row["session"]) == episodes.SESSION_MAX
 
 
 def test_purge_leaves_other_agents_episodes_alone(make_ctx: MakeContext, frozen_clock: Any) -> None:
