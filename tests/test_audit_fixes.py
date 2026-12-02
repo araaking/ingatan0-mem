@@ -593,3 +593,132 @@ def test_cli_import_dry_run_and_move_refuses_closed_fact(
     assert "Imported 2 fact(s) into toko-a. (1 refreshed)" in real.stdout
     with open_context(scope) as ctx:
         assert ctx.business.execute("SELECT count(*) FROM facts").fetchone()[0] == 3
+
+
+def test_embed_http_exception_falls_back_to_fts5(
+    make_ctx: MakeContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.client
+
+    ctx_plain = make_ctx()
+    fid = facts.remember(ctx_plain, "Harga matcha latte Rp 22.000.", tier="business").fact_id
+    assert fid is not None
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise http.client.RemoteDisconnected("closed without response")
+
+    monkeypatch.setattr(embed_store, "_embed_raw", boom)
+    ctx_emb = make_ctx(embeddings=EmbeddingConfig(provider="ollama", model="m"))
+    hits = search.recall(ctx_emb, "matcha latte", notes_limit=0).facts
+    assert [h.id for h in hits] == [fid]
+
+
+def test_mcp_tool_execution_does_not_block_asyncio_event_loop(
+    make_ctx: MakeContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from mcp import Client
+
+    ctx = make_ctx()
+    started_call = asyncio.Event()
+    release_thread = threading.Event()
+    ticks = 0
+
+    def slow_build(_ctx: Context) -> str:
+        loop.call_soon_threadsafe(started_call.set)
+        assert release_thread.wait(timeout=5.0)
+        return "ok-brief"
+
+    monkeypatch.setattr(brief, "build", slow_build)
+
+    async def exercise() -> tuple[str, int]:
+        nonlocal loop, ticks
+        loop = asyncio.get_running_loop()
+        server = build_server(ctx)
+        async with Client(server) as client:
+            call_task = asyncio.create_task(client.call_tool("brief", {}))
+            await started_call.wait()
+            for _ in range(5):
+                await asyncio.sleep(0.01)
+                ticks += 1
+            release_thread.set()
+            result = await call_task
+            content = result.content[0]
+            text = getattr(content, "text", "")
+            return text, ticks
+
+    loop: asyncio.AbstractEventLoop
+    text, tick_count = asyncio.run(exercise())
+    assert text == "ok-brief"
+    assert tick_count == 5
+
+
+def test_cli_sqlite_error_and_atomic_import_preflight(
+    ingatan_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    ingatan_home.mkdir(parents=True, exist_ok=True)
+    (ingatan_home / "config.toml").write_text('default_agent = "asisten"\n', encoding="utf-8")
+    scope = Scope(business="toko-a", agent="asisten", home=ingatan_home)
+    with open_context(scope):
+        pass
+
+    # JSON array containing a non-object fails cleanly.
+    bad_arr = tmp_path / "bad_arr.json"
+    bad_arr.write_text('[{"text": "Valid"}, "not-an-object"]', encoding="utf-8")
+    arr_res = runner.invoke(app, ["import", str(bad_arr), "-b", "toko-a"])
+    assert arr_res.exit_code == 1
+    assert "JSON object" in arr_res.stderr
+
+    # Second invalid record stops BEFORE writing record #1.
+    mixed = tmp_path / "mixed.jsonl"
+    mixed.write_text(
+        "\n".join(
+            [
+                json.dumps({"text": "Fakta valid pertama", "tier": "business"}),
+                json.dumps({"text": "Fakta kedua rusak", "tier": "unknown-tier"}),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    mixed_res = runner.invoke(app, ["import", str(mixed), "-b", "toko-a"])
+    assert mixed_res.exit_code == 1
+    assert "unknown tier" in mixed_res.stderr
+    with open_context(scope) as ctx:
+        assert ctx.business.execute("SELECT count(*) FROM facts").fetchone()[0] == 0
+
+    def broken_open(*_args: Any, **_kwargs: Any) -> Context:
+        raise sqlite3.OperationalError("simulated disk i/o error")
+
+    monkeypatch.setattr("ingatan.cli.commands._open", broken_open)
+    err_res = runner.invoke(app, ["log", "-b", "toko-a"])
+    assert err_res.exit_code == 1
+    assert "database error" in err_res.stderr
+    assert "Traceback" not in err_res.output
+
+
+def test_brief_prunes_efficiently_and_ingest_skips_ignored_dirs(
+    make_ctx: MakeContext, tmp_path: Path
+) -> None:
+    from ingatan.ingest import ingest_path
+
+    ctx = make_ctx(token_budget=120)
+    for i in range(80):
+        facts.remember(
+            ctx,
+            f"Aturan operasional toko nomor {i} untuk Shift {i}.",
+            tier="business",
+            check_conflicts=False,
+        )
+    summary = brief.build(ctx)
+    assert len(summary) <= 120 * 4
+
+    docs = tmp_path / "vault"
+    (docs / ".venv" / "sub").mkdir(parents=True)
+    (docs / ".venv" / "sub" / "ignored.md").write_text("# Ignore\nsecret", encoding="utf-8")
+    (docs / "guide").mkdir()
+    (docs / "guide" / "real.md").write_text("# Real\npanduan toko", encoding="utf-8")
+    report = ingest_path(ctx, docs)
+    assert report.files == 1 and report.created >= 1

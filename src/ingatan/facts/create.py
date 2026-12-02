@@ -51,7 +51,12 @@ class RememberResult:
 
 
 def create_fact(
-    conn: sqlite3.Connection, ctx: Context, fields: Mapping[str, Any], *, op: str = "create"
+    conn: sqlite3.Connection,
+    ctx: Context,
+    fields: Mapping[str, Any],
+    *,
+    op: str = "create",
+    _write_audit: bool = True,
 ) -> str:
     """Insert a fact, open its conflict pairs and write one log entry. Returns the id.
 
@@ -102,16 +107,17 @@ def create_fact(
     after = fact_dict(stored)
     after["conflicts_with"] = record_conflicts(ctx, fact_id, fields.get("similar") or [])
     after.update(fields.get("_extra") or {})
-    audit.write(
-        conn,
-        agent=ctx.scope.agent,
-        op=op,
-        fact_id=fact_id,
-        tier=str(fields["tier"]),
-        owner=str(fields["agent"]),
-        before=None,
-        after=after,
-    )
+    if _write_audit:
+        audit.write(
+            conn,
+            agent=ctx.scope.agent,
+            op=op,
+            fact_id=fact_id,
+            tier=str(fields["tier"]),
+            owner=str(fields["agent"]),
+            before=None,
+            after=after,
+        )
     return fact_id
 
 
@@ -245,6 +251,7 @@ def _refresh_duplicate(
     entities: list[str],
     pinned: bool,
     episode: int | None,
+    mark_episode: bool = True,
 ) -> RememberResult:
     """Refresh review_after and metadata on the fact this text repeats; create nothing."""
     fact_id = str(existing["id"])
@@ -288,7 +295,8 @@ def _refresh_duplicate(
                 "resolved_conflicts": [],
             },
         )
-        _mark_episode(ctx, episode)
+        if mark_episode:
+            _mark_episode(ctx, episode)
     return RememberResult(fact_id, None, [], f"Already remembered as {fact_id} (refreshed).")
 
 
@@ -305,6 +313,7 @@ def remember(
     review_after: str | None = None,
     source: Mapping[str, Any] | str | None = None,
     episode: int | None = None,
+    mark_episode: bool = True,
     valid_from: str | None = None,
     check_conflicts: bool = True,
     related_to: Sequence[str] | None = None,
@@ -400,10 +409,11 @@ def remember(
                 entities=entity_list,
                 pinned=pinned,
                 episode=episode,
+                mark_episode=mark_episode,
             )
             for tid, relation in links:
                 if tid != res.fact_id and res.fact_id is not None:
-                    link_facts(ctx, res.fact_id, tid, relation=relation)
+                    link_facts(ctx, res.fact_id, tid, relation=relation, _audit=False)
             return res
 
     # With `defer`, a fact that is saved directly is saved without a vector: the model is
@@ -474,8 +484,9 @@ def remember(
                 backfill.enqueue(conn, fact_id, check_conflicts=check_conflicts)
             for tid, relation in links:
                 if tid != fact_id:
-                    link_facts(ctx, fact_id, tid, relation=relation)
-            _mark_episode(ctx, episode)
+                    link_facts(ctx, fact_id, tid, relation=relation, _audit=False)
+            if mark_episode:
+                _mark_episode(ctx, episode)
         if deferred:
             backfill.notify(ctx.scope)
             if check_conflicts:
@@ -505,9 +516,9 @@ def remember(
                 "payload": content,
             },
         )
-        if conn is ctx.business:
+        if mark_episode and conn is ctx.business:
             _mark_episode(ctx, episode)
-    if conn is not ctx.business:
+    if mark_episode and conn is not ctx.business:
         _mark_episode(ctx, episode)
     return RememberResult(
         None,

@@ -475,3 +475,65 @@ def test_history_of_a_replaced_fact_shows_the_approval_that_closed_it(
     new = proposals.approve(ctx, queued.proposal_id or "")
     assert [e.op for e in facts.history(ctx, old)] == ["approve", "supersede", "approve"]
     assert [e.op for e in facts.history(ctx, new)] == ["approve"]
+
+
+@pytest.mark.parametrize("tier", ["business", "global"])
+def test_default_mode_supersede_with_agent_fact_promotes_and_is_undoable(
+    make_ctx: MakeContext, tier: str
+) -> None:
+    ctx = make_ctx(agent="claude-code", require_approval=False)
+    other = make_ctx(agent="hermes", require_approval=False)
+    old_id = rem(ctx, "Aturan lama jam buka 09.00", ["aturan", "jam"], tier=tier)
+    agent_id = rem(
+        ctx,
+        "Aturan baru jam buka 08.00",
+        ["aturan", "jam"],
+        tier="agent",
+        category="rule",
+        pinned=True,
+    )
+    res = facts.supersede(ctx, old_id, agent_id)
+    assert res.closed is True
+    assert res.proposal_id is None
+    assert res.new_id != agent_id
+
+    old_row = row(ctx, old_id)
+    promoted_row = row(ctx, res.new_id)
+    assert old_row["superseded_by"] == res.new_id
+    assert promoted_row["tier"] == tier
+    assert promoted_row["category"] == "rule"
+    assert promoted_row["pinned"] == 1
+    assert res.new_id in status(other, "aturan jam")
+
+    entry = next(e for e in audit.entries(ctx) if e.op == "supersede" and e.fact_id == old_id)
+    audit.undo(ctx, entry.id)
+    assert row(ctx, old_id)["valid_to"] is None and row(ctx, old_id)["superseded_by"] is None
+    assert row(ctx, res.new_id)["valid_to"] is not None
+
+
+def test_default_mode_supersede_rejects_mismatched_shared_tiers(ctx: Context) -> None:
+    bus = rem(ctx, "Fakta bisnis lama", ["bisnis"], tier="business")
+    glo = rem(ctx, "Fakta global lain", ["global"], tier="global")
+    with pytest.raises(ValidationError, match="business fact"):
+        facts.supersede(ctx, bus, glo)
+    with pytest.raises(ValidationError, match="global fact"):
+        facts.supersede(ctx, glo, bus)
+    assert row(ctx, bus)["valid_to"] is None and row(ctx, glo)["valid_to"] is None
+
+
+def test_queued_supersede_from_agent_fact_preserves_category_and_pinned(
+    approval_ctx: Context,
+) -> None:
+    old = approved(approval_ctx, "Prosedur deploy lama", keywords=["deploy"])
+    mine = rem(
+        approval_ctx,
+        "Prosedur deploy baru pakai migrasi",
+        ["deploy"],
+        category="procedure",
+        pinned=True,
+    )
+    queued = facts.supersede(approval_ctx, old, mine)
+    new_id = proposals.approve(approval_ctx, queued.proposal_id or "")
+    promoted = row(approval_ctx, new_id)
+    assert promoted["category"] == "procedure"
+    assert promoted["pinned"] == 1

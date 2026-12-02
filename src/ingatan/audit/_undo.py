@@ -120,10 +120,15 @@ def _related_ids(op: str, fact_id: str, before: dict[str, Any], after: dict[str,
         closed = after.get("closed")
         if isinstance(closed, dict):
             ids.add(str(closed.get("fact_id")))  # pyright: ignore[reportUnknownArgumentType]
-    elif op == "supersede" and "pending_proposal" in after:
-        ids.add(str(after["pending_proposal"]))
+    elif op == "supersede":
+        if "pending_proposal" in after:
+            ids.add(str(after["pending_proposal"]))
+        if after.get("promoted_from") and after.get("superseded_by"):
+            ids.add(str(after["superseded_by"]))
     elif op == "confirm" and before.get("pending_proposal"):
         ids.add(str(before["pending_proposal"]))
+    elif op in ("link", "unlink") and after.get("dst_id"):
+        ids.add(str(after["dst_id"]))
     ids.discard("None")
     return ids
 
@@ -136,6 +141,7 @@ def _later_entries(
     mentions = (
         "fact_id IN (SELECT value FROM json_each(:ids)) "
         "OR json_extract(change, '$.after.superseded_by') IN (SELECT value FROM json_each(:ids)) "
+        "OR json_extract(change, '$.after.dst_id') IN (SELECT value FROM json_each(:ids)) "
         "OR json_extract(change, '$.after.proposal_from_fact') "
         "IN (SELECT value FROM json_each(:ids)) "
         "OR json_extract(change, '$.after.proposal_id') IN (SELECT value FROM json_each(:ids)) "
@@ -297,26 +303,44 @@ def _undo_supersede(
     row = _fact(conn, entry.fact_id)
     if "pending_proposal" in after:
         return _undo_queued_supersede(conn, row, before, after)
-    # Agent-tier flow: the old fact was closed.
     if row["valid_to"] != after.get("valid_to") or row["superseded_by"] != after.get(
         "superseded_by"
     ):
         raise ValidationError(
             f"Fact {row['id']} changed since the supersede, so it cannot be undone."
         )
+    now = timeutil.iso(timeutil.now())
+    promoted_before_valid_to: Any = None
+    promoted_resolved: list[int] = []
+    promoted_id: str | None = None
+    if after.get("promoted_from") and after.get("superseded_by"):
+        promoted_id = str(after["superseded_by"])
+        promoted_row = _fact(conn, promoted_id)
+        promoted_before_valid_to = promoted_row["valid_to"]
+        _close(conn, promoted_row, "supersede", now)
+        promoted_resolved = _resolve_pairs(ctx, promoted_id, now)
     conn.execute(
         "UPDATE facts SET valid_to = ?, superseded_by = ? WHERE id = ?",
         (before.get("valid_to"), before.get("superseded_by"), row["id"]),
     )
     reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "supersede")
-    return (
-        {"valid_to": row["valid_to"], "superseded_by": row["superseded_by"]},
-        {
-            "valid_to": before.get("valid_to"),
-            "superseded_by": before.get("superseded_by"),
-            "reopened_conflicts": reopened,
-        },
-    )
+    undo_before: dict[str, Any] = {
+        "valid_to": row["valid_to"],
+        "superseded_by": row["superseded_by"],
+    }
+    undo_after: dict[str, Any] = {
+        "valid_to": before.get("valid_to"),
+        "superseded_by": before.get("superseded_by"),
+        "reopened_conflicts": reopened,
+    }
+    if promoted_id is not None:
+        undo_before["promoted_valid_to"] = promoted_before_valid_to
+        undo_after["closed_promoted"] = promoted_id
+        undo_after["promoted_valid_to"] = now
+        undo_after["affects"] = [promoted_id]
+        if promoted_resolved:
+            undo_after["promoted_resolved_conflicts"] = promoted_resolved
+    return undo_before, undo_after
 
 
 def _undo_queued_supersede(
@@ -375,6 +399,87 @@ def _undo_confirm(
     )
 
 
+def _find_raw_fact(ctx: Context, fact_id: str) -> sqlite3.Row | None:
+    for conn in ctx.connections():
+        row = conn.execute("SELECT id FROM facts WHERE id = ?", (fact_id,)).fetchone()
+        if row is not None:
+            return row
+    return None
+
+
+def _undo_link(
+    ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    del conn
+    assert entry.fact_id is not None
+    dst_id = after.get("dst_id")
+    relation = after.get("relation")
+    if not dst_id or not relation:
+        raise ValidationError(f"Log entry {entry.id} has incomplete link details.")
+    if before.get("edge") is None:
+        cur = ctx.business.execute(
+            "DELETE FROM edges WHERE src_id = ? AND dst_id = ? AND relation = ?",
+            (entry.fact_id, str(dst_id), str(relation)),
+        )
+        if cur.rowcount == 0:
+            raise ValidationError(
+                f"Edge {entry.fact_id} -> {dst_id} ({relation}) no longer exists, "
+                "so the link cannot be undone."
+            )
+    reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "link")
+    return (
+        {"edge": {"src_id": entry.fact_id, "dst_id": str(dst_id), "relation": str(relation)}},
+        {"edge": None, "dst_id": str(dst_id), "reopened_conflicts": reopened},
+    )
+
+
+def _undo_unlink(
+    ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    del conn
+    assert entry.fact_id is not None
+    raw_edges = before.get("edges")
+    if not isinstance(raw_edges, list) or not raw_edges:
+        raise ValidationError(f"Log entry {entry.id} has no removed edges to restore.")
+    restored: list[dict[str, Any]] = []
+    for edge in raw_edges:
+        if not isinstance(edge, dict):
+            continue
+        edge_map: dict[str, Any] = edge  # pyright: ignore[reportUnknownVariableType]
+        s_id = str(edge_map.get("src_id") or "")
+        d_id = str(edge_map.get("dst_id") or "")
+        rel = str(edge_map.get("relation") or "")
+        created_at = str(edge_map.get("created_at") or timeutil.iso(timeutil.now()))
+        for fid in (s_id, d_id):
+            if _find_raw_fact(ctx, fid) is None:
+                raise ValidationError(
+                    f"Fact {fid} no longer exists, so the unlink cannot be undone."
+                )
+        ctx.business.execute(
+            "INSERT OR IGNORE INTO edges (src_id, dst_id, relation, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (s_id, d_id, rel, created_at),
+        )
+        restored.append({"src_id": s_id, "dst_id": d_id, "relation": rel})
+    return ({"edges": []}, {"edges": restored, "dst_id": after.get("dst_id")})
+
+
+def _undo_pin(
+    ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    del ctx
+    assert entry.fact_id is not None
+    row = _fact(conn, entry.fact_id)
+    prev = bool(before.get("pinned"))
+    expected = bool(after.get("pinned"))
+    if bool(row["pinned"]) != expected:
+        raise ValidationError(
+            f"Fact {row['id']} changed since entry {entry.id}, so the pin change cannot be undone."
+        )
+    conn.execute("UPDATE facts SET pinned = ? WHERE id = ?", (1 if prev else 0, row["id"]))
+    return ({"pinned": expected}, {"pinned": prev})
+
+
 def _undo_conflict(
     ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -404,4 +509,7 @@ _HANDLERS: dict[str, Handler] = {
     "approve": _undo_approve,
     "supersede": _undo_supersede,
     "confirm": _undo_confirm,
+    "link": _undo_link,
+    "unlink": _undo_unlink,
+    "pin": _undo_pin,
 }

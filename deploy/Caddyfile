@@ -4,6 +4,6 @@
 # the Ingatan port to your setup. Reload with: systemctl reload caddy
 memory.example.net {
     reverse_proxy 127.0.0.1:8765
-    header X -Server
+    header -Server
     log
 }

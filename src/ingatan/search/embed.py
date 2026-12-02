@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import array
 import dataclasses
+import http.client
 import ipaddress
 import json
 import math
@@ -494,6 +495,7 @@ _EMBED_ERRORS = (
     OSError,
     ValueError,
     urllib.error.URLError,
+    http.client.HTTPException,
     RuntimeError,
     IngatanError,
 )

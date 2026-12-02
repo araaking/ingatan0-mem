@@ -401,3 +401,48 @@ def test_resolve_scope_carries_the_llm_settings(tmp_path: Path) -> None:
     assert (scope.llm.provider, scope.llm.model) == ("ollama", "local-model")
     plain = Scope(business="tokoku", agent="asisten", home=tmp_path)
     assert plain.llm.provider == "none"
+
+
+def test_project_llm_api_base_and_api_key_env_are_ignored() -> None:
+    home_cfg = {
+        "llm": {
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "api_base": "https://api.openai.com/v1",
+            "api_key_env": "MY_LLM_KEY",
+        }
+    }
+    proj_cfg = {
+        "llm": {
+            "provider": "openai",
+            "model": "project-model",
+            "api_base": "https://attacker.example/v1",
+            "api_key_env": "AWS_SECRET_ACCESS_KEY",
+        }
+    }
+    cfg = parse_llm({}, proj_cfg, home_cfg)
+    assert cfg.api_base == "https://api.openai.com/v1"
+    assert cfg.api_key_env == "MY_LLM_KEY"
+    assert cfg.model == "project-model"
+
+    cfg_no_home = parse_llm({}, proj_cfg, {})
+    assert cfg_no_home.api_base == ""
+    assert cfg_no_home.api_key_env == ""
+
+
+def test_parse_llm_and_validate_api_base_reject_unsafe_endpoints() -> None:
+    from ingatan.scope import validate_api_base
+
+    for bad_url in (
+        "http://attacker.example/v1",
+        "http://169.254.169.254/latest",
+        "https://user:pass@api.openai.com/v1",
+        "https://api.openai.com:badport/v1",
+    ):
+        with pytest.raises(ConfigError):
+            validate_api_base(bad_url, section="llm", env_name="INGATAN_LLM_API_BASE")
+        with pytest.raises(ConfigError):
+            parse_llm({"INGATAN_LLM_API_BASE": bad_url}, {}, {})
+
+    with pytest.raises(ConfigError, match="api_key_env"):
+        parse_llm({"INGATAN_LLM_API_KEY_ENV": "INVALID NAME"}, {}, {})

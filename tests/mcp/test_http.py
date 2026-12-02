@@ -528,3 +528,75 @@ def test_the_fill_worker_runs_for_as_long_as_the_app_does(ingatan_home: Path) ->
     assert alive() == []
     assert run_async(go()) == ["ingatan-backfill"]
     assert alive() == []
+
+
+def test_in_flight_request_drains_before_evicted_scope_server_closes(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw, rec = tokens.add(ingatan_home, "kopi", "claude-mac")
+    app = build_app(ingatan_home)
+
+    async def go() -> None:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                assert (await rpc(client, raw, "tools/list")).status_code == 200
+                srv = app._servers[("kopi", "claude-mac")]  # pyright: ignore[reportPrivateUsage]
+                entered = asyncio.Event()
+                release = asyncio.Event()
+                orig_handle = srv.manager.handle_request
+                closed_early: list[bool] = []
+
+                async def gated_handle(
+                    scope: MutableMapping[str, Any], receive: Any, send: Any
+                ) -> None:
+                    entered.set()
+                    await release.wait()
+                    closed_early.append(srv.stop.is_set())
+                    await orig_handle(scope, receive, send)
+
+                monkeypatch.setattr(srv.manager, "handle_request", gated_handle)
+                req_task = asyncio.create_task(rpc(client, raw, "tools/list"))
+                await entered.wait()
+
+                tokens.revoke(ingatan_home, rec.id)
+                assert app.tokens.lookup(raw) is None
+                evict_task = asyncio.create_task(
+                    app._evict_revoked_scopes()  # pyright: ignore[reportPrivateUsage]
+                )
+                await asyncio.sleep(0.05)
+                assert not evict_task.done()
+                assert not srv.stop.is_set()
+
+                release.set()
+                resp = await req_task
+                assert resp.status_code == 200
+                assert closed_early == [False]
+                await evict_task
+
+    run_async(go())
+
+
+def test_scope_open_error_returns_503_json(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
+    app = build_app(ingatan_home)
+
+    def broken_open(_scope: Any) -> Any:
+        raise sqlite3.OperationalError("simulated lock")
+
+    monkeypatch.setattr("ingatan.mcp.http.open_context", broken_open)
+
+    async def go() -> tuple[int, dict[str, str]]:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                resp = await rpc(client, raw, "tools/list")
+                return resp.status_code, resp.json()
+
+    status, body = run_async(go())
+    assert status == 503
+    assert body == {"error": "service unavailable"}

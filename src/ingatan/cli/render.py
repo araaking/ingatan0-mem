@@ -38,6 +38,15 @@ def _summary(entry: LogEntry) -> str:
             return f"superseded by {after['superseded_by']}"
         if after.get("pending_proposal"):
             return f"change waits for approval ({after['pending_proposal']})"
+    if entry.op == "link" and after.get("dst_id"):
+        relation = after.get("relation") or "related_to"
+        return f"linked to {after['dst_id']} ({relation})"
+    if entry.op == "unlink" and after.get("dst_id"):
+        relation = after.get("relation")
+        suffix = f" ({relation})" if relation else ""
+        return f"unlinked from {after['dst_id']}{suffix}"
+    if entry.op == "pin":
+        return "pinned" if after.get("pinned") else "unpinned"
     if entry.op == "conflict":
         others = ", ".join(str(other) for other in after.get("conflicts_with") or [])
         return f"possible conflict with {others} (found once the vector arrived)"

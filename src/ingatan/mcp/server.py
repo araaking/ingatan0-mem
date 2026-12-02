@@ -6,13 +6,15 @@ tool takes a business or an agent name, and nothing but protocol is written to s
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import sqlite3
 import sys
+import threading
 import time
-from collections.abc import Iterable, Iterator
-from typing import Annotated, Any, Literal
+from collections.abc import Callable, Iterable, Iterator
+from typing import Annotated, Any, Literal, TypeVar
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -33,6 +35,8 @@ from ingatan.scope import (
 from ingatan.search.local import limit_math_threads
 
 __all__ = ["background_fill", "build_multi_server", "build_server", "run"]
+
+T = TypeVar("T")
 
 SERVER_NAME = "ingatan"
 NOTE_EXCERPT_CHARS = 400
@@ -131,6 +135,19 @@ def _error(exc: BaseException) -> ToolError:
             pass
         return ToolError(message)
     return ToolError(f"The memory database is busy or unavailable ({exc}). Try again.")
+
+
+async def _run_ctx(ctx: Context, fn: Callable[[], T]) -> T:
+    """Execute sync SQLite/embedding work off the event loop, serialized per `Context`."""
+
+    def _call() -> T:
+        with ctx.lock:
+            return fn()
+
+    try:
+        return await asyncio.to_thread(_call)
+    except (IngatanError, sqlite3.Error) as exc:
+        raise _error(exc) from exc
 
 
 def _flat(text: str) -> str:
@@ -242,14 +259,11 @@ def build_server(ctx: Context) -> MCPServer:
     """Build the server for an open context. Exactly seven tools, no scope parameters."""
     server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS)
 
-    # The tools are `async def` on purpose: they run on the event-loop thread, where the
-    # SQLite connections were opened. A plain `def` would be moved to a worker thread.
+    # Every tool runs inside `asyncio.to_thread` guarded by `ctx.lock` so remote embeddings
+    # and SQLite queries never stall the event loop while keeping connection access serial.
     @server.tool(name="brief", description=BRIEF_DOC, structured_output=False)
     async def brief_tool() -> str:
-        try:
-            return brief.build(ctx)
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+        return await _run_ctx(ctx, lambda: brief.build(ctx))
 
     @server.tool(name="recall", description=RECALL_DOC, structured_output=False)
     async def recall_tool(
@@ -297,8 +311,9 @@ def build_server(ctx: Context) -> MCPServer:
         ] = True,
     ) -> str:
         effective_notes = notes if notes is not None else (0 if compact else 2)
-        try:
-            result = search.recall(
+        result = await _run_ctx(
+            ctx,
+            lambda: search.recall(
                 ctx,
                 query,
                 limit=limit,
@@ -307,9 +322,8 @@ def build_server(ctx: Context) -> MCPServer:
                 as_of=as_of,
                 category=category,
                 include_related=include_related,
-            )
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+            ),
+        )
         return _recall_text(query, result, include_closed, compact=compact)
 
     @server.tool(name="remember", description=REMEMBER_DOC, structured_output=False)
@@ -377,8 +391,9 @@ def build_server(ctx: Context) -> MCPServer:
             ),
         ] = True,
     ) -> str:
-        try:
-            result = facts.remember(
+        result = await _run_ctx(
+            ctx,
+            lambda: facts.remember(
                 ctx,
                 text,
                 keywords=keywords,
@@ -392,9 +407,8 @@ def build_server(ctx: Context) -> MCPServer:
                 check_conflicts=check_conflicts,
                 related_to=related_to,
                 dedup=dedup,
-            )
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+            ),
+        )
         return _remember_text(result)
 
     @server.tool(name="supersede", description=SUPERSEDE_DOC, structured_output=False)
@@ -402,10 +416,7 @@ def build_server(ctx: Context) -> MCPServer:
         old: Annotated[str, Field(description="Id of the outdated fact.")],
         new: Annotated[str, Field(description="Id of the fact that replaces it.")],
     ) -> str:
-        try:
-            return facts.supersede(ctx, old, new).message
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+        return await _run_ctx(ctx, lambda: facts.supersede(ctx, old, new).message)
 
     @server.tool(name="confirm", description=CONFIRM_DOC, structured_output=False)
     async def confirm_tool(
@@ -414,29 +425,20 @@ def build_server(ctx: Context) -> MCPServer:
             str, Field(description="Why it still holds. Name the other fact id for a conflict.")
         ],
     ) -> str:
-        try:
-            return facts.confirm(ctx, id, reason).message
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+        return await _run_ctx(ctx, lambda: facts.confirm(ctx, id, reason).message)
 
     @server.tool(name="forget", description=FORGET_DOC, structured_output=False)
     async def forget_tool(
         id: Annotated[str, Field(description="Id of the fact to delete.")],
     ) -> str:
-        try:
-            facts.forget(ctx, id)
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+        await _run_ctx(ctx, lambda: facts.forget(ctx, id))
         return f"Forgot {id}. Its text is deleted for good; a log entry without content remains."
 
     @server.tool(name="history", description=HISTORY_DOC, structured_output=False)
     async def history_tool(
         id_or_entity: Annotated[str, Field(description="A fact id (f_...) or an entity name.")],
     ) -> str:
-        try:
-            entries = facts.history(ctx, id_or_entity)
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+        entries = await _run_ctx(ctx, lambda: facts.history(ctx, id_or_entity))
         return _history_text(id_or_entity, entries)
 
     return server
@@ -463,6 +465,7 @@ def build_multi_server(
     allowed = tuple(businesses)
     allowed_set = frozenset(allowed)
     opened: dict[str, Context] = {}
+    opened_lock = threading.Lock()
 
     def get_ctx(business: str) -> Context:
         name = (business or "").strip()
@@ -471,20 +474,32 @@ def build_multi_server(
                 f"Business {business!r} is not allowed on this server. "
                 f"Allowed: {', '.join(allowed)}."
             )
-        ctx = opened.get(name)
-        if ctx is None:
-            scope = Scope(
-                business=name,
-                agent=agent,
-                home=home,
-                token_budget=token_budget,
-                require_approval=require_approval,
-                embeddings=resolved_embeddings,
-            )
-            ctx = opened[name] = _open_with_retry(scope)
-            if scope.embeddings.defer:
-                backfill.notify(scope)  # catch up on what an earlier session left queued
-        return ctx
+        with opened_lock:
+            ctx = opened.get(name)
+            if ctx is None:
+                scope = Scope(
+                    business=name,
+                    agent=agent,
+                    home=home,
+                    token_budget=token_budget,
+                    require_approval=require_approval,
+                    embeddings=resolved_embeddings,
+                )
+                ctx = opened[name] = _open_with_retry(scope)
+                if scope.embeddings.defer:
+                    backfill.notify(scope)  # catch up on what an earlier session left queued
+            return ctx
+
+    async def _run_business(business: str, fn: Callable[[Context], T]) -> T:
+        def _call() -> T:
+            ctx = get_ctx(business)
+            with ctx.lock:
+                return fn(ctx)
+
+        try:
+            return await asyncio.to_thread(_call)
+        except (IngatanError, sqlite3.Error) as exc:
+            raise _error(exc) from exc
 
     server = MCPServer(
         SERVER_NAME,
@@ -495,10 +510,7 @@ def build_multi_server(
 
     @server.tool(name="brief", description=BRIEF_DOC, structured_output=False)
     async def brief_tool(business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC)]) -> str:
-        try:
-            return brief.build(get_ctx(business))
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+        return await _run_business(business, brief.build)
 
     @server.tool(name="recall", description=RECALL_DOC, structured_output=False)
     async def recall_tool(
@@ -547,9 +559,10 @@ def build_multi_server(
         ] = True,
     ) -> str:
         effective_notes = notes if notes is not None else (0 if compact else 2)
-        try:
-            result = search.recall(
-                get_ctx(business),
+        result = await _run_business(
+            business,
+            lambda c: search.recall(
+                c,
                 query,
                 limit=limit,
                 notes_limit=effective_notes,
@@ -557,9 +570,8 @@ def build_multi_server(
                 as_of=as_of,
                 category=category,
                 include_related=include_related,
-            )
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+            ),
+        )
         return _recall_text(query, result, include_closed, compact=compact)
 
     @server.tool(name="remember", description=REMEMBER_DOC, structured_output=False)
@@ -628,9 +640,10 @@ def build_multi_server(
             ),
         ] = True,
     ) -> str:
-        try:
-            result = facts.remember(
-                get_ctx(business),
+        result = await _run_business(
+            business,
+            lambda c: facts.remember(
+                c,
                 text,
                 keywords=keywords,
                 entities=entities,
@@ -643,9 +656,8 @@ def build_multi_server(
                 check_conflicts=check_conflicts,
                 related_to=related_to,
                 dedup=dedup,
-            )
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+            ),
+        )
         return _remember_text(result)
 
     @server.tool(name="supersede", description=SUPERSEDE_DOC, structured_output=False)
@@ -654,10 +666,7 @@ def build_multi_server(
         old: Annotated[str, Field(description="Id of the outdated fact.")],
         new: Annotated[str, Field(description="Id of the fact that replaces it.")],
     ) -> str:
-        try:
-            return facts.supersede(get_ctx(business), old, new).message
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+        return await _run_business(business, lambda c: facts.supersede(c, old, new).message)
 
     @server.tool(name="confirm", description=CONFIRM_DOC, structured_output=False)
     async def confirm_tool(
@@ -667,20 +676,14 @@ def build_multi_server(
             str, Field(description="Why it still holds. Name the other fact id for a conflict.")
         ],
     ) -> str:
-        try:
-            return facts.confirm(get_ctx(business), id, reason).message
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+        return await _run_business(business, lambda c: facts.confirm(c, id, reason).message)
 
     @server.tool(name="forget", description=FORGET_DOC, structured_output=False)
     async def forget_tool(
         business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC)],
         id: Annotated[str, Field(description="Id of the fact to delete.")],
     ) -> str:
-        try:
-            facts.forget(get_ctx(business), id)
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+        await _run_business(business, lambda c: facts.forget(c, id))
         return f"Forgot {id}. Its text is deleted for good; a log entry without content remains."
 
     @server.tool(name="history", description=HISTORY_DOC, structured_output=False)
@@ -688,10 +691,7 @@ def build_multi_server(
         business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC)],
         id_or_entity: Annotated[str, Field(description="A fact id (f_...) or an entity name.")],
     ) -> str:
-        try:
-            entries = facts.history(get_ctx(business), id_or_entity)
-        except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+        entries = await _run_business(business, lambda c: facts.history(c, id_or_entity))
         return _history_text(id_or_entity, entries)
 
     return server, opened

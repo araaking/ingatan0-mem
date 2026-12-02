@@ -193,9 +193,10 @@ def _fit_core(header: str, check: list[_Item], tiers: dict[str, list[_Item]], bu
         if used > limit:
             break
         kept.add(position)
-    for position, (item, name) in enumerate(everyone):
-        if position not in kept:
-            tiers[name].remove(item)
+    kept_objs = {id(item) for position, (item, _) in enumerate(everyone) if position in kept}
+    tiers = {
+        name: [item for item in items if id(item) in kept_objs] for name, items in tiers.items()
+    }
     while True:
         text = _core(header, shown_check, omitted_check, tiers)
         if len(text) <= limit:

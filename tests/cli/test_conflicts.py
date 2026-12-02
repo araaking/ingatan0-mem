@@ -197,3 +197,45 @@ def test_log_line_of_a_late_conflict_names_the_other_fact() -> None:
     change = {"before": {"conflicts_with": []}, "after": {"conflicts_with": ["f_1", "f_3"]}}
     entry = LogEntry(7, "2026-11-11T09:00:00Z", "a", "conflict", "f_2", "agent", "a", change)
     assert "possible conflict with f_1, f_3" in log_line(entry)
+
+
+def test_link_resolves_conflict_in_report_and_log_line_formats_link_unlink_pin() -> None:
+    log = Log()
+    log.add("create", "f_1", {"text": "a", "conflicts_with": []})
+    log.add("create", "f_2", {"text": "b", "conflicts_with": ["f_1"]})
+    log.add("link", "f_1", {"dst_id": "f_2", "relation": "related_to", "resolved_conflicts": [1]})
+    assert compute_report(log.entries) == ConflictReport(candidates=1, resolved=1)
+
+    link_entry = LogEntry(
+        1,
+        "2026-11-11T09:00:00Z",
+        "a",
+        "link",
+        "f_1",
+        "business",
+        "a",
+        {"before": {"edge": None}, "after": {"dst_id": "f_2", "relation": "part_of"}},
+    )
+    unlink_entry = LogEntry(
+        2,
+        "2026-11-11T09:00:01Z",
+        "a",
+        "unlink",
+        "f_1",
+        "business",
+        "a",
+        {"before": {"edges": []}, "after": {"dst_id": "f_2", "relation": None}},
+    )
+    pin_entry = LogEntry(
+        3,
+        "2026-11-11T09:00:02Z",
+        "a",
+        "pin",
+        "f_1",
+        "business",
+        "a",
+        {"before": {"pinned": False}, "after": {"pinned": True}},
+    )
+    assert "linked to f_2 (part_of)" in log_line(link_entry)
+    assert "unlinked from f_2" in log_line(unlink_entry)
+    assert "pinned" in log_line(pin_entry)
