@@ -22,6 +22,9 @@ General usability, search precision, and operational improvements based on real-
 - **Hermes built-in mirror conflicts & cache bounds (`integrations/hermes`)**: `on_memory_write` supplies metadata or leading-subject entity anchors so consecutive built-in memory updates trigger `similar_facts` conflict detection; `_prefetch_cache` is bounded (`MAX_PREFETCH_CACHE = 128`) and completed threads are pruned on enqueue.
 - **CLI resilience, bulk import atomicity, & deploy configs (`cli/commands.py`, `brief`, `ingest`, `deploy/`)**: `cli_command` catches `sqlite3.Error` cleanly with exit code 1; `_load_import_records` validates JSON arrays safely and `import_facts` validates all records upfront before mutating the store; `brief` prunes overflowing items in `O(N)` without `list.remove`; `ingest` prunes skipped/hidden folders during traversal via `os.walk`; fixed `header -Server` syntax in `deploy/Caddyfile` and added `/healthz` plus `proxy_buffering off` in `deploy/nginx-ingatan.conf`.
 
+### Added
+- **Eval charts and check results in the README (`scripts/render_eval_charts.py`)**: the *Measured numbers* sections (English and Indonesian) now show a table of code-check results (pytest, ruff, pyright, evals), a stacked bar chart of eval scenarios per category (pass by pattern or anonymized incident, skipped, failing) with its data table, and a bar chart of each brief's size as a share of its token budget. A standard-library script draws both charts from `evals/reports/latest.md` as light and dark SVGs in `assets/` (picked with `<picture>`); they carry no date, and `tests/test_eval_charts.py` fails when they fall behind the committed report. `--check` compares without writing.
+
 ### Earlier [Unreleased] Notes (2026-11-28)
 
 

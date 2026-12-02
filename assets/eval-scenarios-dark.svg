@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="506" viewBox="0 0 720 506" role="img" aria-label="Eval scenarios per category · Skenario eval per kategori" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+<title>Eval scenarios per category · Skenario eval per kategori</title>
+<rect x="0.5" y="0.5" width="719" height="505" rx="8" fill="#191919" stroke="#30363d"/>
+<text x="24.0" y="34.0" fill="#efefef" font-size="16" font-weight="600">Eval scenarios per category · Skenario eval per kategori</text>
+<text x="24.0" y="54.0" fill="#9c9c9c" font-size="13">53 scenarios (7 from anonymized incidents): 52 pass, 1 skipped</text>
+<text x="24.0" y="74.0" fill="#9c9c9c" font-size="13">53 skenario (7 dari insiden teranonimisasi): 52 lulus, 1 dilewati</text>
+<rect x="24.0" y="90.0" width="12" height="12" rx="2" fill="#338ced"/>
+<text x="42.0" y="100.0" fill="#9c9c9c" font-size="12">pass: pattern · lulus: pola</text>
+<rect x="228.0" y="90.0" width="12" height="12" rx="2" fill="#e76624"/>
+<text x="246.0" y="100.0" fill="#9c9c9c" font-size="12">pass: incident · lulus: insiden</text>
+<rect x="456.0" y="90.0" width="12" height="12" rx="2" fill="#666666"/>
+<text x="474.0" y="100.0" fill="#9c9c9c" font-size="12">skipped · dilewati</text>
+<line x1="164.0" y1="118.0" x2="164.0" y2="454.0" stroke="#474747" stroke-width="1"/>
+<text x="164.0" y="470.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">0</text>
+<line x1="288.0" y1="118.0" x2="288.0" y2="454.0" stroke="#303030" stroke-width="1"/>
+<text x="288.0" y="470.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">2</text>
+<line x1="412.0" y1="118.0" x2="412.0" y2="454.0" stroke="#303030" stroke-width="1"/>
+<text x="412.0" y="470.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">4</text>
+<line x1="536.0" y1="118.0" x2="536.0" y2="454.0" stroke="#303030" stroke-width="1"/>
+<text x="536.0" y="470.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">6</text>
+<line x1="660.0" y1="118.0" x2="660.0" y2="454.0" stroke="#303030" stroke-width="1"/>
+<text x="660.0" y="470.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">8</text>
+<text x="660.0" y="488.0" fill="#9c9c9c" font-size="11" text-anchor="end">scenarios · skenario</text>
+<text x="152.0" y="134.0" fill="#efefef" font-size="12" text-anchor="end">inflection</text>
+<path d="M164.0,123.0H656.0Q660.0,123.0 660.0,127.0V133.0Q660.0,137.0 656.0,137.0H164.0Z" fill="#338ced"/>
+<text x="666.0" y="134.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">8</text>
+<text x="152.0" y="158.0" fill="#efefef" font-size="12" text-anchor="end">brief</text>
+<rect x="164.0" y="147.0" width="246.0" height="14" fill="#338ced"/>
+<path d="M412.0,147.0H532.0Q536.0,147.0 536.0,151.0V157.0Q536.0,161.0 532.0,161.0H412.0Z" fill="#e76624"/>
+<text x="542.0" y="158.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">6</text>
+<text x="152.0" y="182.0" fill="#efefef" font-size="12" text-anchor="end">conflict</text>
+<rect x="164.0" y="171.0" width="184.0" height="14" fill="#338ced"/>
+<path d="M350.0,171.0H470.0Q474.0,171.0 474.0,175.0V181.0Q474.0,185.0 470.0,185.0H350.0Z" fill="#e76624"/>
+<text x="480.0" y="182.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">5</text>
+<text x="152.0" y="206.0" fill="#efefef" font-size="12" text-anchor="end">proposal</text>
+<path d="M164.0,195.0H470.0Q474.0,195.0 474.0,199.0V205.0Q474.0,209.0 470.0,209.0H164.0Z" fill="#338ced"/>
+<text x="480.0" y="206.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">5</text>
+<text x="152.0" y="230.0" fill="#efefef" font-size="12" text-anchor="end">leak-agent</text>
+<path d="M164.0,219.0H408.0Q412.0,219.0 412.0,223.0V229.0Q412.0,233.0 408.0,233.0H164.0Z" fill="#338ced"/>
+<text x="418.0" y="230.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
+<text x="152.0" y="254.0" fill="#efefef" font-size="12" text-anchor="end">leak-business</text>
+<path d="M164.0,243.0H408.0Q412.0,243.0 412.0,247.0V253.0Q412.0,257.0 408.0,257.0H164.0Z" fill="#338ced"/>
+<text x="418.0" y="254.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
+<text x="152.0" y="278.0" fill="#efefef" font-size="12" text-anchor="end">partial-word</text>
+<rect x="164.0" y="267.0" width="184.0" height="14" fill="#338ced"/>
+<path d="M350.0,267.0H408.0Q412.0,267.0 412.0,271.0V277.0Q412.0,281.0 408.0,281.0H350.0Z" fill="#e76624"/>
+<text x="418.0" y="278.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
+<text x="152.0" y="302.0" fill="#efefef" font-size="12" text-anchor="end">stale</text>
+<path d="M164.0,291.0H408.0Q412.0,291.0 412.0,295.0V301.0Q412.0,305.0 408.0,305.0H164.0Z" fill="#338ced"/>
+<text x="418.0" y="302.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
+<text x="152.0" y="326.0" fill="#efefef" font-size="12" text-anchor="end">forget</text>
+<path d="M164.0,315.0H346.0Q350.0,315.0 350.0,319.0V325.0Q350.0,329.0 346.0,329.0H164.0Z" fill="#338ced"/>
+<text x="356.0" y="326.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">3</text>
+<text x="152.0" y="350.0" fill="#efefef" font-size="12" text-anchor="end">supersede</text>
+<path d="M164.0,339.0H346.0Q350.0,339.0 350.0,343.0V349.0Q350.0,353.0 346.0,353.0H164.0Z" fill="#338ced"/>
+<text x="356.0" y="350.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">3</text>
+<text x="152.0" y="374.0" fill="#efefef" font-size="12" text-anchor="end">usage</text>
+<rect x="164.0" y="363.0" width="122.0" height="14" fill="#338ced"/>
+<path d="M288.0,363.0H346.0Q350.0,363.0 350.0,367.0V373.0Q350.0,377.0 346.0,377.0H288.0Z" fill="#e76624"/>
+<text x="356.0" y="374.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">3</text>
+<text x="152.0" y="398.0" fill="#efefef" font-size="12" text-anchor="end">noise</text>
+<rect x="164.0" y="387.0" width="60.0" height="14" fill="#338ced"/>
+<path d="M226.0,387.0H284.0Q288.0,387.0 288.0,391.0V397.0Q288.0,401.0 284.0,401.0H226.0Z" fill="#e76624"/>
+<text x="294.0" y="398.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">2</text>
+<text x="152.0" y="422.0" fill="#efefef" font-size="12" text-anchor="end">graph</text>
+<path d="M164.0,411.0H222.0Q226.0,411.0 226.0,415.0V421.0Q226.0,425.0 222.0,425.0H164.0Z" fill="#338ced"/>
+<text x="232.0" y="422.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">1</text>
+<text x="152.0" y="446.0" fill="#efefef" font-size="12" text-anchor="end">semantic</text>
+<path d="M164.0,435.0H222.0Q226.0,435.0 226.0,439.0V445.0Q226.0,449.0 222.0,449.0H164.0Z" fill="#666666"/>
+<text x="232.0" y="446.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">1</text>
+</svg>
