@@ -10,7 +10,11 @@ Decisions:
   delete the row. A closed fact is never recalled, its id still resolves, `history` by id
   and by entity still shows the whole story (create, undo) and nothing in the database
   disappears except through `forget`. The conflict pairs of the closed fact are resolved
-  with resolution `undo`.
+  with resolution `undo`. Such a fact is not retracted: it carries no reason, and a later
+  `remember` of the same text is saved ("I did not mean to write that" is not "that is
+  false").
+- Undoing a `retract` reopens the fact and the pairs the retraction resolved, so the
+  statement can be remembered again. It is how the user brings a statement back.
 - An entry can only be undone while nothing built on it: no later entry may mention the
   same fact or a fact/proposal the entry touched. Later entries that were themselves
   undone do not count, so changes can be unwound newest first. Across the two files only
@@ -130,6 +134,8 @@ def _related_ids(op: str, fact_id: str, before: dict[str, Any], after: dict[str,
             ids.add(str(after["superseded_by"]))
     elif op == "confirm" and before.get("pending_proposal"):
         ids.add(str(before["pending_proposal"]))
+    elif op == "retract" and after.get("proposal_id"):
+        ids.add(str(after["proposal_id"]))
     elif op in ("link", "unlink") and after.get("dst_id"):
         ids.add(str(after["dst_id"]))
     ids.discard("None")
@@ -561,6 +567,58 @@ def _undo_conflict(
     return ({"resolved_conflicts": []}, {"resolved_conflicts": resolved})
 
 
+def _undo_retract(
+    ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Bring a retracted statement back: the fact is open again and its pairs reopen.
+
+    A retraction applied by approving a proposal puts that proposal back in the queue, and
+    the fact is marked `check first` by it again, as undoing any approval does.
+    """
+    assert entry.fact_id is not None
+    row = _fact(conn, entry.fact_id)
+    if row["retracted_at"] != after.get("retracted_at") or row["valid_to"] != after.get("valid_to"):
+        raise ValidationError(
+            f"Fact {row['id']} changed since the retraction, so it cannot be undone."
+        )
+    mark = row["pending_proposal"]
+    proposal_id = after.get("proposal_id")
+    if proposal_id:
+        proposal = conn.execute(
+            "SELECT status FROM proposals WHERE id = ?", (proposal_id,)
+        ).fetchone()
+        if proposal is None or proposal["status"] != "approved":
+            raise ValidationError(f"Proposal {proposal_id} is no longer in the approved state.")
+        conn.execute(
+            "UPDATE proposals SET status = 'pending', decided_at = NULL WHERE id = ?",
+            (proposal_id,),
+        )
+        mark = proposal_id
+    conn.execute(
+        "UPDATE facts SET valid_to = ?, retracted_at = NULL, retract_reason = NULL, "
+        "pending_proposal = ? WHERE id = ?",
+        (before.get("valid_to"), mark, row["id"]),
+    )
+    reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "retract")
+    undo_before: dict[str, Any] = {
+        "valid_to": row["valid_to"],
+        "retracted_at": row["retracted_at"],
+        "retract_reason": row["retract_reason"],
+    }
+    undo_after: dict[str, Any] = {
+        "valid_to": before.get("valid_to"),
+        "retracted_at": None,
+        "retract_reason": None,
+        "reopened_conflicts": reopened,
+    }
+    if proposal_id:
+        undo_before["proposal_status"] = "approved"
+        undo_after["proposal_id"] = proposal_id
+        undo_after["proposal_status"] = "pending"
+        undo_after["pending_proposal"] = mark
+    return undo_before, undo_after
+
+
 _HANDLERS: dict[str, Handler] = {
     "conflict": _undo_conflict,
     "create": _undo_create,
@@ -570,4 +628,5 @@ _HANDLERS: dict[str, Handler] = {
     "link": _undo_link,
     "unlink": _undo_unlink,
     "pin": _undo_pin,
+    "retract": _undo_retract,
 }

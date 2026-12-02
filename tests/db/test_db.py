@@ -537,3 +537,20 @@ def test_lookup_indexes_exist_and_serve_their_queries(tmp_path: Path) -> None:
             assert index in plan, plan
     finally:
         conn.close()
+
+
+def test_migration_8_adds_the_retraction_columns_and_no_index(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path / "toko.db")
+    try:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(facts)")}
+        assert {"retracted_at", "retract_reason"} <= columns
+        indexed = {
+            r[0]
+            for r in conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'facts'"
+            )
+            if r[0]
+        }
+        assert not any("retract" in sql for sql in indexed)
+    finally:
+        conn.close()

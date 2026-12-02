@@ -163,11 +163,15 @@ def is_valid_sql(alias: str = "", *, as_of_mode: bool = False) -> str:
     """The validity filter. Bind `:now` to `timeutil.iso(timeutil.now())` (or `as_of`).
 
     When `as_of_mode` is True (time-travel query), facts that were valid at `:now` are included
-    even if they were superseded at a later timestamp.
+    even if they were superseded at a later timestamp. A retracted fact is not: it was
+    withdrawn as never true, so it was not valid at any time.
     """
     p = f"{alias}." if alias else ""
     if as_of_mode:
-        return f"({p}valid_from <= :now AND ({p}valid_to IS NULL OR {p}valid_to > :now))"
+        return (
+            f"({p}valid_from <= :now AND ({p}valid_to IS NULL OR {p}valid_to > :now) "
+            f"AND {p}retracted_at IS NULL)"
+        )
     return (
         f"({p}valid_from <= :now AND ({p}valid_to IS NULL OR {p}valid_to > :now) "
         f"AND {p}superseded_by IS NULL)"
@@ -246,13 +250,17 @@ def status_of(
     open_conflicts: set[str] | None = None,
 ) -> str:
     """`valid`, `check first`, `possible conflict` (both joined with a comma),
-    or for a closed fact `superseded` / `expired`.
+    or for a closed fact `retracted` / `superseded` / `expired`.
 
-    `open_conflicts`, from `open_conflict_ids`, answers the conflict question for many rows
-    at once; without it each row asks the database itself.
+    `retracted` is a fact withdrawn as never true (`facts.retract`); its reason is shown by
+    `history`, not here. `open_conflicts`, from `open_conflict_ids`, answers the conflict
+    question for many rows at once; without it each row asks the database itself.
     """
     row: Any = fact_row
     now = _now()
+    keys = row.keys()  # a sqlite3.Row: `in` on the row itself would test its values
+    if "retracted_at" in keys and row["retracted_at"] is not None:
+        return "retracted"
     if row["superseded_by"] is not None:
         return "superseded"
     if row["valid_to"] is not None and row["valid_to"] <= now:
