@@ -35,7 +35,7 @@ from ingatan.cli.conflicts import (
     render_report,
     scan_conflicts,
 )
-from ingatan.cli.render import log_line, render_diff, shorten
+from ingatan.cli.render import log_line, one_line, render_diff, safe, shorten
 from ingatan.db import fact_text_key, normalize_fact_text
 from ingatan.errors import ConfigError, IngatanError, NotFoundError, ValidationError
 from ingatan.facts import review as review_logic
@@ -139,10 +139,10 @@ def cli_command(func: F) -> F:
         try:
             return func(*args, **kwargs)
         except IngatanError as exc:
-            typer.echo(f"ingatan: {exc.message}", err=True)
+            typer.echo(f"ingatan: {safe(exc.message, keep_newlines=True)}", err=True)
             raise typer.Exit(1) from exc
         except sqlite3.Error as exc:
-            typer.echo(f"ingatan: database error: {exc}", err=True)
+            typer.echo(f"ingatan: database error: {safe(str(exc))}", err=True)
             raise typer.Exit(1) from exc
 
     return wrapper  # type: ignore[return-value]
@@ -326,7 +326,7 @@ def _setup_claude_code(*, assume_yes: bool, interactive: bool) -> None:
     else:
         typer.echo(f"Claude Code: this adds the Ingatan server to {change.path}:")
         for line in _import(module, "diff_lines")(change):
-            typer.echo(line)
+            typer.echo(safe(line))
         if assume_yes:
             approved = True
         elif interactive:
@@ -488,7 +488,7 @@ def token_list() -> None:
     if not records:
         typer.echo("No tokens. Create one with `ingatan token add`.")
     for r in records:
-        typer.echo(f"{r.id}  {r.business}  {r.agent}  {r.created}  {r.label}".rstrip())
+        typer.echo(safe(f"{r.id}  {r.business}  {r.agent}  {r.created}  {r.label}".rstrip()))
 
 
 @token_app.command("revoke")
@@ -575,21 +575,22 @@ def proposals_list(business: BusinessOption = None, agent: AgentOption = None) -
         if not pending:
             typer.echo("No pending proposals.")
         for p in pending:
-            typer.echo(f"{p.id}  [{p.tier}]  {p.agent}  {p.created_at[:10]}")
-            typer.echo(f"    {p.text}")
+            typer.echo(safe(f"{p.id}  [{p.tier}]  {p.agent}  {p.created_at[:10]}"))
+            typer.echo(f"    {one_line(p.text)}")
             source = p.payload.get("source")
             if isinstance(source, dict) and source.get("extracted_by"):  # pyright: ignore[reportUnknownMemberType]
-                by = source["extracted_by"]  # pyright: ignore[reportUnknownVariableType]
+                by = one_line(str(source["extracted_by"]))  # pyright: ignore[reportUnknownArgumentType]
                 typer.echo(f"    extracted by {by}: a model read this out of a text, check it")
             for link in p.payload.get("links") or []:
                 target = str(link.get("to"))
                 found = find_fact(ctx, target)
                 shown = f': "{shorten(str(found[1]["text"]), 80)}"' if found else " (gone)"
-                typer.echo(f"    would link to {target} ({link.get('relation')}){shown}")
+                relation = one_line(str(link.get("relation")))
+                typer.echo(f"    would link to {one_line(target)} ({relation}){shown}")
             if p.supersedes:
                 old = _replaced_text(ctx, p.supersedes)
                 shown = f': "{shorten(old, 80)}"' if old is not None else " (no longer exists)"
-                typer.echo(f"    would supersede {p.supersedes}{shown}")
+                typer.echo(f"    would supersede {one_line(str(p.supersedes))}{shown}")
 
 
 def _echo_skipped_links(ctx: Context, fact_id: str) -> None:
@@ -685,7 +686,7 @@ def forget(
             raise NotFoundError(f"No fact {fact_id}.")
         row = found[1]
         if not yes:
-            typer.echo(f"{fact_id}  [{row['tier']}]  {row['agent']}")
+            typer.echo(safe(f"{fact_id}  [{row['tier']}]  {row['agent']}"))
             typer.echo(f"    {shorten(str(row['text']), 300)}")
             if not typer.confirm("Forget this fact for good? This cannot be undone."):
                 typer.echo("Nothing was forgotten.")
@@ -746,7 +747,7 @@ def extract(
     for text in report.texts:
         typer.echo(f"  {'would propose' if dry_run else 'proposed'}: {shorten(text, 100)}")
     if report.errors:
-        typer.echo(f"ingatan: the model failed on a text: {report.last_error}", err=True)
+        typer.echo(f"ingatan: the model failed on a text: {one_line(report.last_error)}", err=True)
     if report.proposed and not dry_run:
         typer.echo(
             "Nothing is a fact yet. Review with `ingatan proposals list`, then "
@@ -796,7 +797,7 @@ def ingest(
     skipped = report.skipped
     if isinstance(skipped, (list, tuple)):
         for item in skipped:  # pyright: ignore[reportUnknownVariableType]
-            typer.echo(f"  skipped: {item}")
+            typer.echo(f"  skipped: {one_line(str(item))}")
 
 
 def _load_import_records(path: Path) -> list[dict[str, Any]]:
@@ -1206,7 +1207,7 @@ def _review_forget(ctx: Context, pair: review_logic.OpenConflict) -> None:
         typer.echo("  That fact is no longer there.")
         return
     row = found[1]
-    typer.echo(f"  {fact_id}  [{row['tier']}]  {row['agent']}")
+    typer.echo(safe(f"  {fact_id}  [{row['tier']}]  {row['agent']}"))
     typer.echo(f"      {shorten(str(row['text']), 300)}")
     if not typer.confirm("Forget this fact for good? This cannot be undone."):
         typer.echo("  Nothing was forgotten.")
@@ -1306,12 +1307,12 @@ def conflicts_review(
                     # Approval mode queues the change. The person at this terminal is the
                     # approver, so asking again in `proposals approve` would be asking twice.
                     proposals.approve(ctx, outcome.proposal_id)
-                    typer.echo(f"  {outcome.message} Approved here.")
+                    typer.echo(f"  {one_line(outcome.message)} Approved here.")
                 else:
-                    typer.echo(f"  {outcome.message}")
+                    typer.echo(f"  {one_line(outcome.message)}")
             except IngatanError as exc:
                 failed += 1
-                typer.echo(f"  Not changed: {exc.message}")
+                typer.echo(f"  Not changed: {one_line(exc.message)}")
                 continue
             if not outcome.message.startswith("Skipped"):
                 resolved += 1
@@ -1353,7 +1354,7 @@ def reindex(
     typer.echo(setup_steps.reindex_summary(provider, report))
     if report.errors > 0:
         if report.last_error:
-            typer.echo(f"ingatan: embedding error: {report.last_error}", err=True)
+            typer.echo(f"ingatan: embedding error: {one_line(report.last_error)}", err=True)
         raise typer.Exit(1)
 
 
@@ -1497,7 +1498,7 @@ def alias_add(
     """Register a project-scoped alias pair for bidirectional recall expansion."""
     with _open(agent, business) as ctx:
         t, c = search.add_alias(ctx, term, canonical)
-        typer.echo(f"Saved alias in {ctx.scope.business}: {t} <-> {c}")
+        typer.echo(safe(f"Saved alias in {ctx.scope.business}: {t} <-> {c}"))
 
 
 @alias_app.command("list")
@@ -1510,7 +1511,7 @@ def alias_list(business: BusinessOption = None, agent: AgentOption = None) -> No
             typer.echo("No aliases configured.")
             return
         for term, canonical in items:
-            typer.echo(f"{term}  <->  {canonical}")
+            typer.echo(safe(f"{term}  <->  {canonical}"))
 
 
 @alias_app.command("remove")
