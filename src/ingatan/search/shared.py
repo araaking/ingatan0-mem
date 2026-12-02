@@ -34,13 +34,14 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import socket
 import struct
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -337,16 +338,148 @@ _spawn_lock = threading.Lock()
 _last_spawn = float("-inf")
 
 
+# What the shared process inherits from its caller. Ingatan's own settings and what an
+# interpreter needs to start and find its packages; nothing else. A caller can be another
+# application (the Hermes plugin runs inside Hermes), whose API keys must not end up in a
+# long-lived process that never needs them. Compared upper-case: Windows names are not
+# case-sensitive. SYSTEMROOT in particular: without it Python on Windows cannot open sockets.
+_CHILD_ENV_NAMES = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "USERNAME",
+        "SHELL",
+        "LANG",
+        "LANGUAGE",
+        "TZ",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "OMP_NUM_THREADS",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "ALLUSERSPROFILE",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "OS",
+    }
+)
+_CHILD_ENV_PREFIXES = ("INGATAN_", "LC_")
+# Run by the caller's interpreter, in the child's environment: can a fresh process there
+# start the serve command and load the model? `find_spec` locates without importing.
+_PROBE = (
+    "import importlib.util as u, sys; "
+    "sys.exit(0 if all(u.find_spec(m) for m in "
+    "('ingatan.cli', 'numpy', 'onnxruntime', 'sentencepiece')) else 1)"
+)
+_PROBE_SECONDS = 15.0
+_probe_cache: dict[str, bool] = {}
+
+
+def _child_env() -> dict[str, str]:
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if name.upper() in _CHILD_ENV_NAMES or name.upper().startswith(_CHILD_ENV_PREFIXES)
+    }
+
+
+def _child_cwd() -> str | None:
+    """The data folder: `python -m` puts the working folder first on `sys.path`, and the
+    caller's working folder can be any project (a `numpy.py` there must not be imported)."""
+    try:
+        home = data_home()
+        home.mkdir(parents=True, exist_ok=True)
+        return str(home)
+    except OSError:
+        return None
+
+
+def _interpreter_can_serve(env: Mapping[str, str], cwd: str | None) -> bool | None:
+    """True or False when a fresh `sys.executable` can (not) run the serve command with the
+    model packages; None when that could not be found out. Asked once per process."""
+    if sys.executable in _probe_cache:
+        return _probe_cache[sys.executable]
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _PROBE],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=dict(env),
+            cwd=cwd,
+            timeout=_PROBE_SECONDS,
+            check=False,
+        )
+    except Exception:
+        return None
+    if done.returncode not in (0, 1):
+        return None
+    _probe_cache[sys.executable] = done.returncode == 0
+    return _probe_cache[sys.executable]
+
+
+def _serve_command(idle_unload_seconds: int, env: Mapping[str, str], cwd: str | None) -> list[str]:
+    """How to start `ingatan embeddings serve`.
+
+    `INGATAN_BIN` (an `ingatan` executable) when set. Otherwise this interpreter, when a fresh
+    process of it has Ingatan and the model packages: that is the case for the MCP server and
+    the CLI, and keeps caller and process on the same version. Otherwise the `ingatan` on
+    PATH: a caller that is another application (the Hermes plugin runs inside Hermes, whose
+    Python may reach Ingatan only through a path its plugin added, and lacks the model
+    packages) starts the installed tool instead. With none of these, this interpreter.
+    """
+    args = ["embeddings", "serve", "--idle-seconds", str(idle_unload_seconds)]
+    explicit = os.environ.get("INGATAN_BIN", "").strip()
+    if explicit:
+        return [explicit, *args]
+    here = [sys.executable, "-m", "ingatan.cli", *args]
+    if _interpreter_can_serve(env, cwd) is False:
+        found = shutil.which("ingatan", path=env.get("PATH"))
+        if found:
+            return [found, *args]
+    return here
+
+
 def _spawn(idle_unload_seconds: int) -> None:
     """Start the process, detached from this one, with nothing connected to its streams.
 
     A stdio MCP server speaks its protocol on stdout, so the child must never inherit it.
     """
+    env = _child_env()
+    cwd = _child_cwd()
     options: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "close_fds": True,
+        "env": env,
+        "cwd": cwd,
     }
     if os.name == "nt":
         options["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
@@ -354,18 +487,7 @@ def _spawn(idle_unload_seconds: int) -> None:
         )
     else:
         options["start_new_session"] = True
-    child = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "ingatan.cli",
-            "embeddings",
-            "serve",
-            "--idle-seconds",
-            str(idle_unload_seconds),
-        ],
-        **options,
-    )
+    child = subprocess.Popen(_serve_command(idle_unload_seconds, env, cwd), **options)
     # Collect its exit status when it leaves, so it never lingers as a defunct process.
     threading.Thread(target=child.wait, name="ingatan-shared-reaper", daemon=True).start()
 
