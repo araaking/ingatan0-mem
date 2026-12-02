@@ -89,7 +89,11 @@ def test_supersede_logs_before_and_after_validity_and_the_new_id(
     entry = audit.entries(ctx, fact_id=old)[-1]
     assert (entry.op, entry.tier, entry.owner) == ("supersede", "agent", "claude-code")
     assert entry.change is not None
-    assert entry.change["before"] == {"valid_to": None, "superseded_by": None}
+    assert entry.change["before"] == {
+        "valid_to": None,
+        "superseded_by": None,
+        "pending_proposal": None,
+    }
     after = entry.change["after"]
     assert after["valid_to"] == "2026-11-11T09:00:00Z" and after["superseded_by"] == new
     assert len(after["resolved_conflicts"]) == 1
@@ -537,3 +541,168 @@ def test_queued_supersede_from_agent_fact_preserves_category_and_pinned(
     promoted = row(approval_ctx, new_id)
     assert promoted["category"] == "procedure"
     assert promoted["pinned"] == 1
+
+
+# ---- checks are made again under the write lock ---------------------------------------
+
+
+def test_a_fact_superseded_meanwhile_by_another_process_is_not_superseded_again(
+    make_ctx: MakeContext, ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.facts import change
+
+    other = make_ctx()  # its own connections, like a second process
+    old = rem(ctx, "Supplier kain utama adalah toko-a", ["supplier"])
+    first = rem(ctx, "Supplier kain utama adalah toko-b", ["supplier"])
+    second = rem(ctx, "Supplier kain utama adalah toko-c", ["supplier"])
+    real_now = change.now_iso
+    raced: list[bool] = []
+
+    def now_then_race() -> str:
+        # Runs after `supersede` looked at the old fact and before it takes the write lock.
+        if not raced:
+            raced.append(True)
+            facts.supersede(other, old, second)
+        return real_now()
+
+    monkeypatch.setattr(change, "now_iso", now_then_race)
+    with pytest.raises(ValidationError, match="already closed"):
+        facts.supersede(ctx, old, first)
+    assert row(ctx, old)["superseded_by"] == second
+    entries = [e for e in audit.entries(ctx, fact_id=old) if e.op == "supersede"]
+    assert len(entries) == 1
+
+
+def test_confirm_logs_the_values_it_replaced_under_the_write_lock(
+    make_ctx: MakeContext, ctx: Context, frozen_clock: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.facts import change
+
+    other = make_ctx()
+    fid = rem(ctx, "Harga kopi", ["harga"])
+    frozen_clock.advance(days=1)
+    real_find = change.find_fact
+    raced: list[bool] = []
+
+    def find_then_race(c: Context, fact_id: str) -> Any:
+        found = real_find(c, fact_id)
+        if not raced:
+            # Another process confirms after this call looked at the fact.
+            raced.append(True)
+            facts.confirm(other, fid, "Dicek dengan pemilik toko")
+        return found
+
+    monkeypatch.setattr(change, "find_fact", find_then_race)
+    facts.confirm(ctx, fid, "Dicek lagi dengan kasir")
+    confirms = sorted(
+        (e for e in audit.entries(ctx, fact_id=fid) if e.op == "confirm"), key=lambda e: e.id
+    )
+    assert len(confirms) == 2
+    assert confirms[0].change is not None and confirms[1].change is not None
+    # The later confirm replaced what the earlier one wrote, not what it saw before the lock.
+    assert (
+        confirms[1].change["before"]["review_after"] == confirms[0].change["after"]["review_after"]
+    )
+
+
+def test_a_second_change_cannot_be_queued_while_a_confirmed_one_still_waits(
+    approval_ctx: Context,
+) -> None:
+    ctx = approval_ctx
+    old = approved(ctx, "Harga paket hemat Rp 50.000", keywords=["paket"])
+    first = rem(ctx, "Harga paket hemat Rp 55.000", ["paket"])
+    second = rem(ctx, "Harga paket hemat Rp 60.000", ["paket"])
+    waiting = facts.supersede(ctx, old, first).proposal_id
+    facts.confirm(ctx, old, "Dicek dengan daftar harga hari ini")
+    assert row(ctx, old)["pending_proposal"] is None  # confirm clears `check first`
+    with pytest.raises(ValidationError, match=f"waiting for approval \\({waiting}\\)"):
+        facts.supersede(ctx, old, second)
+    assert [p.id for p in proposals.pending(ctx)] == [waiting]
+
+
+# ---- confirm checks the fact and the length of the reason first ---------------------
+
+
+def test_confirm_with_a_missing_id_and_a_huge_reason_is_not_found_without_redacting(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.facts import _util, change
+
+    def no_redact(_: str) -> str:
+        raise AssertionError("redact ran before the fact was found")
+
+    monkeypatch.setattr(_util, "redact", no_redact)
+    monkeypatch.setattr(change, "redact", no_redact, raising=False)
+    with pytest.raises(NotFoundError):
+        facts.confirm(ctx, "f_000000000000", "x" * 50_000)
+
+
+def test_confirm_refuses_a_reason_over_the_limit_and_changes_nothing(ctx: Context) -> None:
+    from ingatan.facts.change import MAX_REASON_CHARS
+
+    assert MAX_REASON_CHARS == 2_000
+    fid = rem(ctx, "Harga kopi", ["harga"])
+    before = snapshot(ctx)
+    with pytest.raises(ValidationError, match="too long"):
+        facts.confirm(ctx, fid, "a" * (MAX_REASON_CHARS + 1))
+    assert snapshot(ctx) == before
+    facts.confirm(ctx, fid, "a" * MAX_REASON_CHARS)
+
+
+def test_confirm_strips_control_characters_from_the_reason(ctx: Context) -> None:
+    fid = rem(ctx, "Harga kopi", ["harga"])
+    facts.confirm(ctx, fid, "Dicek\r\x1b[2K kasir‮ bilang\x00 tetap")
+    entry = audit.entries(ctx, fact_id=fid)[-1]
+    assert entry.change is not None
+    assert entry.change["after"]["reason"] == "Dicek\n[2K kasir bilang tetap"
+
+
+# ---- undo of a direct supersede puts a waiting change's mark back -------------------
+
+
+def test_undo_of_a_direct_supersede_restores_the_mark_of_a_waiting_proposal(
+    ctx: Context,
+) -> None:
+    old = approved(ctx, "Jam buka 09.00", keywords=["jam"])
+    queued = facts.remember(
+        ctx, "Jam buka 10.00", keywords=["jam"], tier="business", as_proposal=True
+    )
+    assert queued.proposal_id is not None
+    facts.supersede(ctx, old, queued.proposal_id)
+    assert row(ctx, old)["pending_proposal"] == queued.proposal_id
+    new = approved(ctx, "Jam buka 08.00", keywords=["jam"])
+    facts.supersede(ctx, old, new)
+    assert row(ctx, old)["pending_proposal"] is None
+    entry = [e for e in audit.entries(ctx, fact_id=old) if e.op == "supersede"][-1]
+    audit.undo(ctx, entry.id)
+    assert row(ctx, old)["superseded_by"] is None
+    assert row(ctx, old)["pending_proposal"] == queued.proposal_id
+
+
+def test_history_reads_an_entry_it_already_has_only_once(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.db import transaction
+
+    fid = rem(ctx, "Harga kopi", ["harga"])
+    with transaction(ctx.business):
+        audit.write(
+            ctx.business,
+            agent="claude-code",
+            op="confirm",
+            fact_id=fid,
+            tier="agent",
+            owner="claude-code",
+            before={"review_after": None},
+            after={"review_after": None, "affects": [fid]},
+        )
+    calls: list[int] = []
+    real_get = audit.get
+
+    def counting_get(c: Context, log_id: int) -> Any:
+        calls.append(log_id)
+        return real_get(c, log_id)
+
+    monkeypatch.setattr(audit, "get", counting_get)
+    assert len(facts.history(ctx, fid)) == 2
+    assert calls == []

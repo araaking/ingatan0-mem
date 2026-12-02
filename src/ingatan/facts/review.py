@@ -6,7 +6,8 @@ applies one of three answers, each through the function an agent would use, so e
 is in the log and can be undone:
 
 - `keep_both`: `confirm` on the newer fact with a reason that names the older one (that is
-  what resolves the pair), then a `related_to` link between the two.
+  what resolves the pair), then a `related_to` link between the two, which has a `link`
+  entry of its own (undo the link first, then the confirm).
 - `keep_newer` / `keep_older`: `supersede` of the other fact.
 
 Forgetting one of the two is not offered here: `forget` cannot be undone and keeps its own
@@ -15,7 +16,9 @@ confirmation in the CLI.
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from ingatan.errors import IngatanError, ValidationError
@@ -54,15 +57,20 @@ class ReviewOutcome:
     proposal_id: str | None = None
 
 
-def _valid_facts(ctx: Context) -> dict[str, tuple[int, sqlite3.Row]]:
-    """Every valid visible fact by id, with the index of the file it lives in."""
+def _valid_facts(ctx: Context, ids: Iterable[str]) -> dict[str, tuple[int, sqlite3.Row]]:
+    """The valid visible facts among `ids`, with the index of the file each lives in.
+
+    Only the facts named by open pairs are read, not every fact of both files.
+    """
+    wanted = json.dumps(sorted(set(ids)))
     now = now_iso()
     found: dict[str, tuple[int, sqlite3.Row]] = {}
     for index, conn in enumerate(ctx.connections()):
         rows = conn.execute(
             "SELECT id, text, valid_from, created_at, seq FROM facts "
-            f"WHERE {is_valid_sql()} AND {ctx.visible_sql(conn)}",
-            {"now": now, **ctx.params},
+            "WHERE id IN (SELECT value FROM json_each(:ids)) "
+            f"AND {is_valid_sql()} AND {ctx.visible_sql(conn)}",
+            {"ids": wanted, "now": now, **ctx.params},
         ).fetchall()
         for row in rows:
             found[str(row["id"])] = (index, row)
@@ -77,11 +85,11 @@ def _age_key(entry: tuple[int, sqlite3.Row]) -> tuple[str, str, int, int]:
 
 def open_pairs(ctx: Context) -> list[OpenConflict]:
     """Every unresolved conflict whose both facts are still valid and visible."""
-    facts = _valid_facts(ctx)
     rows = ctx.business.execute(
         "SELECT id, fact_a, fact_b, created_at FROM conflicts "
         "WHERE resolved_at IS NULL ORDER BY id ASC"
     ).fetchall()
+    facts = _valid_facts(ctx, [str(r["fact_a"]) for r in rows] + [str(r["fact_b"]) for r in rows])
     out: list[OpenConflict] = []
     for row in rows:
         a, b = str(row["fact_a"]), str(row["fact_b"])
@@ -146,7 +154,7 @@ def resolve_pair(ctx: Context, pair: OpenConflict, action: str) -> ReviewOutcome
             f"Reviewed with {pair.older_id}: both are true and stay valid.",
         )
         try:
-            link_facts(ctx, pair.newer_id, pair.older_id, relation="related_to", _audit=False)
+            link_facts(ctx, pair.newer_id, pair.older_id, relation="related_to")
         except IngatanError as exc:
             # The confirm is in, and it settled the pair. Saying "not changed" would be false.
             return ReviewOutcome(

@@ -23,8 +23,8 @@ from ingatan.facts._util import (
     now_iso,
     record_conflicts,
 )
+from ingatan.facts._util import clean_text as _clean_text
 from ingatan.facts.links import link_facts
-from ingatan.redact import redact
 from ingatan.scope import Context, find_fact
 from ingatan.search import CATEGORIES, FactHit, is_valid_sql, similar_facts
 from ingatan.search import embed as embed_store
@@ -64,13 +64,15 @@ def create_fact(
     text, entities, keywords, tier, agent, kind, source, and optionally review_after,
     review_interval_days, id, `similar` (ids to open conflict pairs with) and `_extra`
     (extra keys for the log entry's `after`, used by approval). Text, entities and
-    keywords are redacted again here as defence in depth, so a caller that forgot
-    to clean a value cannot store a secret.
+    keywords are cleaned again here (control characters, then redaction) as defence in
+    depth, so a caller that forgot to clean a value cannot store a secret.
     """
     now = now_iso()
     fact_id = str(fields.get("id") or new_id("f_"))
     kind = str(fields["kind"])
-    safe_text = redact(str(fields["text"]))
+    safe_text = _clean_text(str(fields["text"]))
+    if not safe_text:
+        raise ValidationError("The fact text is empty.")
     safe_entities = clean_list(fields.get("entities") or [])  # type: ignore[arg-type]
     safe_keywords = clean_list(fields.get("keywords") or [])  # type: ignore[arg-type]
     review_after: str | None = None
@@ -168,10 +170,16 @@ def _source(
     for key in ("session", "document", "extracted_by"):
         value = extra.get(key)
         if value:
-            out[key] = redact(str(value))
+            cleaned = _clean_text(str(value))
+            if cleaned:
+                out[key] = cleaned
     if episode is not None:
-        # Lets `forget` delete the captured turn this fact was digested from (US-9).
+        # Lets `forget` delete the captured turn this fact was digested from (US-9). An
+        # episode id counts rows of one business file, so the business is kept with it: a
+        # global fact can be forgotten from another business, whose episode with the same
+        # number has nothing to do with it.
         out["episode"] = episode
+        out["episode_business"] = ctx.scope.business
     return out
 
 
@@ -245,26 +253,43 @@ def _find_duplicate(
 def _refresh_duplicate(
     ctx: Context,
     conn: sqlite3.Connection,
-    existing: sqlite3.Row,
     *,
+    tier: str,
+    category: str,
+    clean_text: str,
     keywords: list[str],
     entities: list[str],
     pinned: bool,
     episode: int | None,
-    mark_episode: bool = True,
-) -> RememberResult:
-    """Refresh review_after and metadata on the fact this text repeats; create nothing."""
-    fact_id = str(existing["id"])
-    now = now_iso()
-    new_review = existing["review_after"]
-    if existing["kind"] == "volatile" and existing["review_interval_days"]:
-        new_review = timeutil.iso(
-            timeutil.now() + timedelta(days=int(existing["review_interval_days"]))
-        )
-    merged_kw = clean_list([*loads_list(str(existing["keywords"])), *keywords])
-    merged_ent = clean_list([*loads_list(str(existing["entities"])), *entities])
-    new_pinned = 1 if (pinned or existing["pinned"]) else 0
+    mark_episode: bool,
+    links: Sequence[tuple[str, str]],
+) -> RememberResult | None:
+    """If an open fact already says `clean_text`, refresh it and return the result; else None.
+
+    The repeat is looked up under the write lock, so a fact another process saved or closed
+    a moment ago is seen as it is now, and the refresh, its log entry and the links the
+    caller asked for are one transaction. Every column the refresh changes is in the log
+    entry's `before` and `after`, so `undo` can put each one back. Each link writes a `link`
+    entry of its own (a link resolves the open pair between the two facts).
+    """
     with transaction(ctx.business), transaction(conn):
+        existing = _find_duplicate(
+            ctx, conn, tier=tier, category=category, clean_text=clean_text, entities=entities
+        )
+        if existing is None:
+            return None
+        fact_id = str(existing["id"])
+        now = now_iso()
+        new_review = existing["review_after"]
+        if existing["kind"] == "volatile" and existing["review_interval_days"]:
+            new_review = timeutil.iso(
+                timeutil.now() + timedelta(days=int(existing["review_interval_days"]))
+            )
+        old_kw = loads_list(str(existing["keywords"]))
+        old_ent = loads_list(str(existing["entities"]))
+        merged_kw = clean_list([*old_kw, *keywords])
+        merged_ent = clean_list([*old_ent, *entities])
+        new_pinned = bool(pinned or existing["pinned"])
         conn.execute(
             "UPDATE facts SET review_after = ?, last_used = ?, keywords = ?, entities = ?, "
             "pinned = ? WHERE id = ?",
@@ -273,7 +298,7 @@ def _refresh_duplicate(
                 now,
                 json.dumps(merged_kw, ensure_ascii=False),
                 json.dumps(merged_ent, ensure_ascii=False),
-                new_pinned,
+                1 if new_pinned else 0,
                 fact_id,
             ),
         )
@@ -287,14 +312,23 @@ def _refresh_duplicate(
             before={
                 "review_after": existing["review_after"],
                 "pending_proposal": existing["pending_proposal"],
+                "keywords": old_kw,
+                "entities": old_ent,
+                "pinned": bool(existing["pinned"]),
             },
             after={
                 "review_after": new_review,
                 "pending_proposal": existing["pending_proposal"],
+                "keywords": merged_kw,
+                "entities": merged_ent,
+                "pinned": new_pinned,
                 "reason": "dedup: the same text was remembered again",
                 "resolved_conflicts": [],
             },
         )
+        for tid, relation in links:
+            if tid != fact_id:
+                link_facts(ctx, fact_id, tid, relation=relation)
         if mark_episode:
             _mark_episode(ctx, episode)
     return RememberResult(fact_id, None, [], f"Already remembered as {fact_id} (refreshed).")
@@ -344,7 +378,7 @@ def remember(
         raise ValidationError(
             f"Unknown category '{category}'. Use one of: {', '.join(CATEGORIES)}."
         )
-    clean_text = redact(text or "").strip()
+    clean_text = _clean_text(text or "")
     if not clean_text:
         raise ValidationError("The fact text is empty.")
     if len(clean_text) > MAX_FACT_CHARS:
@@ -391,30 +425,33 @@ def remember(
     needs_approval = as_proposal or (tier != "agent" and ctx.scope.require_approval)
     conn = ctx.conn_for_tier(tier)
 
-    if dedup and not needs_approval and resolved_valid_from is None:
-        dup = _find_duplicate(
+    check_repeat = dedup and not needs_approval and resolved_valid_from is None
+
+    def refresh_repeat() -> RememberResult | None:
+        return _refresh_duplicate(
             ctx,
             conn,
             tier=tier,
             category=category,
             clean_text=clean_text,
+            keywords=keyword_list,
             entities=entity_list,
+            pinned=pinned,
+            episode=episode,
+            mark_episode=mark_episode,
+            links=links,
         )
-        if dup is not None:
-            res = _refresh_duplicate(
-                ctx,
-                conn,
-                dup,
-                keywords=keyword_list,
-                entities=entity_list,
-                pinned=pinned,
-                episode=episode,
-                mark_episode=mark_episode,
-            )
-            for tid, relation in links:
-                if tid != res.fact_id and res.fact_id is not None:
-                    link_facts(ctx, res.fact_id, tid, relation=relation, _audit=False)
-            return res
+
+    if check_repeat and (
+        _find_duplicate(
+            ctx, conn, tier=tier, category=category, clean_text=clean_text, entities=entity_list
+        )
+        is not None
+    ):
+        # Before any model call: a repeat needs no vector and no conflict check.
+        repeated = refresh_repeat()
+        if repeated is not None:
+            return repeated
 
     # With `defer`, a fact that is saved directly is saved without a vector: the model is
     # not called here at all, and `backfill` embeds the fact and runs the meaning-based
@@ -473,9 +510,26 @@ def remember(
         )
 
     if not needs_approval:
-        fields = {**content, "tier": tier, "agent": ctx.scope.agent, "similar": similar_ids}
+        new_fact: dict[str, Any] = {
+            **content,
+            "tier": tier,
+            "agent": ctx.scope.agent,
+            "similar": similar_ids,
+        }
+        if links:
+            # The links are part of the create: its log entry names them, and undoing the
+            # create removes them again.
+            new_fact["_extra"] = {
+                "links": {"created": [[tid, relation] for tid, relation in links], "skipped": []}
+            }
         with transaction(ctx.business), transaction(conn):
-            fact_id = create_fact(conn, ctx, fields)
+            if check_repeat:
+                # Looked at again under the write lock: another process may have saved the
+                # same text while the model or the conflict check ran.
+                repeated = refresh_repeat()
+                if repeated is not None:
+                    return repeated
+            fact_id = create_fact(conn, ctx, new_fact)
             if new_vec:
                 embed_store.store_fact_embedding(
                     conn, fact_id, clean_text, ctx.scope.embeddings, vector=new_vec
@@ -483,8 +537,7 @@ def remember(
             elif deferred:
                 backfill.enqueue(conn, fact_id, check_conflicts=check_conflicts)
             for tid, relation in links:
-                if tid != fact_id:
-                    link_facts(ctx, fact_id, tid, relation=relation, _audit=False)
+                link_facts(ctx, fact_id, tid, relation=relation, _audit=False)
             if mark_episode:
                 _mark_episode(ctx, episode)
         if deferred:

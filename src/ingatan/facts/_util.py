@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from collections.abc import Iterable, Mapping
@@ -10,10 +11,29 @@ from typing import Any
 
 from ingatan import timeutil
 from ingatan.db import transaction
+from ingatan.errors import NotFoundError, ValidationError
 from ingatan.redact import redact
 from ingatan.scope import Context
 
 DEFAULT_REVIEW_DAYS = 30
+
+# Characters that change how a terminal shows the text around them instead of being text:
+# C0 controls other than tab and newline (NUL, ESC, ...), DEL, C1 controls, and the
+# bidirectional overrides and isolates. A fact holding "\r\x1b[2K" can hide what it says
+# from the person who reviews it, and a NUL breaks the full text index.
+_CONTROLS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f‪-‮⁦-⁩]")
+_LINE_BREAKS = re.compile("\r\n?")
+
+
+def strip_controls(text: str) -> str:
+    """`text` without control characters: CRLF and a lone CR become LF, tab and LF stay."""
+    return _CONTROLS.sub("", _LINE_BREAKS.sub("\n", text))
+
+
+def clean_text(text: str) -> str:
+    """What every written text goes through: control characters out first (so they cannot
+    split a secret and hide it from the patterns), then redaction, then outer whitespace."""
+    return redact(strip_controls(text)).strip()
 
 
 def new_id(prefix: str) -> str:
@@ -25,11 +45,11 @@ def now_iso() -> str:
 
 
 def clean_list(items: Iterable[str] | None) -> list[str]:
-    """Redact, strip and de-duplicate (case-insensitively) a list of short strings."""
+    """Clean (see `clean_text`) and de-duplicate (case-insensitively) a list of short strings."""
     seen: set[str] = set()
     out: list[str] = []
     for item in items or []:
-        value = redact(str(item)).strip()
+        value = clean_text(str(item))
         key = value.casefold()
         if value and key not in seen:
             seen.add(key)
@@ -68,18 +88,26 @@ def fact_fields(row: sqlite3.Row, *names: str) -> dict[str, Any]:
 
 
 def existing_fact_ids(ctx: Context, ids: Iterable[str]) -> list[str]:
-    """The ids that exist as facts in either file (no visibility check)."""
+    """The ids that exist as facts in either file and that the caller may see.
+
+    A fact the caller cannot see (another agent's private fact) behaves as missing: a pair
+    with it would put its id into log entries that every agent can read.
+    """
     found: list[str] = []
     for fact_id in dict.fromkeys(ids):
         for conn in ctx.connections():
-            if conn.execute("SELECT 1 FROM facts WHERE id = ?", (fact_id,)).fetchone():
+            row = conn.execute(
+                f"SELECT 1 FROM facts WHERE id = :id AND {ctx.visible_sql(conn)}",
+                {"id": fact_id, **ctx.params},
+            ).fetchone()
+            if row is not None:
                 found.append(fact_id)
                 break
     return found
 
 
 def record_conflicts(ctx: Context, new_id_: str, others: Iterable[str]) -> list[str]:
-    """Open a `conflicts` pair between `new_id_` and each existing id. Returns those ids.
+    """Open a `conflicts` pair between `new_id_` and each visible existing id. Returns those.
 
     Pairs always live in the business file, even when one fact is global. Pairs that were
     already recorded (whether open or previously resolved) are skipped so a confirmed pair
@@ -139,3 +167,18 @@ def is_closed(row: sqlite3.Row) -> bool:
     return row["superseded_by"] is not None or (
         row["valid_to"] is not None and row["valid_to"] <= now_iso()
     )
+
+
+def reload_open(conn: sqlite3.Connection, fact_id: str, what: str = "Fact") -> sqlite3.Row:
+    """The fact row as it is now. Called inside the caller's write transaction on `conn`.
+
+    Checks made before `BEGIN IMMEDIATE` can be outdated by another process by the time the
+    lock is held. Raises `NotFoundError` for a fact that is gone and `ValidationError` for
+    one that was closed meanwhile.
+    """
+    row = conn.execute("SELECT * FROM facts WHERE id = ?", (fact_id,)).fetchone()
+    if row is None:
+        raise NotFoundError(f"No fact {fact_id}.")
+    if is_closed(row):
+        raise ValidationError(f"{what} {fact_id} is already closed (superseded or expired).")
+    return row

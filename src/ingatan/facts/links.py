@@ -8,7 +8,7 @@ from typing import Any
 from ingatan import audit
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
-from ingatan.facts._util import is_closed, now_iso, resolve_conflicts
+from ingatan.facts._util import is_closed, now_iso, reload_open, resolve_conflicts
 from ingatan.scope import Context, find_fact
 
 __all__ = ["RELATIONS", "link_facts", "related_ids", "set_pinned", "unlink_facts"]
@@ -185,11 +185,15 @@ def set_pinned(ctx: Context, fact_id: str, pinned: bool, *, _audit: bool = True)
     conn, row = found
     if is_closed(row):
         raise ValidationError(f"Fact {fact_id} is closed.")
-    prev = bool(row["pinned"])
     nxt = bool(pinned)
-    if prev == nxt:
+    if bool(row["pinned"]) == nxt:
         return
     with transaction(conn):
+        # Read again under the write lock: the log entry holds the value replaced now.
+        row = reload_open(conn, fact_id)
+        prev = bool(row["pinned"])
+        if prev == nxt:
+            return
         conn.execute("UPDATE facts SET pinned = ? WHERE id = ?", (1 if nxt else 0, fact_id))
         if _audit:
             audit.write(
