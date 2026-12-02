@@ -18,6 +18,10 @@ on:
       - "v*"
   workflow_dispatch:
 
+# Least privilege for the workflow token; a job that needs more asks for it itself.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest

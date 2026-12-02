@@ -5,18 +5,44 @@ and the MCP server (the seven tools). Hermes allows one external memory provider
 Ingatan takes that slot. The built-in `MEMORY.md` / `USER.md` memory stays on. The MCP server
 does not use the slot, so Ingatan keeps working through MCP alone if you ever switch provider.
 
-**Read the list at the end first: the memory-provider plugin has not yet run against a real Hermes install (the MCP stdio server has been used in real sessions).**
+**Read the list at the end first.** A user has run the memory-provider plugin on Hermes v0.23.3 and reported what is marked as confirmed there, along with two bugs that are now fixed (the setup file was not read before `initialize()`, and the shared embedding process was started with Hermes' own Python). The rest of the list is still unverified. The MCP stdio server has been used in real sessions.
 
-## 1. Install Ingatan where Hermes can import it
+## 1. Install Ingatan twice: as a command, and where Hermes can import it
 
-The plugin imports the `ingatan` package, so install it into the Python environment that runs
-Hermes (and keep an `ingatan` command available for the MCP server):
+Two different programs use Ingatan here, and each needs it in its own place:
 
-```
-pip install -e /path/to/ingatan      # or: uv tool install --editable /path/to/ingatan
-```
+- **The `ingatan` command** runs the MCP server and, with semantic search, the shared
+  embedding process. Install it as a tool, with the `vector` extra if you want semantic search:
 
-Installing in `--editable` mode ensures `git pull` updates the running binary after you restart Hermes/MCP.
+  ```
+  uv tool install --editable /path/to/ingatan \
+    --with numpy --with onnxruntime --with sentencepiece     # the three: semantic search only
+  ```
+
+- **The plugin** runs inside Hermes and imports the `ingatan` package, so the package must be
+  installed into the Python environment that runs Hermes. A tool installed with `uv tool` or
+  `pipx` lives in its own environment and is *not* importable from Hermes. Find Hermes'
+  Python from the first line of the `hermes` script, then install into it:
+
+  ```
+  head -1 "$(command -v hermes)"                 # e.g. #!/home/you/.hermes/.../venv/bin/python
+  /home/you/.hermes/.../venv/bin/python -m pip install -e /path/to/ingatan
+  ```
+
+  The model packages are not needed there: the plugin never loads the model itself.
+
+When Hermes manages its own environment, `hermes update` may recreate it and drop the second
+install; run the `pip install` again after an update (`hermes memory status` reports the
+provider as unavailable when the package is missing). `--editable` keeps both installs on
+your checkout, so a `git pull` reaches them after you restart Hermes and the MCP server.
+
+With semantic search on and `[embeddings] shared` (the default), the first caller that finds
+no shared embedding process starts one. When that caller is the plugin, Hermes' Python usually
+lacks the model packages, so Ingatan starts the `ingatan` command found on `PATH` instead.
+If Hermes runs without that command on its `PATH` (a systemd unit, for example), set
+`INGATAN_BIN` to its full path in Hermes' environment. The process gets Ingatan's own
+variables and what an interpreter needs to start, not the rest of Hermes' environment, so
+API keys from Hermes' `.env` do not reach it.
 
 ## 2. Copy the plugin
 
@@ -51,8 +77,12 @@ INGATAN_AGENT=hermes           # optional; falls back to .ingatan.toml agent, co
 INGATAN_HOME=...               # optional, default ~/.ingatan
 ```
 
-Without `INGATAN_BUSINESS` (and no `.ingatan.toml` in Hermes' working folder) `is_available()`
-returns false and the plugin does nothing.
+`hermes memory setup` writes the business and agent to `$HERMES_HOME/ingatan.json`. Hermes asks
+`is_available()` before it calls `initialize()`, so until then the plugin looks for that file in
+the folder Hermes' own `get_hermes_home()` names (it knows the active profile), else in
+`HERMES_HOME`, else in `~/.hermes`. Once `initialize()` has passed `hermes_home`, that folder
+is used. With no business from any of these sources `is_available()` returns false and the
+plugin does nothing.
 
 ## 4. The MCP server
 
@@ -125,10 +155,22 @@ so Ingatan stays usable from any MCP client, not only Hermes:
 - Every method accepts `**kwargs` and none raises (except `save_config` /
   `write_config_fields` refusing an invalid name).
 
+## Confirmed by a user on Hermes v0.23.3
+
+- Hermes calls `is_available()` before `initialize()` (`agent/agent_init_memory_provider.py`),
+  so the plugin must find its scope without `hermes_home`. It now does (see section 3).
+- A user plugin is loaded under a private module name (`_hermes_user_memory.ingatan__source_<hash>`),
+  so a copied folder named `ingatan` does not hide the installed `ingatan` package and does not
+  need to be renamed.
+- `initialize` receives `agent_context` (`primary`, `cron` or `subagent`), `resumed`,
+  `message_count`, `platform` and `hermes_home`.
+- `cli.py` is imported without running the plugin's `__init__.py`, so it must work on its own.
+  It imports the installed `ingatan` package, not the plugin folder.
+
 ## Not yet verified against a real Hermes install
 
-From HOOK_FINDINGS.md section A and the "Not verified" summary. All of the plugin is written
-from upstream docs and source read on the web, plus third-party plugins:
+From HOOK_FINDINGS.md section A and the "Not verified" summary. Apart from the points above,
+the plugin is written from upstream docs and source read on the web, plus third-party plugins:
 
 - Everything end to end: that Hermes loads this plugin, calls these methods with these
   arguments, and that a session records episodes and receives the brief.
@@ -136,12 +178,13 @@ from upstream docs and source read on the web, plus third-party plugins:
   `requires_hermes`).
 - What `kind: exclusive` in `plugin.yaml` does. Only the one-provider rule in
   `MemoryManager.add_provider` is verified.
-- Whether Hermes puts the plugin folder on `sys.path` under the name `ingatan`. If it does,
-  `import ingatan` inside the plugin would find the plugin folder instead of the installed
-  package and the plugin would silently stay idle (see `capture-errors.log` or run
-  `hermes memory status`). Rename the copied folder if that happens.
-- Whether `initialize` really receives `agent_context` and `resumed` (read from upstream docs;
-  older Hermes may omit them, and the plugin then treats the session as primary).
+- Older Hermes versions may not pass `agent_context` and `resumed` to `initialize`; the plugin
+  then treats the session as primary.
+- Registering the provider through a package entry point, so that a Hermes-managed
+  environment installs it by itself, instead of copying the folder and installing the package
+  by hand.
+- One provider for several businesses (`INGATAN_BUSINESSES`): the plugin captures and prefetches
+  for one business per Hermes process; the MCP server already supports an allowlist.
 - Hermes on Windows and its default `HERMES_HOME` there. The owner runs Hermes on a VPS.
 - That MCP tool names are exactly `mcp_<server>_<tool>`, and that `env` is the only way the
   server gets its scope. `system_prompt_block()` being called once per session is also from
