@@ -121,6 +121,23 @@ GENERIC_ENTITY_MIN_FACTS = 10
 GENERIC_ENTITY_FREQ_RATIO = 0.35
 MIN_CONFLICT_OVERLAP_RATIO = 0.35
 GENERIC_ONLY_OVERLAP_RATIO = 0.50
+# Recall input caps (search/core.py).
+MAX_QUERY_CHARS = 1000
+MAX_RECALL_LIMIT = 50
+# Noise gate / tail gates: below MIN_NOISE_GATE_QUERY_TOKENS terms the gates never drop
+# facts; MIN_CORPUS_FOR_TAIL_GATE / MIN_NOTES_FOR_TAIL_GATE are the store sizes below
+# which the tail gates (facts / notes) never run.
+MIN_NOISE_GATE_QUERY_TOKENS = 3
+MIN_CORPUS_FOR_TAIL_GATE = 8
+MIN_NOTES_FOR_TAIL_GATE = 4
+# similar_facts guards: two facts naming different external resources are a conflict only
+# when nearly alike (RESOURCE_ID_OVERRIDE_RATIO); a specific shared entity needs at least
+# MIN_CONFLICT_SHARED_TOKENS topic tokens (SHORT_FACT_MAX_TOKENS for tiny facts), while a
+# generic-only shared entity needs MIN_GENERIC_SHARED_TOKENS.
+RESOURCE_ID_OVERRIDE_RATIO = 0.75
+MIN_CONFLICT_SHARED_TOKENS = 2
+SHORT_FACT_MAX_TOKENS = 4
+MIN_GENERIC_SHARED_TOKENS = 3
 # How many lexically closest facts per file `similar_facts` examines in detail. A store with
 # fewer facts sharing the entity than this is examined in full.
 SIMILAR_CANDIDATE_LIMIT = 200
@@ -682,10 +699,12 @@ def recall(
         raise ValidationError(
             f"Unknown category '{category}'. Use one of: {', '.join(CATEGORIES)}."
         )
-    if len(query or "") > 1000:
-        raise ValidationError("The recall query is too long (maximum 1000 characters).")
-    if limit < 0 or limit > 50:
-        raise ValidationError("The recall limit must be between 0 and 50.")
+    if len(query or "") > MAX_QUERY_CHARS:
+        raise ValidationError(
+            f"The recall query is too long (maximum {MAX_QUERY_CHARS} characters)."
+        )
+    if limit < 0 or limit > MAX_RECALL_LIMIT:
+        raise ValidationError(f"The recall limit must be between 0 and {MAX_RECALL_LIMIT}.")
     raw_tokens = _tokens(query)
     if not raw_tokens or limit <= 0:
         return RecallResult()
@@ -806,7 +825,7 @@ def recall(
 
     # Filter out noise-only hits on multi-term queries (preserving semantic & alias hits).
     # This check is lazy: a fact a strong signal already keeps is never re-tokenized.
-    if pool and len(tokens) >= 3 and non_noise:
+    if pool and len(tokens) >= MIN_NOISE_GATE_QUERY_TOKENS and non_noise:
         kept: dict[str, _Candidate] = {}
         # The (maybe narrower) noise-free term list, shared with the precompute pass.
         same_terms = len(target_terms) == len(tokens)
@@ -828,7 +847,11 @@ def recall(
         # Off-topic collision gate on non-trivial stores: if a 3+ specific-word query only
         # matched ONE single token anywhere in the entire store (e.g. "resep rendang padang"
         # colliding only on "resep") with no entity, phrase, alias, or semantic match, drop it.
-        if pool and len(non_noise) >= 3 and total_valid >= 8:
+        if (
+            pool
+            and len(non_noise) >= MIN_NOISE_GATE_QUERY_TOKENS
+            and total_valid >= MIN_CORPUS_FOR_TAIL_GATE
+        ):
             has_strong_signal = any(
                 fid in entity_counts
                 or fid in phrase_bm
@@ -845,7 +868,7 @@ def recall(
                     pool = {}
         # When the store is non-trivial, drop weak single-term tail hits: those far below
         # the best hit of their own index and file, with nothing else speaking for them.
-        if len(pool) > 1 and total_valid >= 8:
+        if len(pool) > 1 and total_valid >= MIN_CORPUS_FOR_TAIL_GATE:
             pool = {
                 fid: cand
                 for fid, cand in pool.items()
@@ -1048,7 +1071,7 @@ def _notes(
     # Drop noise-only notes on multi-term queries and weak tail notes on non-trivial note stores.
     kept_ids = list(rows)
     note_total = int(conn.execute("SELECT count(*) FROM notes").fetchone()[0])
-    if len(tokens) >= 3 and non_noise:
+    if len(tokens) >= MIN_NOISE_GATE_QUERY_TOKENS and non_noise:
         note_matched: dict[int, set[int]] = {}
         filtered: list[int] = []
         for nid in kept_ids:
@@ -1061,8 +1084,8 @@ def _notes(
         kept_ids = filtered
         if (
             kept_ids
-            and len(non_noise) >= 3
-            and note_total >= 4
+            and len(non_noise) >= MIN_NOISE_GATE_QUERY_TOKENS
+            and note_total >= MIN_NOTES_FOR_TAIL_GATE
             and not alias_tokens
             and not any(nid in sem_note_ids for nid in kept_ids)
         ):
@@ -1071,7 +1094,7 @@ def _notes(
                 covered.update(note_matched.get(nid, ()))
             if len(covered) <= 1:
                 kept_ids = []
-    if len(kept_ids) > 1 and note_total >= 4 and strength:
+    if len(kept_ids) > 1 and note_total >= MIN_NOTES_FOR_TAIL_GATE and strength:
         kept_ids = [
             nid
             for nid in kept_ids
@@ -1450,7 +1473,7 @@ def _score_similar_candidates(
         # Guard: two facts that name different external resources (two Google Sheets, two
         # URLs) are about two things unless their wording is nearly the same. A similarity
         # score does not override this: such facts are usually written on one template.
-        if new_res_ids and ratio_all < 0.75:
+        if new_res_ids and ratio_all < RESOURCE_ID_OVERRIDE_RATIO:
             # Only looked up when it can decide something: the new text names a resource.
             cand_res_ids = extract_resource_ids(str(row["text"]))
             if cand_res_ids and new_res_ids.isdisjoint(cand_res_ids):
@@ -1474,12 +1497,19 @@ def _score_similar_candidates(
             accepted = True
         elif specific_shared:
             if (
-                (len(overlap_non_ent) >= 2 and ratio_all >= MIN_CONFLICT_OVERLAP_RATIO)
-                or (len(overlap_non_ent) >= 1 and min_len <= 4)
+                (
+                    len(overlap_non_ent) >= MIN_CONFLICT_SHARED_TOKENS
+                    and ratio_all >= MIN_CONFLICT_OVERLAP_RATIO
+                )
+                or (len(overlap_non_ent) >= 1 and min_len <= SHORT_FACT_MAX_TOKENS)
                 or (len(new_non_ent) <= 1 and len(cand_non_ent) <= 1 and len(overlap_all) >= 1)
             ):
                 accepted = True
-        elif shared_ents and len(overlap_non_ent) >= 3 and ratio_all >= GENERIC_ONLY_OVERLAP_RATIO:
+        elif (
+            shared_ents
+            and len(overlap_non_ent) >= MIN_GENERIC_SHARED_TOKENS
+            and ratio_all >= GENERIC_ONLY_OVERLAP_RATIO
+        ):
             # Only generic/scope entities shared (e.g. business name or frequent entity):
             # require strong lexical overlap on actual topic content.
             accepted = True

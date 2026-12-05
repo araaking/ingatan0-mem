@@ -863,3 +863,33 @@ def test_global_proposal_retracted_marks_episode_cleanly(ctx: Context) -> None:
     assert result.proposal_id is None
     row = ctx.business.execute("SELECT status FROM episodes WHERE id = ?", (episode,)).fetchone()
     assert row["status"] == "processed"
+
+
+def test_repeated_refresh_caps_merged_keywords_at_max_fields(ctx: Context) -> None:
+    first = [f"kata-{i:03d}" for i in range(60)]
+    saved = facts.remember(
+        ctx,
+        "Judul rapat bulanan",
+        tier="business",
+        entities=["rapat"],
+        keywords=first,
+    )
+    assert saved.fact_id is not None
+    second = [f"baru-{i:03d}" for i in range(60)]
+    again = facts.remember(
+        ctx,
+        "Judul rapat bulanan",
+        tier="business",
+        entities=["rapat"],
+        keywords=second,
+    )
+    assert again.fact_id == saved.fact_id
+    row = ctx.business.execute(
+        "SELECT keywords FROM facts WHERE id = ?", (saved.fact_id,)
+    ).fetchone()
+    merged = json.loads(row["keywords"])
+    assert len(merged) == 100
+    assert merged[:60] == first  # original keywords preserved first
+    entry = audit.entries(ctx, fact_id=saved.fact_id)[-1]
+    assert entry.change is not None
+    assert len(entry.change["after"]["keywords"]) == 100

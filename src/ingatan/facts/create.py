@@ -407,7 +407,7 @@ def _refresh_duplicate(
                 timeutil.now() + timedelta(days=int(existing["review_interval_days"]))
             )
         old_kw = loads_list(str(existing["keywords"]))
-        merged_kw = clean_list([*old_kw, *keywords])
+        merged_kw = clean_list([*old_kw, *keywords])[:MAX_FIELDS_PER_CALL]
         new_pinned = bool(pinned or existing["pinned"])
         conn.execute(
             "UPDATE facts SET review_after = ?, last_used = ?, keywords = ?, "
