@@ -510,6 +510,42 @@ def test_a_proposal_approved_meanwhile_by_another_process_is_not_approved_twice(
     assert approvals.fetchone()[0] == 1
 
 
+def test_concurrent_remember_during_approve_is_paired(
+    make_ctx: MakeContext, ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = make_ctx()  # its own connections, like a second process
+    pid = propose(
+        ctx, "Supplier Budi kirim Senin", tier="business", keywords=["supplier"], entities=["Budi"]
+    )
+    real_similar = proposals.similar_facts
+    raced: list[bool] = []
+    other_id: list[str] = []
+
+    def similar_then_race(*args: Any, **kwargs: Any) -> Any:
+        # The re-check runs, then the second process saves its fact before
+        # `approve` takes the write lock.
+        seen = real_similar(*args, **kwargs)
+        if not raced:
+            raced.append(True)
+            saved = facts.remember(
+                other,
+                "Supplier Budi kirim Selasa",
+                tier="business",
+                keywords=["supplier"],
+                entities=["Budi"],
+            )
+            assert saved.fact_id is not None
+            other_id.append(saved.fact_id)
+        return seen
+
+    monkeypatch.setattr(proposals, "similar_facts", similar_then_race)
+    approved_id = proposals.approve(ctx, pid)
+    assert raced and other_id
+    pair = ctx.business.execute("SELECT * FROM conflicts WHERE resolved_at IS NULL").fetchall()
+    assert len(pair) == 1
+    assert {pair[0]["fact_a"], pair[0]["fact_b"]} == {approved_id, other_id[0]}
+
+
 def test_a_proposal_rejected_meanwhile_is_not_rejected_twice(
     make_ctx: MakeContext, ctx: Context, monkeypatch: pytest.MonkeyPatch
 ) -> None:

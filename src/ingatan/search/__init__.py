@@ -17,6 +17,7 @@ from ingatan.search.core import (
     open_conflict_ids,
     recall,
     similar_facts,
+    similar_facts_after_seq,
     status_of,
 )
 from ingatan.search.embed import (
@@ -44,6 +45,7 @@ __all__ = [
     "reindex",
     "remove_alias",
     "similar_facts",
+    "similar_facts_after_seq",
     "status_of",
     "unload_local_models",
 ]

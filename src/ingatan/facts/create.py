@@ -26,7 +26,7 @@ from ingatan.facts._util import (
 from ingatan.facts._util import clean_text as _clean_text
 from ingatan.facts.links import link_facts
 from ingatan.scope import Context, find_fact
-from ingatan.search import CATEGORIES, FactHit, is_valid_sql, similar_facts
+from ingatan.search import CATEGORIES, FactHit, is_valid_sql, similar_facts, similar_facts_after_seq
 from ingatan.search import embed as embed_store
 from ingatan.search.stopwords import extract_auto_keywords
 
@@ -587,6 +587,17 @@ def remember(
         else None
     )
 
+    # Watermark for the delta conflict check under the write lock below: rows committed
+    # after this snapshot (a concurrent process saving while the model or the check runs)
+    # are caught there instead of missing their conflict pair.
+    max_seqs = (
+        {
+            c: int(c.execute("SELECT coalesce(max(seq), 0) FROM facts").fetchone()[0])
+            for c in ctx.connections()
+        }
+        if check_conflicts and not needs_approval
+        else {}
+    )
     similar = (
         similar_facts(
             ctx,
@@ -657,6 +668,39 @@ def remember(
                 repeated = refresh_repeat()
                 if repeated is not None:
                     return repeated
+            if max_seqs:
+                # Rows another process committed between the watermark and this lock:
+                # pair them now. No model call runs here; the check reuses `new_vec`.
+                delta = similar_facts_after_seq(
+                    ctx,
+                    clean_text,
+                    entity_list,
+                    keyword_list,
+                    min_seq_by_conn=max_seqs,
+                    linked_ids=[] if resolved_source.get("extracted_by") else link_targets,
+                    query_vec=new_vec or [],
+                    kind=resolved_kind,
+                )
+                if delta:
+                    delta_ids = {h.id for h in delta}
+                    similar = (delta + [h for h in similar if h.id not in delta_ids])[:3]
+                    similar_ids = [h.id for h in similar]
+                    new_fact["similar"] = similar_ids
+                    note = ""
+                    if similar:
+                        note = (
+                            f" {len(similar)} similar fact(s) exist. If one is outdated, call "
+                            "supersede(old, new). If both are true, call confirm(id, reason) "
+                            "with a reason that names the other fact id."
+                        )
+                    note += _replaced_note(
+                        ctx,
+                        conn,
+                        tier=tier,
+                        category=category,
+                        clean_text=clean_text,
+                        entities=entity_list,
+                    )
             fact_id = create_fact(conn, ctx, new_fact)
             if new_vec:
                 embed_store.store_fact_embedding(
