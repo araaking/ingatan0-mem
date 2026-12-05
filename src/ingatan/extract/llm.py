@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import contextlib
 import http.client
-import ipaddress
 import json
 import os
 import socket
@@ -38,7 +37,12 @@ from types import TracebackType
 from typing import Any
 
 from ingatan.errors import IngatanError
-from ingatan.scope import LlmConfig, validate_api_base, validate_api_key_env
+from ingatan.scope import (
+    LlmConfig,
+    is_private_or_loopback_host,
+    validate_api_base,
+    validate_api_key_env,
+)
 
 __all__ = [
     "DEFAULT_BASES",
@@ -185,17 +189,13 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
 
 
 def is_local_host(host: str | None) -> bool:
-    """Whether `host` is this machine or a private network: such a request skips proxies."""
-    name = (host or "").strip().rstrip(".").casefold()
-    if not name:
+    """Whether `host` is this machine or a private network: such a request skips proxies.
+
+    Link-local hosts are not skipped: they are reached through the proxy like any other
+    public host (and are refused by the plain-http SSRF guards)."""
+    if not (host or "").strip():
         return False
-    if name == "localhost" or name.endswith(".localhost"):
-        return True
-    try:
-        addr = ipaddress.ip_address(name.strip("[]"))
-    except ValueError:
-        return False
-    return bool(addr.is_loopback or addr.is_private or addr.is_link_local)
+    return is_private_or_loopback_host(host, allow_link_local=False)
 
 
 def _opener(url: str, deadline: _Deadline) -> urllib.request.OpenerDirector:

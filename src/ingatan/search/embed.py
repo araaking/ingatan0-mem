@@ -21,7 +21,6 @@ from __future__ import annotations
 import array
 import dataclasses
 import http.client
-import ipaddress
 import json
 import math
 import os
@@ -40,7 +39,7 @@ from ingatan import timeutil
 from ingatan.db import transaction
 from ingatan.errors import IngatanError
 from ingatan.redact import redact
-from ingatan.scope import Context, EmbeddingConfig, validate_api_base
+from ingatan.scope import Context, EmbeddingConfig, is_private_or_loopback_host, validate_api_base
 from ingatan.search import local, shared
 
 __all__ = [
@@ -343,15 +342,6 @@ def unload_local_models() -> int:
 _MAX_REMOTE_RESPONSE_BYTES = 1_000_000
 
 
-def _is_loopback_or_private(host: str) -> bool:
-    host = host.casefold()
-    try:
-        addr = ipaddress.ip_address(host) if host else None
-    except ValueError:
-        addr = None
-    return bool(addr and (addr.is_loopback or addr.is_private)) or host == "localhost"
-
-
 def _validate_remote_url(url: str) -> None:
     """Defence in depth: never POST credentials/text over plain http to a public host.
 
@@ -364,7 +354,7 @@ def _validate_remote_url(url: str) -> None:
     host = (parsed.hostname or "").casefold()
     if parsed.scheme == "https":
         return
-    if parsed.scheme == "http" and _is_loopback_or_private(host):
+    if parsed.scheme == "http" and is_private_or_loopback_host(host):
         return
     raise IngatanError(
         f"Refusing to send embedding text/keys to {parsed.scheme or 'no-scheme'} endpoint "
@@ -409,7 +399,7 @@ def _open(request: urllib.request.Request, timeout: float) -> Any:
     """
     handlers: list[urllib.request.BaseHandler] = [_RefuseRedirects()]
     host = urllib.parse.urlparse(request.full_url).hostname or ""
-    if _is_loopback_or_private(host):
+    if is_private_or_loopback_host(host):
         handlers.append(urllib.request.ProxyHandler({}))
     return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 

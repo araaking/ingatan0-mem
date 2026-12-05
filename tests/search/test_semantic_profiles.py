@@ -41,6 +41,12 @@ def test_remote_url_validation_refuses_public_http() -> None:
         _validate_remote_url("http://attacker.example/v1")
     with pytest.raises(IngatanError):
         _validate_remote_url("https://user:pass@api.example/v1")
+    with pytest.raises(IngatanError):
+        _validate_remote_url("http://169.254.169.254/latest/meta-data")
+    with pytest.raises(IngatanError):
+        _validate_remote_url("http://[::ffff:169.254.169.254]/")
+    with pytest.raises(IngatanError):
+        _validate_remote_url("http://0.0.0.0:8080/v1")
 
 
 def test_model_name_with_query_or_traversal_is_refused() -> None:

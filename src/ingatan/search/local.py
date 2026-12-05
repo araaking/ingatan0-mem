@@ -19,7 +19,6 @@ import gc
 import hashlib
 import http.client
 import importlib.util
-import ipaddress
 import os
 import sys
 import threading
@@ -33,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from ingatan.errors import IngatanError
-from ingatan.scope import data_home
+from ingatan.scope import data_home, is_loopback_host
 
 __all__ = [
     "DEFAULT_ENDPOINT",
@@ -229,14 +228,9 @@ def _check_download_url(url: str) -> None:
         raise IngatanError(f"Could not download from {url!r}: malformed URL ({exc}).") from exc
     if parsed.username is not None or parsed.password is not None:
         raise IngatanError(f"Refusing to download from {url!r}: URL must not contain credentials.")
-    try:
-        addr = ipaddress.ip_address(host) if host else None
-    except ValueError:
-        addr = None
-    is_loopback = host == "localhost" or bool(addr and addr.is_loopback)
     if parsed.scheme == "https":
         return
-    if parsed.scheme == "http" and is_loopback:
+    if parsed.scheme == "http" and is_loopback_host(host):
         return
     if parsed.scheme not in ("http", "https"):
         raise IngatanError(f"Refusing to download from {url!r}: not an http(s) address.")

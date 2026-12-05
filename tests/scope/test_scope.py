@@ -683,3 +683,60 @@ def test_episode_share_accepts_the_bounds(tmp_path: Path, value: str) -> None:
         f'business = "b"\nagent = "a"\n[brief]\nepisode_share = {value}\n', encoding="utf-8"
     )
     assert resolve_scope(tmp_path, env={}).episode_share == float(value)
+
+
+# ---- host classification (scope._net) -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("localhost", True),
+        ("sub.localhost", True),
+        ("localhost.", True),
+        ("127.0.0.1", True),
+        ("::1", True),
+        ("[::1]", True),
+        ("::ffff:127.0.0.1", True),
+        ("10.0.0.1", False),
+        ("192.168.1.10", False),
+        ("100.64.0.7", False),
+        ("169.254.169.254", False),
+        ("fe80::1", False),
+        ("0.0.0.0", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_loopback_host(host: str | None, expected: bool) -> None:
+    from ingatan.scope import is_loopback_host
+
+    assert is_loopback_host(host) is expected
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("localhost", True),
+        ("sub.localhost", True),
+        ("127.0.0.1", True),
+        ("10.0.0.1", True),
+        ("192.168.1.10", True),
+        ("::1", True),
+        ("[::1]", True),
+        ("::ffff:127.0.0.1", True),
+        ("169.254.169.254", False),
+        ("fe80::1", False),
+        ("::ffff:169.254.169.254", False),
+        ("0.0.0.0", False),
+        ("::", False),
+        ("8.8.8.8", False),
+        ("api.openai.com", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_private_or_loopback_host(host: str | None, expected: bool) -> None:
+    from ingatan.scope import is_private_or_loopback_host
+
+    assert is_private_or_loopback_host(host) is expected
