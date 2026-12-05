@@ -16,6 +16,7 @@ from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts import RELATIONS, create_fact, link_facts
 from ingatan.facts._util import is_closed, new_id, now_iso, resolve_conflicts
+from ingatan.facts.create import _find_duplicate, _find_withdrawn
 from ingatan.facts.forget import purge_freed_bytes
 from ingatan.facts.retract import apply_retraction
 from ingatan.scope import Context, find_fact
@@ -178,6 +179,7 @@ def approve(ctx: Context, proposal_id: str) -> str:
 
     with transaction(ctx.business), transaction(conn):
         _claim(conn, proposal_id)
+        _refuse_repeat(ctx, conn, proposal, text)
         # Rows another process committed between the watermark and this lock: pair them
         # now, without a model call (the stored vector is reused). A model-suggested
         # link to one of them is skipped the same way as below.
@@ -264,6 +266,34 @@ def approve(ctx: Context, proposal_id: str) -> str:
             (now, new_fact_id, proposal_id),
         )
     return new_fact_id
+
+
+def _refuse_repeat(ctx: Context, conn: sqlite3.Connection, proposal: Proposal, text: str) -> None:
+    """Refuse a proposal whose statement was retracted, or is already an open fact.
+
+    `remember` checks both when the proposal is queued, but the store can change while it
+    waits: the statement may be retracted since, or a second proposal with the same text
+    may have been approved first. Checked under the write lock, like `remember` does.
+    """
+    tier = proposal.tier
+    category = str(proposal.payload.get("category") or "fact")
+    entities = [str(e) for e in proposal.payload.get("entities") or []]
+    withdrawn = _find_withdrawn(
+        ctx, conn, tier=tier, category=category, clean_text=text, entities=entities
+    )
+    if withdrawn is not None:
+        raise ValidationError(
+            f"Proposal {proposal.id} repeats {withdrawn['id']}, which was retracted. "
+            f"Reject it with `ingatan proposals reject {proposal.id}`."
+        )
+    existing = _find_duplicate(
+        ctx, conn, tier=tier, category=category, clean_text=text, entities=entities
+    )
+    if existing is not None and existing["id"] != proposal.supersedes:
+        raise ValidationError(
+            f"Proposal {proposal.id} is already saved as {existing['id']}. "
+            f"Reject it with `ingatan proposals reject {proposal.id}`."
+        )
 
 
 def skipped_links(ctx: Context, fact_id: str) -> list[str]:
@@ -375,11 +405,22 @@ def _approve_retire(
     return retire_to
 
 
-def approve_all(ctx: Context) -> list[tuple[str, str]]:
-    """Approve every pending proposal in creation order. Returns `(proposal_id, fact_id)` pairs."""
+def approve_all(
+    ctx: Context, *, skipped: list[tuple[str, str]] | None = None
+) -> list[tuple[str, str]]:
+    """Approve every pending proposal in creation order. Returns `(proposal_id, fact_id)` pairs.
+
+    A proposal that can no longer be applied (its target was closed or forgotten, its
+    statement retracted or already saved) is left pending and does not stop the others.
+    Pass a list as `skipped` to receive `(proposal_id, reason)` for each of them.
+    """
     done: list[tuple[str, str]] = []
     for p in pending(ctx):
-        done.append((p.id, approve(ctx, p.id)))
+        try:
+            done.append((p.id, approve(ctx, p.id)))
+        except ValidationError as exc:
+            if skipped is not None:
+                skipped.append((p.id, str(exc)))
     return done
 
 

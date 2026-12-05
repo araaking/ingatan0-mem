@@ -6,6 +6,7 @@ the row it changed lives, and none in the other file.
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
 from collections.abc import Callable
 from typing import Any
@@ -30,8 +31,14 @@ def remember_fact(ctx: Context, text: str = "Harga kopi 50 ribu") -> str:
     return fact_id
 
 
+_approved_count = itertools.count(1)
+
+
 def approved(ctx: Context, tier: str) -> str:
-    proposal = facts.remember(ctx, "Aturan toko", keywords=["aturan"], tier=tier).proposal_id
+    # A distinct text each time: approving a second proposal of a statement that is
+    # already an open fact is refused.
+    text = f"Aturan toko nomor {next(_approved_count)}"
+    proposal = facts.remember(ctx, text, keywords=["aturan"], tier=tier).proposal_id
     assert proposal
     return proposals.approve(ctx, proposal)
 

@@ -89,8 +89,24 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> None:
     # The business file was always touched above (conflicts/edges), so purge it too.
     if ctx.business not in dirty:
         dirty.append(ctx.business)
-    for target in dirty:
-        _purge(target)
+    _purge_all(dirty)
+
+
+def _purge_all(targets: list[sqlite3.Connection]) -> None:
+    """Purge every file the forget touched, even when one of them stays busy.
+
+    Stopping at the first busy file would leave the others (the business file holds the
+    deleted episodes, conflicts and edges) not optimised and not checkpointed. The first
+    error is raised once all of them were tried.
+    """
+    failure: IngatanError | None = None
+    for target in targets:
+        try:
+            _purge(target)
+        except IngatanError as exc:
+            failure = failure or exc
+    if failure is not None:
+        raise failure
 
 
 def _delete_episodes(ctx: Context, row: sqlite3.Row, by_user: bool) -> bool:

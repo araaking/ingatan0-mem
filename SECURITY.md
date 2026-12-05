@@ -47,6 +47,16 @@ Ingatan stores private memory, so these are treated as security problems:
   `require_approval` on but not off when the home config turned it on, and its
   `allowed_businesses` list only narrows the home list. Anything set aside is
   reported on stderr.
+- **A project file's choice of business and agent is limited and reported.** The
+  `business` and `agent` names in a project `.ingatan.toml` decide whose facts an
+  agent reads and writes, so a cloned repository could name one of your
+  businesses. When `<INGATAN_HOME>/config.toml` has `allowed_businesses`, a
+  project file may only choose a business on that list; any other is refused.
+  The first time a project file is seen choosing a business or agent, and
+  whenever that choice changes, a warning on stderr names the file and what it
+  chose (`ingatan init` records the file it writes, so it is not reported). The
+  choices seen are kept in `<INGATAN_HOME>/projects.json`. Names set through
+  `INGATAN_BUSINESS` and `INGATAN_AGENT` are your own and are not checked.
 - **Outbound calls are opt-in and endpoint-pinned.** The server makes no
   network call by default. Optional remote providers (`[embeddings]` and `[llm]`)
   send redacted text only to their configured endpoint, and the API key travels

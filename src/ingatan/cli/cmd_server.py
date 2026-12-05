@@ -29,8 +29,10 @@ from ingatan.errors import ConfigError, IngatanError
 from ingatan.scope import (
     CONFIG_NAME,
     Scope,
+    data_home,
     db_path,
     open_context,
+    remember_project_choice,
     resolve_scope,
     validate_agent,
     validate_business,
@@ -105,6 +107,7 @@ def _ask(
 def _init_project(business: str | None, agent: str | None, *, command: str = "init") -> Scope:
     """Create `.ingatan.toml` here if it is missing, and both database files."""
     config_path = Path.cwd() / CONFIG_NAME
+    written: tuple[str, str] | None = None
     if config_path.is_file():
         typer.echo(f"{config_path} already exists, left unchanged.")
         if business or agent:
@@ -119,10 +122,17 @@ def _init_project(business: str | None, agent: str | None, *, command: str = "in
             typer.echo(f"{config_path} already exists, left unchanged.")
         else:
             typer.echo(f"Created {config_path}")
+            written = (business_name, agent_name)
+            # The user chose these names just now: no "first use of this file" warning.
+            remember_project_choice(
+                data_home(), config_path, business=business_name, agent=agent_name
+            )
     scope = resolve_scope()
     existed = [db_path(scope.home, n).exists() for n in (scope.business, "global")]
     with open_context(scope):
         pass
+    if written is not None:  # again, now that the data folder surely exists
+        remember_project_choice(scope.home, config_path, business=written[0], agent=written[1])
     for name, was_there in zip((scope.business, "global"), existed, strict=True):
         path = db_path(scope.home, name)
         typer.echo(f"{'Database ready' if was_there else 'Created database'}: {path}")
@@ -132,11 +142,13 @@ def _init_project(business: str | None, agent: str | None, *, command: str = "in
 @app.command()
 @cli_command
 def init(
-    business: Annotated[str | None, typer.Option(help="Business name for this project.")] = None,
+    business: Annotated[
+        str | None, typer.Option("--business", "-b", help="Business name for this project.")
+    ] = None,
     agent: Annotated[str | None, typer.Option(help="Agent name for this project.")] = None,
 ) -> None:
     """Create .ingatan.toml here (if missing) and both database files. Safe to run twice."""
-    _init_project(business, agent)
+    _init_project(_pick_business(business), agent)
     typer.echo("Next: run `ingatan doctor` to check the setup.")
 
 
@@ -188,7 +200,9 @@ def _setup_claude_code(*, assume_yes: bool, interactive: bool) -> None:
 @app.command()
 @cli_command
 def setup(
-    business: Annotated[str | None, typer.Option(help="Business name for this project.")] = None,
+    business: Annotated[
+        str | None, typer.Option("--business", "-b", help="Business name for this project.")
+    ] = None,
     agent: Annotated[str | None, typer.Option(help="Agent name for this project.")] = None,
     semantic: Annotated[
         bool | None,
@@ -231,7 +245,7 @@ def setup(
                 f"{', '.join(SETUP_CLIENTS)} {_NO_TERMINAL}."
             )
 
-    scope = _init_project(business, agent, command="setup")
+    scope = _init_project(_pick_business(business), agent, command="setup")
 
     if semantic is None:
         semantic = typer.confirm(
@@ -368,10 +382,11 @@ def _log_hook_failure(event: str, exc: BaseException) -> None:
 
 @app.command()
 def hook(event: Annotated[str, typer.Argument(help="Claude Code hook event name.")]) -> None:
-    """Claude Code hook entry point. Reads the hook JSON on stdin. Always exits 0.
+    """Claude Code hook entry point: session-start, user-prompt or stop.
 
-    A capture hook must never disturb the agent session (NFR-14): when the hook module is
-    missing or fails, one line goes to `capture-errors.log` and nothing to stdout or stderr.
+    Reads the hook JSON on stdin and always exits 0. A hook must never disturb the agent
+    session: on any failure (an unknown event included) one line goes to capture-errors.log
+    in the data folder and nothing to stdout or stderr.
     """
     try:
         run = _import("ingatan.integrations.claude_code.hooks", "run")

@@ -87,7 +87,8 @@ def _scope(payload: Mapping[str, Any]) -> Scope | None:
     cwd = payload.get("cwd")
     start = Path(cwd) if isinstance(cwd, str) and cwd.strip() else None
     try:
-        return resolve_scope(start, os.environ)
+        # A hook's stderr reaches nobody: the first-use report is left to the server and CLI.
+        return resolve_scope(start, os.environ, report_project_choice=False)
     except ConfigError as exc:
         # No configuration at all is the normal state of a project that does not use
         # Ingatan: stay silent. A configuration that exists but is broken is logged.
@@ -270,6 +271,12 @@ EVENTS: dict[str, _Handler] = {
     "user-prompt": _user_prompt,
     "stop": _stop,
 }
+# The names Claude Code itself gives these events (`hook_event_name` in the payload).
+EVENT_ALIASES: dict[str, str] = {
+    "sessionstart": "session-start",
+    "userpromptsubmit": "user-prompt",
+    "user-prompt-submit": "user-prompt",
+}
 
 
 # --------------------------------------------------------------------------- entry point
@@ -280,8 +287,16 @@ def run(event: str) -> int:
     output: str | None = None
     home: Path | None = None
     try:
-        handler = EVENTS.get(event)
+        name = event.strip().lower()
+        handler = EVENTS.get(EVENT_ALIASES.get(name, name))
         if handler is None:
+            # Exit 0 all the same (a hook must not break the session), but leave a trace:
+            # a misspelt event in settings.json would otherwise capture nothing, unseen.
+            _log_failure(
+                data_home(),
+                ValueError(f"unknown hook event {event!r}; use one of {', '.join(EVENTS)}"),
+                "hook",
+            )
             return 0
         payload = _read_payload()
         scope = _scope(payload)

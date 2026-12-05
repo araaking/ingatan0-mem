@@ -55,7 +55,8 @@ class IngestReport:
 
     `files`: Markdown files looked at. `created`: notes written. `replaced`: old notes
     deleted because their file changed. `skipped`: files not ingested, with the reason
-    (unchanged, not UTF-8, unreadable, a link out of the folder, not a regular file).
+    (unchanged, empty, not UTF-8, unreadable, a link out of the folder, not a regular
+    file).
     `not_read`: files left for the next run, because this one already wrote
     `MAX_INGEST_FILES` files; running the same command again goes on with them.
     """
@@ -180,11 +181,16 @@ def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
         if hashes == {digest}:
             skipped.append(Skipped(stored, "unchanged"))
             continue
-        written += 1
         sections = [
             (redact(section.heading), redact(section.text))
             for section in split_sections(content, file.name)
         ]
+        if not sections and not hashes:
+            # Nothing to store, and no older notes of this file to remove: say so, or the
+            # file would be counted and then show up nowhere in the report.
+            skipped.append(Skipped(stored, "empty file"))
+            continue
+        written += 1
         # The model runs here, before the write lock: a file with many sections would
         # otherwise keep every other writer waiting for as long as the embedding takes.
         embeddings_on = embed_store.is_enabled(ctx.scope.embeddings)

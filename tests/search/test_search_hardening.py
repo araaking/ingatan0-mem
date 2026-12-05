@@ -21,7 +21,7 @@ import pytest
 
 from ingatan import facts, search
 from ingatan.db import transaction
-from ingatan.scope import Context, EmbeddingConfig
+from ingatan.scope import Context, EmbeddingConfig, db_path
 from ingatan.search import aliases, core, embed, stopwords
 
 MakeContext = Callable[..., Context]
@@ -466,3 +466,56 @@ def test_noise_gate_with_a_noise_token_keeps_specific_hits(
     hits = search.recall(ctx, "kopi susu data", notes_limit=0, touch=False).facts
     assert [h.id for h in hits] == [hits[0].id]
     assert hits[0].text.startswith("Harga kopi susu")
+
+
+def test_near_is_a_word_like_any_other(make_ctx: MakeContext) -> None:
+    ctx = make_ctx()
+    near = facts.remember(ctx, "Near Mart adalah supplier utama", entities=["Near Mart"]).fact_id
+    assert ids(search.recall(ctx, "near")) == [near]
+
+
+def test_connective_words_are_left_out_of_a_query() -> None:
+    assert core._tokens("harga and ongkir") == ["harga", "ongkir"]
+    assert core._tokens("or and NOT") == []
+
+
+def test_a_locked_file_does_not_turn_a_found_answer_into_an_error(make_ctx: MakeContext) -> None:
+    ctx = make_ctx()
+    fact_id = facts.remember(ctx, "Gudang tutup hari Minggu", tier="business").fact_id
+    holder = sqlite3.connect(db_path(ctx.scope.home, ctx.scope.business), isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        started = time.monotonic()
+        result = search.recall(ctx, "gudang Minggu")
+        elapsed = time.monotonic() - started
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert ids(result) == [fact_id]
+    assert elapsed < 5
+    row = ctx.business.execute("SELECT use_count FROM facts WHERE id = ?", (fact_id,))
+    assert row.fetchone()["use_count"] == 0
+    busy = ctx.business.execute("PRAGMA busy_timeout").fetchone()[0]
+    assert busy == 10000
+
+
+def test_a_point_in_time_recall_counts_the_facts_valid_at_that_time(
+    make_ctx: MakeContext, frozen_clock: Any
+) -> None:
+    ctx = make_ctx()
+    for i in range(3):
+        facts.remember(ctx, f"Fakta lama nomor {i} tentang gudang", tier="business")
+    past = core._now()
+    frozen_clock.advance(days=2)
+    for i in range(5):
+        facts.remember(ctx, f"Fakta baru nomor {i} tentang toko", tier="business")
+    assert core._valid_fact_count(ctx) == 8
+    assert core._valid_fact_count(ctx, core.is_valid_sql("f", as_of_mode=True), past) == 3
+
+
+def test_the_delta_check_refuses_a_missing_watermark(make_ctx: MakeContext) -> None:
+    ctx = make_ctx()
+    with pytest.raises(ValueError, match="watermark"):
+        search.similar_facts_after_seq(
+            ctx, "Harga gula Rp 16.000", ["gula"], [], min_seq_by_conn={}
+        )

@@ -914,3 +914,23 @@ def test_remember_part_of_queues_proposal_links_when_approval_required(
     assert [(r["src_id"], r["dst_id"], r["relation"]) for r in rows] == [
         (approved_id, whole_id, "part_of")
     ]
+
+
+def test_a_database_error_reaches_the_client_without_sqlite_internals(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ingatan.mcp.server import _error
+
+    leaked = _error(sqlite3.IntegrityError("UNIQUE constraint failed: facts.id"))
+    busy = _error(sqlite3.OperationalError("database is locked"))
+    assert "facts.id" not in str(leaked) and "UNIQUE" not in str(leaked)
+    assert "busy" in str(busy)
+    assert "facts.id" in capsys.readouterr().err  # the operator still sees it
+
+
+def test_a_remote_client_sees_only_the_folder_and_name_of_a_note() -> None:
+    from ingatan.mcp.server import _note_location
+
+    assert _note_location("/home/budi/proyekku/docs/a.md", remote=True) == "docs/a.md"
+    assert _note_location("C:\\Users\\budi\\docs\\a.md", remote=True) == "docs/a.md"
+    assert _note_location("/home/budi/docs/a.md", remote=False) == "/home/budi/docs/a.md"

@@ -437,9 +437,20 @@ def _undo_confirm(
         raise ValidationError(
             f"Fact {row['id']} changed since the confirm, so it cannot be undone."
         )
+    # The confirm cleared a "check first" mark. Put it back only while its proposal is still
+    # pending: one decided or rejected since (a forget rejects it) would leave the fact
+    # marked "check first" with nothing left to approve.
+    pending_mark = row["pending_proposal"]
+    if before.get("pending_proposal"):
+        still = conn.execute(
+            "SELECT 1 FROM proposals WHERE id = ? AND status = 'pending'",
+            (before["pending_proposal"],),
+        ).fetchone()
+        if still is not None:
+            pending_mark = before["pending_proposal"]
     conn.execute(
         "UPDATE facts SET review_after = ?, pending_proposal = ? WHERE id = ?",
-        (before.get("review_after"), before.get("pending_proposal"), row["id"]),
+        (before.get("review_after"), pending_mark, row["id"]),
     )
     undo_before: dict[str, Any] = {
         "review_after": row["review_after"],
@@ -447,7 +458,7 @@ def _undo_confirm(
     }
     undo_after: dict[str, Any] = {
         "review_after": before.get("review_after"),
-        "pending_proposal": before.get("pending_proposal"),
+        "pending_proposal": pending_mark,
     }
     for key in restore:
         value: Any = before[key]

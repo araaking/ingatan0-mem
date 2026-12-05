@@ -150,8 +150,14 @@ SIMILAR_CANDIDATE_LIMIT = 200
 _FACT_WEIGHTS = "1.0, 3.0, 2.0"
 _NOTE_WEIGHTS = "4.0, 1.0"
 
-# Words that are operators in the FTS5 query language. They are dropped from queries.
-_OPERATOR_WORDS = frozenset({"and", "or", "not", "near"})
+# How long a recall waits for a locked file to count its hits as used (see `_touch`).
+TOUCH_BUSY_TIMEOUT_MS = 250
+
+# English connectives that carry no topic, dropped from every query: "harga and ongkir"
+# must not match every English fact, and a query of nothing but them finds nothing. Every
+# term is quoted, so none of them could be an FTS5 operator anyway; `near` is not here, as
+# it is also a real word ("Near Mart").
+_CONNECTIVE_WORDS = frozenset({"and", "or", "not"})
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
 
@@ -236,13 +242,13 @@ def _now() -> str:
 
 
 def _tokens(*texts: str) -> list[str]:
-    """Distinct word tokens, in order, without FTS operator words, capped in number."""
+    """Distinct word tokens, in order, without connective words, capped in number."""
     seen: set[str] = set()
     found: list[str] = []
     for text in texts:
         for word in _WORD.findall(text):
             key = word.casefold()
-            if key in seen or key in _OPERATOR_WORDS:
+            if key in seen or key in _CONNECTIVE_WORDS:
                 continue
             seen.add(key)
             found.append(word)
@@ -476,6 +482,12 @@ def _hit(
 
 
 def _touch(hits: list[FactHit], pool: dict[str, _Candidate]) -> None:
+    """Count the returned facts as used. Best effort: a busy file skips the count.
+
+    The answer is already found when this runs, so a file another process holds locked
+    must not turn it into an error, nor make the caller wait the full busy timeout for a
+    usage counter. The wait is cut to `TOUCH_BUSY_TIMEOUT_MS` and a lock error is ignored.
+    """
     now = _now()
     by_conn: dict[int, tuple[sqlite3.Connection, list[str]]] = {}
     for hit in hits:
@@ -483,22 +495,42 @@ def _touch(hits: list[FactHit], pool: dict[str, _Candidate]) -> None:
         by_conn.setdefault(id(conn), (conn, []))[1].append(hit.id)
     for conn, ids in by_conn.values():
         before = conn.total_changes
-        with transaction(conn):
+        if conn.in_transaction:  # the caller's transaction already holds the lock
             conn.executemany(
                 "UPDATE facts SET use_count = use_count + 1, last_used = ? WHERE id = ?",
                 [(now, i) for i in ids],
             )
+            _note_usage_writes(conn, conn.total_changes - before)
+            continue
+        saved = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        conn.execute(f"PRAGMA busy_timeout = {TOUCH_BUSY_TIMEOUT_MS}")
+        try:
+            with transaction(conn):
+                conn.executemany(
+                    "UPDATE facts SET use_count = use_count + 1, last_used = ? WHERE id = ?",
+                    [(now, i) for i in ids],
+                )
+        except sqlite3.OperationalError:
+            continue
+        finally:
+            conn.execute(f"PRAGMA busy_timeout = {saved}")
         _note_usage_writes(conn, conn.total_changes - before)
 
 
-def _valid_fact_count(ctx: Context) -> int:
-    now = _now()
+def _valid_fact_count(
+    ctx: Context, validity_sql: str | None = None, time_param: str | None = None
+) -> int:
+    """How many visible facts the search runs over: valid now, or at `time_param` by
+    `validity_sql` (written for the alias `f`) for a point-in-time or closed-fact recall."""
+    where = validity_sql if validity_sql is not None else is_valid_sql("f")
+    when = time_param if time_param is not None else _now()
     total = 0
     for conn in ctx.connections():
         total += int(
             conn.execute(
-                f"SELECT count(*) FROM facts WHERE {is_valid_sql()} AND {ctx.visible_sql(conn)}",
-                {"now": now, **ctx.params},
+                f"SELECT count(*) FROM facts f WHERE {where} "
+                f"AND {ctx.visible_sql(conn, alias='f')}",
+                {"now": when, **ctx.params},
             ).fetchone()[0]
         )
     return total
@@ -839,7 +871,7 @@ def recall(
     # fact above an otherwise equal one. Scope/generic entities (business name, agent name,
     # or entities appearing in >= 35% of facts) are excluded so old facts carrying the business
     # name do not outrank newer exact matches that omit it.
-    total_valid = _valid_fact_count(ctx) if pool else 0
+    total_valid = _valid_fact_count(ctx, validity_sql, time_param) if pool else 0
     generic_ents = (
         frozenset(_generic_entities(ctx, total_valid, time_param)) if pool else frozenset()
     )
@@ -1514,7 +1546,10 @@ def similar_facts_after_seq(
     now = _now()
     candidates: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
     for conn in ctx.connections():
-        min_seq = min_seq_by_conn.get(conn, 0)
+        if conn not in min_seq_by_conn:
+            # Without a watermark this "delta" would read every fact under the write lock.
+            raise ValueError("similar_facts_after_seq needs a watermark for every file")
+        min_seq = min_seq_by_conn[conn]
         for row in conn.execute(
             f"SELECT f.* FROM facts f WHERE f.seq > :min_seq AND {is_valid_sql('f')} "
             f"AND {ctx.visible_sql(conn, alias='f')}",

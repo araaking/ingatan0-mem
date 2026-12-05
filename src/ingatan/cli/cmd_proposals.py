@@ -91,10 +91,21 @@ def proposals_approve(
                 typer.echo("No pending proposals.")
                 return
             total = len(pending_items)
+            left_pending = 0
             for idx, p in enumerate(pending_items, start=1):
-                fact_id = proposals.approve(ctx, p.id)
+                # One proposal that cannot be applied any more (its target was closed, its
+                # statement retracted) stays pending and does not stop the rest.
+                try:
+                    fact_id = proposals.approve(ctx, p.id)
+                except ValidationError as exc:
+                    left_pending += 1
+                    typer.echo(f"[{idx}/{total}] Skipped {p.id}: {safe(exc.message)}", err=True)
+                    continue
                 typer.echo(f"[{idx}/{total}] Approved {p.id}. The new fact is {fact_id}.")
                 _echo_skipped_links(ctx, fact_id)
+            if left_pending:
+                typer.echo(f"{left_pending} proposal(s) left pending.", err=True)
+                raise typer.Exit(1)
             return
         for pid in ids:
             fact_id = proposals.approve(ctx, pid)

@@ -5,6 +5,7 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -404,10 +405,27 @@ def test_missing_fields_return_zero_quietly(
     assert episodes_in(ctx) == []
 
 
-def test_unknown_event_returns_zero(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_unknown_event_returns_zero_and_is_logged(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], ingatan_home: Path
 ) -> None:
     assert call(monkeypatch, capsys, "nonsense", {}) == (0, "", "")
+    log = (ingatan_home / "capture-errors.log").read_text(encoding="utf-8")
+    assert "unknown hook event 'nonsense'" in log
+
+
+@pytest.mark.parametrize(
+    ("alias", "event"),
+    [("SessionStart", "session-start"), ("UserPromptSubmit", "user-prompt"), ("Stop", "stop")],
+)
+def test_claude_codes_own_event_names_are_accepted(
+    monkeypatch: pytest.MonkeyPatch, alias: str, event: str, ingatan_home: Path
+) -> None:
+    seen: list[str] = []
+    monkeypatch.setitem(hooks.EVENTS, event, lambda payload, scope: seen.append(event) or None)
+    monkeypatch.setattr(hooks, "_read_payload", lambda: {})
+    monkeypatch.setattr(hooks, "_scope", lambda payload: SimpleNamespace(home=ingatan_home))
+    assert hooks.run(alias) == 0
+    assert seen == [event]
 
 
 @pytest.mark.parametrize("event", ["session-start", "user-prompt", "stop"])

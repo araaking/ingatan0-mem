@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import sqlite3
@@ -169,11 +170,19 @@ def _warn(message: str) -> None:
     print(f"ingatan: warning: {message}", file=sys.stderr)
 
 
+def _suggest_name(value: str) -> str | None:
+    """A valid name close to `value` (`Toko A` -> `toko-a`), or None when there is none."""
+    candidate = re.sub(r"[^a-z0-9_-]+", "-", value.strip().lower()).strip("-_")[:64]
+    return candidate if candidate and NAME_PATTERN.fullmatch(candidate) else None
+
+
 def _check_name(kind: str, value: object) -> str:
     if not isinstance(value, str) or not NAME_PATTERN.fullmatch(value):
+        hint = _suggest_name(value) if isinstance(value, str) else None
         raise ConfigError(
             f"Invalid {kind} name {value!r}. Use 1 to 64 characters: lowercase letters, "
             "digits, '_' or '-', starting with a letter or digit."
+            + (f" For example: {hint}" if hint and hint != value else "")
         )
     return value
 
@@ -683,7 +692,12 @@ def load_embeddings(
     )
 
 
-def resolve_scope(start: Path | None = None, env: Mapping[str, str] | None = None) -> Scope:
+def resolve_scope(
+    start: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    *,
+    report_project_choice: bool = True,
+) -> Scope:
     """Business and agent from `INGATAN_BUSINESS` / `INGATAN_AGENT`, else `.ingatan.toml`,
     falling back to `<INGATAN_HOME>/config.toml` for defaults (`default_agent`, `token_budget`,
     `require_approval`, `[embeddings]`, `[llm]`).
@@ -692,6 +706,11 @@ def resolve_scope(start: Path | None = None, env: Mapping[str, str] | None = Non
     `<INGATAN_HOME>/config.toml`. The exceptions keep a repository from loosening what the
     user set: a project file cannot turn off `require_approval` that the home config turned
     on, and cannot choose a remote `[embeddings]`/`[llm]` provider or a `model_dir`.
+
+    The business and agent a project file chooses are limited and reported (see
+    `_check_project_choice`). `report_project_choice=False` keeps the limit but neither
+    warns nor records: for a caller whose stderr nobody reads (a Claude Code hook), so the
+    first use is still reported where the user can see it.
     """
     source = os.environ if env is None else env
     home = data_home(source)
@@ -714,6 +733,12 @@ def resolve_scope(start: Path | None = None, env: Mapping[str, str] | None = Non
 
     business = pick("business", "INGATAN_BUSINESS")
     agent = pick("agent", "INGATAN_AGENT", ("default_agent", "agent"))
+    business_from_project = bool(business) and not (source.get("INGATAN_BUSINESS") or "").strip()
+    agent_from_project = (
+        not (source.get("INGATAN_AGENT") or "").strip()
+        and isinstance(config.get("agent"), str)
+        and bool(str(config.get("agent")).strip())
+    )
     for label, value, env_name in (
         ("business", business, "INGATAN_BUSINESS"),
         ("agent", agent, "INGATAN_AGENT"),
@@ -727,6 +752,15 @@ def resolve_scope(start: Path | None = None, env: Mapping[str, str] | None = Non
 
     home_origin = str(home / HOME_CONFIG_NAME)
     project_origin = str(config_file) if config_file is not None else CONFIG_NAME
+    if config_file is not None and (business_from_project or agent_from_project):
+        _check_project_choice(
+            home,
+            home_cfg,
+            config_file,
+            business=business if business_from_project else None,
+            agent=agent if agent_from_project else None,
+            report=report_project_choice,
+        )
     budget = _parse_budget(config, project_origin)
     if budget is None:
         budget = _parse_budget(home_cfg, home_origin)
@@ -747,6 +781,115 @@ def resolve_scope(start: Path | None = None, env: Mapping[str, str] | None = Non
         llm=parse_llm(source, config, home_cfg, **origins),
         episode_share=_pick_episode_share(config, project_origin, home_cfg, home_origin),
     )
+
+
+# Which business and agent each project file was seen to choose (see `_check_project_choice`).
+PROJECTS_FILE_NAME = "projects.json"
+MAX_REMEMBERED_PROJECTS = 1000
+
+
+def _projects_file(home: Path) -> Path:
+    return home / PROJECTS_FILE_NAME
+
+
+def _load_projects(home: Path) -> dict[str, dict[str, str]]:
+    try:
+        data = json.loads(_projects_file(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(key): {str(k): str(v) for k, v in value.items()}  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
+        for key, value in data.items()  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(value, dict)
+    }
+
+
+def remember_project_choice(
+    home: Path, config_file: Path, *, business: str | None, agent: str | None
+) -> None:
+    """Record that `config_file` chooses `business` / `agent`, so it is not warned about.
+
+    Best effort: a data folder that does not exist yet or cannot be written is left alone.
+    `ingatan init` calls this for the file it has just written.
+    """
+    if not home.is_dir():
+        return
+    projects = _load_projects(home)
+    key = str(config_file.resolve())
+    entry: dict[str, str] = {}
+    if business:
+        entry["business"] = business
+    if agent:
+        entry["agent"] = agent
+    projects.pop(key, None)
+    projects[key] = entry
+    while len(projects) > MAX_REMEMBERED_PROJECTS:
+        projects.pop(next(iter(projects)))
+    target = _projects_file(home)
+    temp = target.with_name(f".{PROJECTS_FILE_NAME}.{os.getpid()}.tmp")
+    try:
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(projects, handle, ensure_ascii=False, indent=1)
+        os.replace(temp, target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temp.unlink()
+
+
+def _check_project_choice(
+    home: Path,
+    home_cfg: Mapping[str, Any],
+    config_file: Path,
+    *,
+    business: str | None,
+    agent: str | None,
+    report: bool = True,
+) -> None:
+    """Limit and report the business and agent a project `.ingatan.toml` chooses.
+
+    A project file travels with a repository, so a cloned repository can name one of the
+    user's businesses (and read or write its facts) or another agent's name. Two guards:
+
+    - When `<INGATAN_HOME>/config.toml` has `allowed_businesses`, a project file may only
+      choose a business on that list. Any other is refused.
+    - The first time a project file is seen choosing a business or agent, or when its
+      choice changes, a warning on stderr says which file chose what. The choice is then
+      remembered in `<INGATAN_HOME>/projects.json`, so the warning is shown once.
+
+    The environment (`INGATAN_BUSINESS`, `INGATAN_AGENT`) is the user's own and is never
+    checked here.
+    """
+    home_origin = str(home / HOME_CONFIG_NAME)
+    allowed = _name_list(home_cfg.get("allowed_businesses"))
+    if business is not None and allowed is not None and business not in allowed:
+        raise ConfigError(
+            f"{config_file} chooses business {business!r}, which is not in allowed_businesses "
+            f"of {home_origin}. Add it there if this project is yours, or set INGATAN_BUSINESS."
+        )
+    if not report or not home.is_dir():
+        return  # first run: nothing to protect yet, and nowhere to remember the choice
+    key = str(config_file.resolve())
+    seen = _load_projects(home).get(key)
+    wanted: dict[str, str] = {}
+    if business:
+        wanted["business"] = business
+    if agent:
+        wanted["agent"] = agent
+    if seen == wanted:
+        return
+    parts = [f"{name} {value!r}" for name, value in wanted.items()]
+    how = (
+        f"If this project is not yours, delete that file. To limit the businesses a project "
+        f"file may choose, list them in allowed_businesses of {home_origin}."
+    )
+    if seen is None:
+        _warn(f"{config_file} chooses {' and '.join(parts)} (first use of this file). {how}")
+    else:
+        _warn(f"{config_file} now chooses {' and '.join(parts)} (it chose {seen}). {how}")
+    remember_project_choice(home, config_file, business=business, agent=agent)
 
 
 def _name_list(value: object) -> list[str] | None:
