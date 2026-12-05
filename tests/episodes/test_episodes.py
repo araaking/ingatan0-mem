@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -289,3 +290,25 @@ def test_pending_lists_oldest_first_without_counting_an_offer(ctx: Context) -> N
     assert [e.offered for e in episodes.pending(ctx, 10)] == [0, 0]
     assert [e.id for e in episodes.pending(ctx, 1)] == [first]
     assert episodes.pending(ctx, 0) == []
+
+
+def test_purge_leaves_no_turn_text_in_the_write_ahead_log(ctx: Context, frozen_clock: Any) -> None:
+    episodes.record(ctx, "zzkalimatlamazz yang sudah lewat masa simpan", "x")
+    frozen_clock.advance(days=episodes.RETENTION_DAYS + 1)
+    assert episodes.purge(ctx) == 1
+    wal = ctx.scope.home / f"{ctx.scope.business}.db-wal"
+    assert not wal.exists() or b"zzkalimatlamazz" not in wal.read_bytes()
+
+
+def test_purge_does_not_fail_when_the_checkpoint_cannot_run(
+    ctx: Context, frozen_clock: Any
+) -> None:
+    episodes.record(ctx, "lama", "x")
+    frozen_clock.advance(days=episodes.RETENTION_DAYS + 1)
+    reader = sqlite3.connect(ctx.scope.home / f"{ctx.scope.business}.db")
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM episodes").fetchone()  # holds a read snapshot
+        assert episodes.purge(ctx) == 1
+    finally:
+        reader.close()

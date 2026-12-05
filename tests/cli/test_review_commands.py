@@ -524,3 +524,18 @@ def test_approve_says_which_links_it_did_not_make(cli_ctx: Context, invoke: Invo
     assert result.exit_code == 0, result.output
     assert f"Not linked to {old}" in result.output
     assert "possible conflict" in result.output
+
+
+def test_ingest_takes_several_paths_and_adds_up_their_reports(
+    cli_ctx: Context, invoke: Invoke, tmp_path: Path
+) -> None:
+    one = tmp_path / "a.md"
+    one.write_text("# Satu\n\nIsi pertama.\n", encoding="utf-8")
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "b.md").write_text("# Dua\n\nIsi kedua.\n", encoding="utf-8")
+    result = invoke("ingest", str(one), str(folder))
+    assert result.exit_code == 0, result.output
+    assert "Files: 2  created: 2" in result.stdout
+    missing = invoke("ingest", str(one), str(tmp_path / "tidak-ada"))
+    assert missing.exit_code == 1 and "tidak-ada" in missing.stderr

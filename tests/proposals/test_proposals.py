@@ -671,3 +671,11 @@ def test_purge_rejected_empties_every_rejected_proposal_of_both_files(ctx: Conte
     assert _on_disk(ctx, "zztigazz")
     assert [p.id for p in proposals.pending(ctx)] == [kept]
     assert proposals.purge_rejected(ctx) == []
+
+
+def test_in_approval_mode_a_repeat_of_an_open_fact_queues_nothing(ctx: Context) -> None:
+    fact_id = proposals.approve(ctx, propose(ctx, "Toko tutup jam 9 malam", keywords=["jam"]))
+    again = facts.remember(ctx, "Toko tutup jam 9 malam.", keywords=["jam"], tier="business")
+    assert again.fact_id == fact_id and again.proposal_id is None
+    assert "no proposal was needed" in again.message
+    assert proposals.pending(ctx) == []

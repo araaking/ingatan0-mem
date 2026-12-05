@@ -1,4 +1,4 @@
-"""Add the Ingatan MCP server to Claude Code's project file `.mcp.json`.
+"""Add the Ingatan MCP server to Claude Code's `.mcp.json`, and its hooks to `settings.json`.
 
 Nothing here writes on its own. `mcp_entry_change` works out the change, the caller shows
 it (`diff_lines`) and asks, and only then calls `write_change`. The file belongs to another
@@ -23,11 +23,14 @@ from typing import Any
 from ingatan.errors import ConfigError
 
 __all__ = [
+    "HOOK_ENTRIES",
     "MCP_FILE",
     "SERVER_ENTRY",
     "SERVER_NAME",
+    "SETTINGS_FILE",
     "ConfigChange",
     "diff_lines",
+    "hooks_change",
     "mcp_entry_change",
     "own_start",
     "write_change",
@@ -144,3 +147,113 @@ def write_change(change: ConfigChange) -> None:
         os.replace(temporary, change.path)
     except OSError as exc:
         raise ConfigError(f"Cannot write {change.path}: {exc}") from exc
+
+
+# ---- hooks ------------------------------------------------------------------------------
+
+SETTINGS_FILE = Path(".claude") / "settings.json"
+# One entry per Claude Code event, as docs/setup-claude-code.md shows them.
+HOOK_ENTRIES: dict[str, dict[str, Any]] = {
+    "SessionStart": {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+            {
+                "type": "command",
+                "command": "ingatan",
+                "args": ["hook", "session-start"],
+                "timeout": 30,
+            }
+        ],
+    },
+    "UserPromptSubmit": {
+        "hooks": [
+            {
+                "type": "command",
+                "command": "ingatan",
+                "args": ["hook", "user-prompt"],
+                "timeout": 15,
+            }
+        ]
+    },
+    "Stop": {
+        "hooks": [
+            {
+                "type": "command",
+                "command": "ingatan",
+                "args": ["hook", "stop"],
+                "timeout": 30,
+                "async": True,
+            }
+        ]
+    },
+}
+_HOOKS_BY_HAND = "Add the hooks yourself as docs/setup-claude-code.md shows."
+
+
+def _runs_ingatan_hook(handler: Any) -> bool:
+    """Whether one hook handler already calls `ingatan hook ...`, in whatever spelling."""
+    if not isinstance(handler, dict):
+        return False
+    command = handler.get("command")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+    args = handler.get("args")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+    words = [str(command or "")]
+    if isinstance(args, list):
+        words += [str(arg) for arg in args]  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
+    line = " ".join(words)
+    return "ingatan" in line and " hook " in f" {line} "
+
+
+def _has_ingatan_hook(entries: Any) -> bool:
+    if not isinstance(entries, list):
+        return False
+    for entry in entries:  # pyright: ignore[reportUnknownVariableType]
+        handlers = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        if isinstance(handlers, list) and any(_runs_ingatan_hook(h) for h in handlers):  # pyright: ignore[reportUnknownVariableType]
+            return True
+    return False
+
+
+def hooks_change(settings_path: Path) -> ConfigChange | None:
+    """The change that adds Ingatan's three hooks to the Claude Code settings file.
+
+    An event that already has a hook calling `ingatan hook` is left as it is, and so is
+    everything else in the file. None when nothing is missing. Raises `ConfigError` when
+    the file cannot be merged into.
+    """
+    try:
+        before = settings_path.read_bytes().decode("utf-8") if settings_path.is_file() else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"Cannot read {settings_path}: {exc}. {_HOOKS_BY_HAND}") from exc
+    data: dict[str, Any] = {}
+    if before.strip():
+        try:
+            parsed = json.loads(before)
+        except json.JSONDecodeError as exc:
+            raise ConfigError(
+                f"{settings_path} is not valid JSON ({exc}). {_HOOKS_BY_HAND}"
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise ConfigError(f"{settings_path} does not hold a JSON object. {_HOOKS_BY_HAND}")
+        data = parsed  # pyright: ignore[reportUnknownVariableType]
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
+    changed = False
+    for event, entry in HOOK_ENTRIES.items():
+        current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        if current is None:
+            hooks[event] = [json.loads(json.dumps(entry))]
+            changed = True
+        elif not isinstance(current, list):
+            raise ConfigError(f"`hooks.{event}` in {settings_path} is not a list. {_HOOKS_BY_HAND}")
+        elif not _has_ingatan_hook(current):
+            current.append(json.loads(json.dumps(entry)))  # pyright: ignore[reportUnknownMemberType]
+            changed = True
+    if not changed:
+        return None
+    indent_match = _FIRST_INDENT.search(before)
+    indent: str | int = indent_match.group(1) if indent_match else 2
+    after = json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
+    if "\r\n" in before:
+        after = after.replace("\n", "\r\n")
+    return ConfigChange(path=settings_path, before=before, after=after)

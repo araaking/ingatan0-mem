@@ -13,7 +13,33 @@ From `$INGATAN_HOME` (default `~/.ingatan/`):
 
 Nothing in the project folder is memory (`.ingatan.toml` is config, safe to commit).
 
-## Backup: stop servers first, or copy with SQLite
+## Backup and restore with `ingatan`
+
+```
+ingatan backup                    # this business + global.db, tokens.json, config.toml
+ingatan backup /mnt/usb/ingatan   # into a folder of your choice (new or empty)
+ingatan backup --all              # every business in the data folder
+ingatan restore ~/.ingatan/backups/20261205-101500 --yes
+ingatan doctor
+```
+
+- `ingatan backup` copies through SQLite's online backup API, so it is consistent even
+  while a server is running, and each copy is one self-contained file (no `-wal`). The
+  default folder is `backups/<YYYYmmdd-HHMMSS>` in the data folder, readable by you only.
+  The folder holds `ingatan-backup.json`, which lists what it contains.
+- `ingatan restore FOLDER` checks every database in the backup with SQLite's integrity
+  check first, shows what it will replace, and asks (or takes `--yes`). The current files
+  it replaces are copied to `backups/pre-restore-<time>` before anything is written.
+  `tokens.json` and `config.toml` are put back only with `--with-config`. Stop every
+  Ingatan server and client before restoring: a running server would go on with what it
+  had read before.
+- **A backup keeps what `forget` removes later.** `forget` erases a fact's bytes from the
+  live files only. Delete backups you no longer need, or forget the fact in a restored
+  copy again.
+
+The manual steps below do the same with the `sqlite3` shell.
+
+## Backup by hand: stop servers first, or copy with SQLite
 
 Closing the MCP server checkpoints the WAL. Always copy with every `ingatan`
 process stopped, or copy while running is out of scope and may tear a write:
@@ -29,7 +55,7 @@ The `.backup` command reads through the database itself, so it is safe even
 if a server is running — but a copy that is a running server's mid-write is
 not a guaranteed restore point, so stopping is simpler to reason about.
 
-## Restore
+## Restore by hand
 
 ```
 systemctl stop ingatan

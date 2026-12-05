@@ -194,7 +194,10 @@ def _setup_claude_code(*, assume_yes: bool, interactive: bool) -> None:
                 f"Left {change.path} unchanged. To add the server yourself: "
                 "claude mcp add --scope project ingatan -- ingatan serve"
             )
-    typer.echo("Optional hooks (brief at session start, turn capture): docs/setup-claude-code.md")
+    typer.echo(
+        "Optional hooks (brief at session start, turn capture): run `ingatan hooks install`"
+        " (see docs/setup-claude-code.md)."
+    )
 
 
 @app.command()
