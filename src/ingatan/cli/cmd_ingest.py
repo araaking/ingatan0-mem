@@ -138,29 +138,36 @@ def extract(
 @app.command()
 @cli_command
 def ingest(
-    path: Annotated[Path, typer.Argument(help="A Markdown file or a folder.")],
+    paths: Annotated[list[Path], typer.Argument(help="One or more Markdown files or folders.")],
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
     """Read Markdown documents into searchable notes.
 
-    Links to files outside the folder are not followed. One run writes at most
-    1,000 changed files; run it again to go on with the rest.
+    Links to files outside a folder are not followed. One run writes at most 1,000
+    changed files per path given; run it again to go on with the rest.
     """
-    if not path.exists():
-        raise NotFoundError(f"No such file or folder: {path}")
+    missing = [str(path) for path in paths if not path.exists()]
+    if missing:
+        raise NotFoundError(f"No such file or folder: {', '.join(missing)}")
+    files = created = replaced = not_read = 0
+    skipped: list[ingest_store.Skipped] = []
     with open_ctx(business=business, agent=agent) as ctx:
-        report = ingest_store.ingest_path(ctx, path)
-    typer.echo(
-        f"Files: {report.files}  created: {report.created}  "
-        f"replaced: {report.replaced}  skipped: {len(report.skipped)}"
-    )
-    for item in report.skipped:
+        for path in dict.fromkeys(paths):
+            report = ingest_store.ingest_path(ctx, path)
+            files += report.files
+            created += report.created
+            replaced += report.replaced
+            not_read += report.not_read
+            skipped.extend(report.skipped)
+    typer.echo(f"Files: {files}  created: {created}  replaced: {replaced}  skipped: {len(skipped)}")
+    for item in skipped:
         typer.echo(f"  skipped: {one_line(str(item))}")
-    if report.not_read:
+    if not_read:
         typer.echo(
-            f"ingatan: {report.not_read} file(s) were not read: one run writes at most "
-            f"{ingest_store.MAX_INGEST_FILES} files. Run the same command again to go on.",
+            f"ingatan: {not_read} file(s) were not read: one run writes at most "
+            f"{ingest_store.MAX_INGEST_FILES} files per path. Run the same command again "
+            "to go on.",
             err=True,
         )
 

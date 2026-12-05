@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import sqlite3
 import sys
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal, TypeVar
 
@@ -470,13 +472,13 @@ def _exec_brief(ctx: Context) -> str:
 def _exec_recall(
     ctx: Context,
     query: str,
-    limit: int,
-    notes: int | None,
-    compact: bool,
-    include_closed: bool,
-    as_of: str | None,
-    category: str | None,
-    include_related: bool,
+    limit: int = 5,
+    notes: int | None = None,
+    compact: bool = False,
+    include_closed: bool = False,
+    as_of: str | None = None,
+    category: str | None = None,
+    include_related: bool = True,
     *,
     remote: bool = False,
 ) -> str:
@@ -551,6 +553,117 @@ def _exec_history(ctx: Context, id_or_entity: str) -> str:
     return _history_text(id_or_entity, facts.history(ctx, id_or_entity))
 
 
+# ---- the eight tools, declared once ------------------------------------------------
+
+
+def _param(name: str, annotation: Any, default: Any = inspect.Parameter.empty) -> inspect.Parameter:
+    return inspect.Parameter(
+        name, inspect.Parameter.KEYWORD_ONLY, default=default, annotation=annotation
+    )
+
+
+@dataclass(frozen=True)
+class _ToolSpec:
+    """One MCP tool: its name, description, arguments and body.
+
+    `run(ctx, **arguments)` does the work. Both servers register every spec (`_register`);
+    the multi-business server adds a `business` argument in front. `remote` names a tool
+    whose body is told whether the client is on another machine.
+    """
+
+    name: str
+    description: str
+    run: Callable[..., str]
+    params: tuple[inspect.Parameter, ...] = ()
+    remote: bool = False
+
+
+TOOL_SPECS: tuple[_ToolSpec, ...] = (
+    _ToolSpec("brief", BRIEF_DOC, _exec_brief),
+    _ToolSpec(
+        "recall",
+        RECALL_DOC,
+        _exec_recall,
+        (
+            _param("query", QueryArg),
+            _param("limit", LimitArg, 5),
+            _param("notes", NotesArg, None),
+            _param("compact", CompactArg, False),
+            _param("include_closed", IncludeClosedArg, False),
+            _param("as_of", AsOfArg, None),
+            _param("category", CategoryFilterArg, None),
+            _param("include_related", IncludeRelatedArg, True),
+        ),
+        remote=True,
+    ),
+    _ToolSpec(
+        "remember",
+        REMEMBER_DOC,
+        _exec_remember,
+        (
+            _param("text", TextArg),
+            _param("keywords", KeywordsArg, None),
+            _param("entities", EntitiesArg, None),
+            _param("tier", TierArg, "agent"),
+            _param("kind", KindArg, None),
+            _param("category", CategoryArg, "fact"),
+            _param("pinned", PinnedArg, False),
+            _param("review_after", ReviewAfterArg, None),
+            _param("episode", EpisodeArg, None),
+            _param("check_conflicts", CheckConflictsArg, True),
+            _param("related_to", RelatedToArg, None),
+            _param("part_of", PartOfArg, None),
+            _param("dedup", DedupArg, True),
+        ),
+    ),
+    _ToolSpec(
+        "supersede",
+        SUPERSEDE_DOC,
+        _exec_supersede,
+        (_param("old", OldFactIdArg), _param("new", NewFactIdArg)),
+    ),
+    _ToolSpec(
+        "confirm",
+        CONFIRM_DOC,
+        _exec_confirm,
+        (_param("id", FactIdArg), _param("reason", ConfirmReasonArg)),
+    ),
+    _ToolSpec(
+        "retract",
+        RETRACT_DOC,
+        _exec_retract,
+        (_param("id", FactIdArg), _param("reason", RetractReasonArg)),
+    ),
+    _ToolSpec("forget", FORGET_DOC, _exec_forget, (_param("id", ForgetFactIdArg),)),
+    _ToolSpec("history", HISTORY_DOC, _exec_history, (_param("id_or_entity", HistoryTargetArg),)),
+)
+
+# Runs a tool body for the business named by the call (None on the single-business server).
+_Invoke = Callable[[str | None, Callable[[Context], str]], Awaitable[str]]
+
+
+def _register(
+    server: MCPServer, spec: _ToolSpec, invoke: _Invoke, *, business: bool, remote: bool
+) -> None:
+    """Add `spec` to `server` with a signature the SDK turns into the tool's schema."""
+    params = [_param("business", BusinessArg), *spec.params] if business else list(spec.params)
+    signature = inspect.Signature(params, return_annotation=str)
+
+    async def tool(**arguments: Any) -> str:
+        bound = signature.bind(**arguments)
+        bound.apply_defaults()
+        values = dict(bound.arguments)
+        target = values.pop("business", None) if business else None
+        if spec.remote:
+            values["remote"] = remote
+        return await invoke(target, lambda ctx: spec.run(ctx, **values))
+
+    tool.__signature__ = signature  # pyright: ignore[reportFunctionMemberAccess]
+    tool.__name__ = f"{spec.name}_tool"
+    tool.__qualname__ = tool.__name__
+    server.tool(name=spec.name, description=spec.description, structured_output=False)(tool)
+
+
 def build_server(ctx: Context, *, remote: bool = False) -> MCPServer:
     """Build the server for an open context. Exactly eight tools, no scope parameters.
 
@@ -562,95 +675,11 @@ def build_server(ctx: Context, *, remote: bool = False) -> MCPServer:
 
     # Every tool runs inside `asyncio.to_thread` guarded by `ctx.lock` so remote embeddings
     # and SQLite queries never stall the event loop while keeping connection access serial.
-    @server.tool(name="brief", description=BRIEF_DOC, structured_output=False)
-    async def brief_tool() -> str:
-        return await _run_ctx(ctx, gate, lambda: _exec_brief(ctx))
+    async def invoke(_business: str | None, fn: Callable[[Context], str]) -> str:
+        return await _run_ctx(ctx, gate, lambda: fn(ctx))
 
-    @server.tool(name="recall", description=RECALL_DOC, structured_output=False)
-    async def recall_tool(
-        query: QueryArg,
-        limit: LimitArg = 5,
-        notes: NotesArg = None,
-        compact: CompactArg = False,
-        include_closed: IncludeClosedArg = False,
-        as_of: AsOfArg = None,
-        category: CategoryFilterArg = None,
-        include_related: IncludeRelatedArg = True,
-    ) -> str:
-        return await _run_ctx(
-            ctx,
-            gate,
-            lambda: _exec_recall(
-                ctx,
-                query,
-                limit,
-                notes,
-                compact,
-                include_closed,
-                as_of,
-                category,
-                include_related,
-                remote=remote,
-            ),
-        )
-
-    @server.tool(name="remember", description=REMEMBER_DOC, structured_output=False)
-    async def remember_tool(
-        text: TextArg,
-        keywords: KeywordsArg = None,
-        entities: EntitiesArg = None,
-        tier: TierArg = "agent",
-        kind: KindArg = None,
-        category: CategoryArg = "fact",
-        pinned: PinnedArg = False,
-        review_after: ReviewAfterArg = None,
-        episode: EpisodeArg = None,
-        check_conflicts: CheckConflictsArg = True,
-        related_to: RelatedToArg = None,
-        part_of: PartOfArg = None,
-        dedup: DedupArg = True,
-    ) -> str:
-        return await _run_ctx(
-            ctx,
-            gate,
-            lambda: _exec_remember(
-                ctx,
-                text,
-                keywords,
-                entities,
-                tier,
-                kind,
-                category,
-                pinned,
-                review_after,
-                episode,
-                check_conflicts,
-                related_to,
-                dedup,
-                part_of=part_of,
-            ),
-        )
-
-    @server.tool(name="supersede", description=SUPERSEDE_DOC, structured_output=False)
-    async def supersede_tool(old: OldFactIdArg, new: NewFactIdArg) -> str:
-        return await _run_ctx(ctx, gate, lambda: _exec_supersede(ctx, old, new))
-
-    @server.tool(name="confirm", description=CONFIRM_DOC, structured_output=False)
-    async def confirm_tool(id: FactIdArg, reason: ConfirmReasonArg) -> str:
-        return await _run_ctx(ctx, gate, lambda: _exec_confirm(ctx, id, reason))
-
-    @server.tool(name="retract", description=RETRACT_DOC, structured_output=False)
-    async def retract_tool(id: FactIdArg, reason: RetractReasonArg) -> str:
-        return await _run_ctx(ctx, gate, lambda: _exec_retract(ctx, id, reason))
-
-    @server.tool(name="forget", description=FORGET_DOC, structured_output=False)
-    async def forget_tool(id: ForgetFactIdArg) -> str:
-        return await _run_ctx(ctx, gate, lambda: _exec_forget(ctx, id))
-
-    @server.tool(name="history", description=HISTORY_DOC, structured_output=False)
-    async def history_tool(id_or_entity: HistoryTargetArg) -> str:
-        return await _run_ctx(ctx, gate, lambda: _exec_history(ctx, id_or_entity))
-
+    for spec in TOOL_SPECS:
+        _register(server, spec, invoke, business=False, remote=remote)
     return server
 
 
@@ -725,93 +754,11 @@ def build_multi_server(
         ),
     )
 
-    @server.tool(name="brief", description=BRIEF_DOC, structured_output=False)
-    async def brief_tool(business: BusinessArg) -> str:
-        return await _run_business(business, _exec_brief)
+    async def invoke(business: str | None, fn: Callable[[Context], str]) -> str:
+        return await _run_business(business or "", fn)
 
-    @server.tool(name="recall", description=RECALL_DOC, structured_output=False)
-    async def recall_tool(
-        business: BusinessArg,
-        query: QueryArg,
-        limit: LimitArg = 5,
-        notes: NotesArg = None,
-        compact: CompactArg = False,
-        include_closed: IncludeClosedArg = False,
-        as_of: AsOfArg = None,
-        category: CategoryFilterArg = None,
-        include_related: IncludeRelatedArg = True,
-    ) -> str:
-        return await _run_business(
-            business,
-            lambda c: _exec_recall(
-                c,
-                query,
-                limit,
-                notes,
-                compact,
-                include_closed,
-                as_of,
-                category,
-                include_related,
-            ),
-        )
-
-    @server.tool(name="remember", description=REMEMBER_DOC, structured_output=False)
-    async def remember_tool(
-        business: BusinessArg,
-        text: TextArg,
-        keywords: KeywordsArg = None,
-        entities: EntitiesArg = None,
-        tier: TierArg = "agent",
-        kind: KindArg = None,
-        category: CategoryArg = "fact",
-        pinned: PinnedArg = False,
-        review_after: ReviewAfterArg = None,
-        episode: EpisodeArg = None,
-        check_conflicts: CheckConflictsArg = True,
-        related_to: RelatedToArg = None,
-        part_of: PartOfArg = None,
-        dedup: DedupArg = True,
-    ) -> str:
-        return await _run_business(
-            business,
-            lambda c: _exec_remember(
-                c,
-                text,
-                keywords,
-                entities,
-                tier,
-                kind,
-                category,
-                pinned,
-                review_after,
-                episode,
-                check_conflicts,
-                related_to,
-                dedup,
-                part_of=part_of,
-            ),
-        )
-
-    @server.tool(name="supersede", description=SUPERSEDE_DOC, structured_output=False)
-    async def supersede_tool(business: BusinessArg, old: OldFactIdArg, new: NewFactIdArg) -> str:
-        return await _run_business(business, lambda c: _exec_supersede(c, old, new))
-
-    @server.tool(name="confirm", description=CONFIRM_DOC, structured_output=False)
-    async def confirm_tool(business: BusinessArg, id: FactIdArg, reason: ConfirmReasonArg) -> str:
-        return await _run_business(business, lambda c: _exec_confirm(c, id, reason))
-
-    @server.tool(name="retract", description=RETRACT_DOC, structured_output=False)
-    async def retract_tool(business: BusinessArg, id: FactIdArg, reason: RetractReasonArg) -> str:
-        return await _run_business(business, lambda c: _exec_retract(c, id, reason))
-
-    @server.tool(name="forget", description=FORGET_DOC, structured_output=False)
-    async def forget_tool(business: BusinessArg, id: ForgetFactIdArg) -> str:
-        return await _run_business(business, lambda c: _exec_forget(c, id))
-
-    @server.tool(name="history", description=HISTORY_DOC, structured_output=False)
-    async def history_tool(business: BusinessArg, id_or_entity: HistoryTargetArg) -> str:
-        return await _run_business(business, lambda c: _exec_history(c, id_or_entity))
+    for spec in TOOL_SPECS:
+        _register(server, spec, invoke, business=True, remote=False)
 
     return server, opened
 

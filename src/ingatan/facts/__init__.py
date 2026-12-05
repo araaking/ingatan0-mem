@@ -9,6 +9,7 @@ from ingatan.facts.forget import forget
 from ingatan.facts.history import history
 from ingatan.facts.hygiene import GcReport, HygieneReport, collect_garbage, inspect_hygiene
 from ingatan.facts.links import RELATIONS, link_facts, related_ids, set_pinned, unlink_facts
+from ingatan.facts.overdue import MemoryStatus, OverdueFact, memory_status, overdue_facts
 from ingatan.facts.retract import RetractResult, retract
 
 __all__ = [
@@ -16,6 +17,8 @@ __all__ = [
     "ConfirmResult",
     "GcReport",
     "HygieneReport",
+    "MemoryStatus",
+    "OverdueFact",
     "RememberResult",
     "RetractResult",
     "SupersedeResult",
@@ -27,6 +30,8 @@ __all__ = [
     "history",
     "inspect_hygiene",
     "link_facts",
+    "memory_status",
+    "overdue_facts",
     "related_ids",
     "remember",
     "retract",

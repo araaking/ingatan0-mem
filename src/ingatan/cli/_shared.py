@@ -23,6 +23,7 @@ from ingatan.cli.render import safe
 from ingatan.errors import IngatanError
 from ingatan.scope import (
     Context,
+    Scope,
     open_context,
     resolve_scope,
     validate_agent,
@@ -74,6 +75,13 @@ embeddings_app = typer.Typer(
     pretty_exceptions_enable=False,
 )
 app.add_typer(embeddings_app, name="embeddings")
+hooks_app = typer.Typer(
+    help="Install the Claude Code hooks (brief at session start, turn capture).",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(hooks_app, name="hooks")
 
 
 AgentOption = Annotated[
@@ -119,14 +127,19 @@ def _pick_business(business: str | None) -> str | None:
     return business if business is not None else _ROOT_BUSINESS
 
 
-def _open(agent: str | None = None, business: str | None = None) -> Context:
+def _resolve(agent: str | None = None, business: str | None = None) -> Scope:
+    """The scope a command works in: `--business` / `--agent` over the usual resolution."""
     env = dict(os.environ)
     resolved_business = _pick_business(business)
     if resolved_business is not None:
         env["INGATAN_BUSINESS"] = validate_business(resolved_business)
     if agent is not None:
         env["INGATAN_AGENT"] = validate_agent(agent)
-    return open_context(resolve_scope(env=env))
+    return resolve_scope(env=env)
+
+
+def _open(agent: str | None = None, business: str | None = None) -> Context:
+    return open_context(_resolve(agent, business))
 
 
 def _import(module: str, name: str) -> Any:

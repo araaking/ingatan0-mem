@@ -110,6 +110,75 @@ def _claim(conn: sqlite3.Connection, proposal_id: str) -> None:
         raise ValidationError(f"Proposal {proposal_id} is already {row['status']}.")
 
 
+def _close_target(
+    ctx: Context,
+    conn: sqlite3.Connection,
+    proposal: Proposal,
+    replacement: str,
+    now: str,
+    extra: dict[str, Any],
+) -> None:
+    """Close the fact `proposal` supersedes, in favour of `replacement`. In a transaction.
+
+    A target that is still open is closed and its open conflicts resolved; `extra` (the
+    `approve` log entry's `after`) gets `closed` with what undo needs and `affects`. A target
+    that was closed meanwhile is left as it is, and only loses this proposal's "check
+    first" mark.
+    """
+    target = proposal.supersedes
+    if target is None:
+        return
+    old = conn.execute("SELECT * FROM facts WHERE id = ?", (target,)).fetchone()
+    if old is None:
+        return
+    if old["superseded_by"] is None and (old["valid_to"] is None or old["valid_to"] > now):
+        before = {
+            "valid_to": old["valid_to"],
+            "superseded_by": old["superseded_by"],
+            "pending_proposal": old["pending_proposal"],
+        }
+        conn.execute(
+            "UPDATE facts SET valid_to = ?, superseded_by = ?, pending_proposal = NULL "
+            "WHERE id = ?",
+            (now, replacement, target),
+        )
+        extra["closed"] = {
+            "fact_id": target,
+            "before": before,
+            "after": {
+                "valid_to": now,
+                "superseded_by": replacement,
+                "pending_proposal": None,
+                "resolved_conflicts": resolve_conflicts(ctx, target, "supersede"),
+            },
+        }
+        extra["affects"] = [target]
+    elif old["pending_proposal"] == proposal.id:
+        conn.execute("UPDATE facts SET pending_proposal = NULL WHERE id = ?", (target,))
+
+
+def _split_links(
+    ctx: Context, proposal: Proposal, similar: list[str], extracted: bool
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """The links a proposal carries (`remember(related_to=..., part_of=...)`), split into
+    `(target, relation)` pairs to make and target ids to skip.
+
+    A target that was closed or forgotten since is skipped, and the log entry says which.
+    So is a link that a model proposed to a fact the new one may contradict: linking two
+    facts settles their conflict, and a model's "related" must not be what removes that flag.
+    """
+    wanted: list[tuple[str, str]] = []
+    skipped: list[str] = []
+    for item in proposal.payload.get("links") or []:
+        target_id, relation = str(item.get("to") or ""), str(item.get("relation") or "")
+        found = find_fact(ctx, target_id) if relation in RELATIONS else None
+        if found is None or is_closed(found[1]) or (extracted and target_id in similar):
+            skipped.append(target_id)
+        else:
+            wanted.append((target_id, relation))
+    return wanted, skipped
+
+
 def approve(ctx: Context, proposal_id: str) -> str:
     """Create the proposed fact in its tier (or retire a superseded fact). Returns the fact id.
 
@@ -162,20 +231,8 @@ def approve(ctx: Context, proposal_id: str) -> str:
         if fid != proposal.supersedes
     ]
 
-    # Links the proposal carries (`remember(related_to=..., part_of=...)`). A target that was
-    # closed or forgotten since then is skipped, and the log entry says which. So is a link
-    # that a model proposed to a fact the new one may contradict: linking two facts settles
-    # their conflict, and a model's "related" must not be what removes that flag.
     extracted = bool(dict(proposal.payload.get("source") or {}).get("extracted_by"))
-    wanted_links: list[tuple[str, str]] = []
-    skipped_links: list[str] = []
-    for item in proposal.payload.get("links") or []:
-        target_id, relation = str(item.get("to") or ""), str(item.get("relation") or "")
-        found = find_fact(ctx, target_id) if relation in RELATIONS else None
-        if found is None or is_closed(found[1]) or (extracted and target_id in merged_similar):
-            skipped_links.append(target_id)
-        else:
-            wanted_links.append((target_id, relation))
+    wanted_links, skipped_links = _split_links(ctx, proposal, merged_similar, extracted)
 
     with transaction(ctx.business), transaction(conn):
         _claim(conn, proposal_id)
@@ -213,41 +270,7 @@ def approve(ctx: Context, proposal_id: str) -> str:
         extra: dict[str, Any] = {"proposal_id": proposal_id}
         new_fact_id = new_id("f_")
         fields["id"] = new_fact_id
-        affects: list[str] = []
-        target = proposal.supersedes
-        if target is not None:
-            old = conn.execute("SELECT * FROM facts WHERE id = ?", (target,)).fetchone()
-            if (
-                old is not None
-                and old["superseded_by"] is None
-                and (old["valid_to"] is None or old["valid_to"] > now)
-            ):
-                before = {
-                    "valid_to": old["valid_to"],
-                    "superseded_by": old["superseded_by"],
-                    "pending_proposal": old["pending_proposal"],
-                }
-                conn.execute(
-                    "UPDATE facts SET valid_to = ?, superseded_by = ?, pending_proposal = NULL "
-                    "WHERE id = ?",
-                    (now, new_fact_id, target),
-                )
-                resolved_old = resolve_conflicts(ctx, target, "supersede")
-                extra["closed"] = {
-                    "fact_id": target,
-                    "before": before,
-                    "after": {
-                        "valid_to": now,
-                        "superseded_by": new_fact_id,
-                        "pending_proposal": None,
-                        "resolved_conflicts": resolved_old,
-                    },
-                }
-                affects.append(target)
-            elif old is not None and old["pending_proposal"] == proposal_id:
-                conn.execute("UPDATE facts SET pending_proposal = NULL WHERE id = ?", (target,))
-        if affects:
-            extra["affects"] = affects
+        _close_target(ctx, conn, proposal, new_fact_id, now, extra)
         if wanted_links or skipped_links:
             extra["links"] = {
                 "created": [[target_id, relation] for target_id, relation in wanted_links],
@@ -354,40 +377,7 @@ def _approve_retire(
                 f"which {state}. Reject it with `ingatan proposals reject {proposal.id}`."
             )
         extra: dict[str, Any] = {"proposal_id": proposal.id, "retire_only": True, "id": retire_to}
-        affects: list[str] = []
-        if target is not None:
-            old = conn.execute("SELECT * FROM facts WHERE id = ?", (target,)).fetchone()
-            if (
-                old is not None
-                and old["superseded_by"] is None
-                and (old["valid_to"] is None or old["valid_to"] > now)
-            ):
-                before = {
-                    "valid_to": old["valid_to"],
-                    "superseded_by": old["superseded_by"],
-                    "pending_proposal": old["pending_proposal"],
-                }
-                conn.execute(
-                    "UPDATE facts SET valid_to = ?, superseded_by = ?, pending_proposal = NULL "
-                    "WHERE id = ?",
-                    (now, retire_to, target),
-                )
-                resolved_old = resolve_conflicts(ctx, target, "supersede")
-                extra["closed"] = {
-                    "fact_id": target,
-                    "before": before,
-                    "after": {
-                        "valid_to": now,
-                        "superseded_by": retire_to,
-                        "pending_proposal": None,
-                        "resolved_conflicts": resolved_old,
-                    },
-                }
-                affects.append(target)
-            elif old is not None and old["pending_proposal"] == proposal.id:
-                conn.execute("UPDATE facts SET pending_proposal = NULL WHERE id = ?", (target,))
-        if affects:
-            extra["affects"] = affects
+        _close_target(ctx, conn, proposal, retire_to, now, extra)
         audit.write(
             conn,
             agent=ctx.scope.agent,

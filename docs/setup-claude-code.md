@@ -72,7 +72,11 @@ you want the default back.
 
 ## 3. The hooks
 
-Put this in `~/.claude/settings.json` (all projects) or `.claude/settings.json` (one project):
+`ingatan hooks install` adds them to this project's `.claude/settings.json` (or, with
+`--user`, to `~/.claude/settings.json` for all projects). It shows the change and asks
+first (`--yes` skips the question); everything else in the file, other hooks included, is
+kept, and an event that already calls `ingatan hook` is left alone. To do it by hand, put
+this in `~/.claude/settings.json` (all projects) or `.claude/settings.json` (one project):
 
 ```json
 {

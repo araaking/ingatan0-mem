@@ -951,6 +951,7 @@ def test_global_proposal_retracted_under_lock_marks_episode_cleanly(
         tier="global",
         as_proposal=True,
         episode=episode,
+        dedup=False,  # past the "already an open fact" answer, into the race
     )
     assert raced == [True]
     assert marked_post_unlock == [True]

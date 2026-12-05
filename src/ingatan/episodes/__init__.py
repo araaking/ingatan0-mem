@@ -242,7 +242,21 @@ def purge(ctx: Context) -> int:
             "OR (status = 'pending' AND created_at < :cutoff))",
             {"agent": ctx.scope.agent, "cutoff": cutoff},
         )
+    if cursor.rowcount > 0:
+        _checkpoint_once(ctx)
     return cursor.rowcount
+
+
+def _checkpoint_once(ctx: Context) -> None:
+    """Move the deleted turns' page images out of the write-ahead log, if the file is free.
+
+    `secure_delete` already zeroes the rows in the database file, but the WAL keeps the old
+    page images until a checkpoint. Retention is not `forget` (that one retries and reports a
+    busy file), and it runs on the brief's path: one try, and a busy file is left for the
+    next checkpoint.
+    """
+    with contextlib.suppress(sqlite3.Error):
+        ctx.business.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
 
 
 # ---- forgetting one episode (the user, through the CLI) ------------------------------------

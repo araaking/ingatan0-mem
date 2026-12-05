@@ -465,6 +465,444 @@ def _check_interval(days: int) -> int:
     return days
 
 
+@dataclass(frozen=True)
+class _Prepared:
+    """What `remember` saves, checked and in its stored form. Built before any lock."""
+
+    tier: str
+    category: str
+    pinned: bool
+    clean_text: str
+    entities: list[str]
+    keywords: list[str]
+    kind: str
+    review_after: str | None
+    valid_from: str | None
+    interval: int | None
+    source: dict[str, Any]
+    links: list[tuple[str, str]]
+    episode: int | None
+    mark_episode: bool
+
+    @property
+    def link_targets(self) -> list[str]:
+        return [tid for tid, _ in self.links]
+
+    @property
+    def linked_ids(self) -> list[str]:
+        """The ids the conflict check leaves out. A caller that links two facts itself says
+        they belong together; a model that extracted the fact has no such standing: what it
+        calls "related" is still checked, and shown to the approver."""
+        return [] if self.source.get("extracted_by") else self.link_targets
+
+    def content(self, *, with_links: bool) -> dict[str, Any]:
+        """The stored fields of the fact (or the payload of its proposal)."""
+        content: dict[str, Any] = {
+            "text": self.clean_text,
+            "entities": self.entities,
+            "keywords": self.keywords,
+            "kind": self.kind,
+            "category": self.category,
+            "pinned": self.pinned,
+            "review_after": self.review_after if self.kind == "volatile" else None,
+            "review_interval_days": self.interval,
+            "source": self.source,
+        }
+        if self.valid_from is not None:
+            content["valid_from"] = self.valid_from
+        if with_links and self.links:
+            # A proposal is not a fact yet, so nothing can be linked to it. The links wait
+            # in the payload and `proposals.approve` makes them.
+            content["links"] = [{"to": tid, "relation": rel} for tid, rel in self.links]
+        return content
+
+
+def _check_sizes(clean_text: str, **lists: Sequence[str] | str | None) -> None:
+    if not clean_text:
+        raise ValidationError("The fact text is empty.")
+    if len(clean_text) > MAX_FACT_CHARS:
+        raise ValidationError(
+            f"The fact text is too long ({len(clean_text)} characters). "
+            f"Maximum is {MAX_FACT_CHARS}; split it into separate facts."
+        )
+    for label, fields in lists.items():
+        items = [fields] if isinstance(fields, str) else list(fields or [])
+        if len(items) > MAX_FIELDS_PER_CALL:
+            raise ValidationError(f"Too many {label}: maximum is {MAX_FIELDS_PER_CALL}.")
+        for item in items:
+            if len(str(item)) > MAX_FIELD_CHARS:
+                raise ValidationError(
+                    f"A {label} entry is too long (maximum {MAX_FIELD_CHARS} characters)."
+                )
+
+
+def _review_interval(
+    kind: str, explicit_review: str | None, review_interval_days: int | None
+) -> int | None:
+    """Days between reviews of a volatile fact (None for a stable one)."""
+    if kind != "volatile":
+        return None
+    if review_interval_days is not None:
+        # The interval a fact had where it came from (an export): the time left until its
+        # `review_after` is not its interval.
+        return _check_interval(review_interval_days)
+    if explicit_review is not None:
+        seconds = (timeutil.parse(explicit_review) - timeutil.now()).total_seconds()
+        return max(1, math.ceil(seconds / 86400)) if seconds > 0 else DEFAULT_REVIEW_DAYS
+    return DEFAULT_REVIEW_DAYS
+
+
+def _resolve_links(
+    ctx: Context, related_to: Sequence[str] | None, part_of: Sequence[str] | None
+) -> list[tuple[str, str]]:
+    """`(target, relation)` for every distinct target; each must be a fact the caller sees."""
+    links: list[tuple[str, str]] = []
+    for relation, targets in (("related_to", related_to), ("part_of", part_of)):
+        for target_id in dict.fromkeys(targets or []):
+            tid = str(target_id).strip()
+            if not tid or any(tid == linked for linked, _ in links):
+                continue
+            if find_fact(ctx, tid) is None:
+                raise NotFoundError(f"No related fact {tid}.")
+            links.append((tid, relation))
+    return links
+
+
+def _prepare(
+    ctx: Context,
+    text: str,
+    *,
+    keywords: Sequence[str] | None,
+    entities: Sequence[str] | None,
+    tier: str,
+    kind: str | None,
+    category: str,
+    pinned: bool,
+    review_after: str | None,
+    review_interval_days: int | None,
+    source: Mapping[str, Any] | str | None,
+    episode: int | None,
+    mark_episode: bool,
+    valid_from: str | None,
+    related_to: Sequence[str] | None,
+    part_of: Sequence[str] | None,
+    as_proposal: bool,
+) -> _Prepared:
+    """Check every argument of `remember` and put it in its stored form."""
+    if tier not in TIERS:
+        raise ValidationError(f"Unknown tier '{tier}'. Use agent, business or global.")
+    if as_proposal and tier == "agent":
+        raise ValidationError(
+            "A proposal is for the business or global tier: nobody reviews an agent's own "
+            "notes. Pass tier='business' or tier='global' together with as_proposal."
+        )
+    if kind is not None and kind not in KINDS:
+        raise ValidationError(f"Unknown kind '{kind}'. Use stable or volatile.")
+    if category not in CATEGORIES:
+        raise ValidationError(
+            f"Unknown category '{category}'. Use one of: {', '.join(CATEGORIES)}."
+        )
+    clean_text = _clean_text(text or "")
+    _check_sizes(
+        clean_text, keywords=keywords, entities=entities, related_to=related_to, part_of=part_of
+    )
+    entity_list = clean_list([entities] if isinstance(entities, str) else entities)
+    keyword_list = clean_list([keywords] if isinstance(keywords, str) else keywords)
+    if not keyword_list:
+        keyword_list = clean_list(extract_auto_keywords(clean_text, entity_list))
+    resolved_kind = kind or "volatile"
+    explicit_review = timeutil.normalize(review_after) if review_after else None
+    resolved_valid_from = timeutil.normalize(valid_from) if valid_from else None
+    interval = _review_interval(resolved_kind, explicit_review, review_interval_days)
+    _check_episode(ctx, episode)
+    resolved_source = _source(ctx, source, episode)
+    return _Prepared(
+        tier=tier,
+        category=category,
+        pinned=bool(pinned),
+        clean_text=clean_text,
+        entities=entity_list,
+        keywords=keyword_list,
+        kind=resolved_kind,
+        review_after=explicit_review,
+        valid_from=resolved_valid_from,
+        interval=interval,
+        source=resolved_source,
+        links=_resolve_links(ctx, related_to, part_of),
+        episode=episode,
+        mark_episode=mark_episode,
+    )
+
+
+def _withdrawn_for(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> sqlite3.Row | None:
+    return _find_withdrawn(
+        ctx,
+        conn,
+        tier=prep.tier,
+        category=prep.category,
+        clean_text=prep.clean_text,
+        entities=prep.entities,
+    )
+
+
+def _refuse_withdrawn(
+    ctx: Context, conn: sqlite3.Connection, prep: _Prepared
+) -> RememberResult | None:
+    """The answer for a statement that was retracted (docs/RETRACTION.md), else None."""
+    tombstone = _withdrawn_for(ctx, conn, prep)
+    if tombstone is None:
+        return None
+    if prep.mark_episode:
+        # The turn was read; what it said is answered. It is not offered again.
+        _mark_episode(ctx, prep.episode)
+    return _withdrawn_result(tombstone)
+
+
+def _duplicate_for(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> sqlite3.Row | None:
+    return _find_duplicate(
+        ctx,
+        conn,
+        tier=prep.tier,
+        category=prep.category,
+        clean_text=prep.clean_text,
+        entities=prep.entities,
+    )
+
+
+def _refresh_for(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> RememberResult | None:
+    return _refresh_duplicate(
+        ctx,
+        conn,
+        tier=prep.tier,
+        category=prep.category,
+        clean_text=prep.clean_text,
+        keywords=prep.keywords,
+        entities=prep.entities,
+        pinned=prep.pinned,
+        episode=prep.episode,
+        mark_episode=prep.mark_episode,
+        links=prep.links,
+    )
+
+
+def _similar_note(
+    ctx: Context, conn: sqlite3.Connection, prep: _Prepared, similar: Sequence[FactHit]
+) -> str:
+    """What the caller is told about similar facts and about an earlier replacement."""
+    note = ""
+    if similar:
+        note = (
+            f" {len(similar)} similar fact(s) exist. If one is outdated, call "
+            "supersede(old, new). If both are true, call confirm(id, reason) with a reason "
+            "that names the other fact id."
+        )
+    # Values do go back to what they were, so a replaced statement is saved; the caller is
+    # told that it was replaced once (one more lookup in the `text_key` index).
+    return note + _replaced_note(
+        ctx,
+        conn,
+        tier=prep.tier,
+        category=prep.category,
+        clean_text=prep.clean_text,
+        entities=prep.entities,
+    )
+
+
+def _save_direct(
+    ctx: Context,
+    conn: sqlite3.Connection,
+    prep: _Prepared,
+    *,
+    check_conflicts: bool,
+    check_repeat: bool,
+) -> RememberResult:
+    """Save the fact now (write-then-undo): the path without the approval queue."""
+    # With `defer`, the fact is saved without a vector: the model is not called here at all,
+    # and `backfill` embeds the fact and runs the meaning-based conflict check afterwards.
+    embeddings_on = embed_store.is_enabled(ctx.scope.embeddings)
+    deferred = embeddings_on and ctx.scope.embeddings.defer
+    # Otherwise one model call, made before any write lock is taken. The vector serves both
+    # the conflict check and storage.
+    new_vec: list[float] | None = (
+        embed_store.embed_text(ctx.scope.embeddings, prep.clean_text, is_query=False)
+        if embeddings_on and not deferred
+        else None
+    )
+    # Watermark for the delta conflict check under the write lock below: rows committed
+    # after this snapshot (a concurrent process saving while the model or the check runs)
+    # are caught there instead of missing their conflict pair.
+    max_seqs = (
+        {
+            c: int(c.execute("SELECT coalesce(max(seq), 0) FROM facts").fetchone()[0])
+            for c in ctx.connections()
+        }
+        if check_conflicts
+        else {}
+    )
+    similar = (
+        similar_facts(
+            ctx,
+            prep.clean_text,
+            prep.entities,
+            prep.keywords,
+            linked_ids=prep.linked_ids,
+            query_vec=new_vec or [],
+            kind=prep.kind,
+        )
+        if check_conflicts
+        else []
+    )
+    note = _similar_note(ctx, conn, prep, similar)
+    new_fact: dict[str, Any] = {
+        **prep.content(with_links=False),
+        "tier": prep.tier,
+        "agent": ctx.scope.agent,
+        "similar": [h.id for h in similar],
+    }
+    if prep.links:
+        # The links are part of the create: its log entry names them, and undoing the
+        # create removes them again.
+        new_fact["_extra"] = {
+            "links": {"created": [[tid, rel] for tid, rel in prep.links], "skipped": []}
+        }
+    with transaction(ctx.business), transaction(conn):
+        refused = _refuse_withdrawn(ctx, conn, prep)
+        if refused is not None:
+            return refused
+        if check_repeat:
+            # Looked at again under the write lock: another process may have saved the
+            # same text while the model or the conflict check ran.
+            repeated = _refresh_for(ctx, conn, prep)
+            if repeated is not None:
+                return repeated
+        if max_seqs:
+            # Rows another process committed between the watermark and this lock: pair them
+            # now. No model call runs here; the check reuses `new_vec`.
+            delta = similar_facts_after_seq(
+                ctx,
+                prep.clean_text,
+                prep.entities,
+                prep.keywords,
+                min_seq_by_conn=max_seqs,
+                linked_ids=prep.linked_ids,
+                query_vec=new_vec or [],
+                kind=prep.kind,
+            )
+            if delta:
+                delta_ids = {h.id for h in delta}
+                similar = (delta + [h for h in similar if h.id not in delta_ids])[:3]
+                new_fact["similar"] = [h.id for h in similar]
+                note = _similar_note(ctx, conn, prep, similar)
+        fact_id = create_fact(conn, ctx, new_fact)
+        if new_vec:
+            embed_store.store_fact_embedding(
+                conn, fact_id, prep.clean_text, ctx.scope.embeddings, vector=new_vec
+            )
+        elif deferred:
+            backfill.enqueue(conn, fact_id, check_conflicts=check_conflicts)
+        for tid, relation in prep.links:
+            link_facts(ctx, fact_id, tid, relation=relation, _audit=False)
+        if prep.mark_episode:
+            _mark_episode(ctx, prep.episode)
+    if deferred:
+        backfill.notify(ctx.scope)
+        if check_conflicts:
+            note += (
+                " The meaning-based check runs in the background: a conflict it finds "
+                "shows as 'possible conflict' in recall."
+            )
+    return RememberResult(fact_id, None, _similar_view(similar), f"Saved as {fact_id}." + note)
+
+
+def _queue_proposal(
+    ctx: Context, conn: sqlite3.Connection, prep: _Prepared, *, check_conflicts: bool
+) -> RememberResult:
+    """Queue the fact for the user's approval. Nothing is saved as a fact."""
+    # A proposal is never deferred: the similar facts shown to the approver are worked out
+    # now, with one model call made before the write lock.
+    embeddings_on = embed_store.is_enabled(ctx.scope.embeddings)
+    new_vec = (
+        embed_store.embed_text(ctx.scope.embeddings, prep.clean_text, is_query=False)
+        if embeddings_on
+        else None
+    )
+    similar = (
+        similar_facts(
+            ctx,
+            prep.clean_text,
+            prep.entities,
+            prep.keywords,
+            linked_ids=prep.linked_ids,
+            query_vec=new_vec or [],
+            kind=prep.kind,
+        )
+        if check_conflicts
+        else []
+    )
+    similar_ids = [h.id for h in similar]
+    content = prep.content(with_links=True)
+    note = _similar_note(ctx, conn, prep, similar)
+    refused: RememberResult | None = None
+    proposal_id = ""
+    # Only the proposal's own file is locked. A `global` proposal writes to `global.db`
+    # alone, so `business.db` is not locked for it; the business lock is taken only when
+    # the target file is the business file itself (and `transaction(conn)` locks it).
+    with transaction(conn):
+        tombstone = _withdrawn_for(ctx, conn, prep)
+        if tombstone is not None:
+            if conn is ctx.business and prep.mark_episode:
+                _mark_episode(ctx, prep.episode)
+            refused = _withdrawn_result(tombstone)
+        else:
+            proposal_id = insert_proposal(
+                conn, ctx, tier=prep.tier, payload=content, similar=similar_ids, supersedes=None
+            )
+            audit.write(
+                conn,
+                agent=ctx.scope.agent,
+                op="propose",
+                fact_id=proposal_id,
+                tier=prep.tier,
+                owner=ctx.scope.agent,
+                before=None,
+                after={
+                    "id": proposal_id,
+                    "status": "pending",
+                    "supersedes": None,
+                    "similar": similar_ids,
+                    "payload": content,
+                },
+            )
+            if conn is ctx.business and prep.mark_episode:
+                _mark_episode(ctx, prep.episode)
+    # The episode lives in the business file: for a global proposal it is marked after the
+    # `global.db` transaction, so the business lock is never nested inside it.
+    if prep.mark_episode and conn is not ctx.business:
+        _mark_episode(ctx, prep.episode)
+    if refused is not None:
+        return refused
+    return RememberResult(
+        None,
+        proposal_id,
+        _similar_view(similar),
+        f"Proposal {proposal_id} for the {prep.tier} tier is waiting for the user's approval. "
+        "It is not a fact until approved." + note,
+    )
+
+
+def _already_saved(ctx: Context, prep: _Prepared, existing: sqlite3.Row) -> RememberResult:
+    """The answer for a proposal whose statement is already an open fact: nothing to queue."""
+    fact_id = str(existing["id"])
+    if prep.mark_episode:
+        _mark_episode(ctx, prep.episode)
+    return RememberResult(
+        fact_id,
+        None,
+        [],
+        f"Already remembered as {fact_id}; no proposal was needed.",
+    )
+
+
 def remember(
     ctx: Context,
     text: str,
@@ -503,326 +941,49 @@ def remember(
     withdrawn. Only the user brings it back, by undoing the retraction. A statement that
     was superseded is saved as before; the message adds when it was replaced and by which
     fact. An open fact that says the same text with the same entities is refreshed, not
-    duplicated: remembered again with different entities it is saved as a new fact.
+    duplicated: remembered again with different entities it is saved as a new fact. In
+    approval mode such a repeat queues nothing: the result names the open fact, which is
+    left as it is (changing a shared fact needs the user's approval).
     """
-    if tier not in TIERS:
-        raise ValidationError(f"Unknown tier '{tier}'. Use agent, business or global.")
-    if as_proposal and tier == "agent":
-        raise ValidationError(
-            "A proposal is for the business or global tier: nobody reviews an agent's own "
-            "notes. Pass tier='business' or tier='global' together with as_proposal."
-        )
-    if kind is not None and kind not in KINDS:
-        raise ValidationError(f"Unknown kind '{kind}'. Use stable or volatile.")
-    if category not in CATEGORIES:
-        raise ValidationError(
-            f"Unknown category '{category}'. Use one of: {', '.join(CATEGORIES)}."
-        )
-    clean_text = _clean_text(text or "")
-    if not clean_text:
-        raise ValidationError("The fact text is empty.")
-    if len(clean_text) > MAX_FACT_CHARS:
-        raise ValidationError(
-            f"The fact text is too long ({len(clean_text)} characters). "
-            f"Maximum is {MAX_FACT_CHARS}; split it into separate facts."
-        )
-    for label, fields in (
-        ("keywords", keywords),
-        ("entities", entities),
-        ("related_to", related_to),
-        ("part_of", part_of),
-    ):
-        items = [fields] if isinstance(fields, str) else list(fields or [])
-        if len(items) > MAX_FIELDS_PER_CALL:
-            raise ValidationError(f"Too many {label}: maximum is {MAX_FIELDS_PER_CALL}.")
-        for item in items:
-            if len(str(item)) > MAX_FIELD_CHARS:
-                raise ValidationError(
-                    f"A {label} entry is too long (maximum {MAX_FIELD_CHARS} characters)."
-                )
-    entity_list = clean_list([entities] if isinstance(entities, str) else entities)
-    keyword_list = clean_list([keywords] if isinstance(keywords, str) else keywords)
-    if not keyword_list:
-        keyword_list = clean_list(extract_auto_keywords(clean_text, entity_list))
-    resolved_kind = kind or "volatile"
-    explicit_review = timeutil.normalize(review_after) if review_after else None
-    resolved_valid_from = timeutil.normalize(valid_from) if valid_from else None
-    interval: int | None = None
-    if resolved_kind == "volatile":
-        interval = DEFAULT_REVIEW_DAYS
-        if review_interval_days is not None:
-            # The interval a fact had where it came from (an export): the time left until
-            # its `review_after` is not its interval.
-            interval = _check_interval(review_interval_days)
-        elif explicit_review is not None:
-            seconds = (timeutil.parse(explicit_review) - timeutil.now()).total_seconds()
-            interval = max(1, math.ceil(seconds / 86400)) if seconds > 0 else DEFAULT_REVIEW_DAYS
-    _check_episode(ctx, episode)
-    resolved_source = _source(ctx, source, episode)
-
-    links: list[tuple[str, str]] = []
-    for relation, targets in (("related_to", related_to), ("part_of", part_of)):
-        for target_id in dict.fromkeys(targets or []):
-            tid = str(target_id).strip()
-            if not tid or any(tid == linked for linked, _ in links):
-                continue
-            if find_fact(ctx, tid) is None:
-                raise NotFoundError(f"No related fact {tid}.")
-            links.append((tid, relation))
-    link_targets = [tid for tid, _ in links]
-
+    prep = _prepare(
+        ctx,
+        text,
+        keywords=keywords,
+        entities=entities,
+        tier=tier,
+        kind=kind,
+        category=category,
+        pinned=pinned,
+        review_after=review_after,
+        review_interval_days=review_interval_days,
+        source=source,
+        episode=episode,
+        mark_episode=mark_episode,
+        valid_from=valid_from,
+        related_to=related_to,
+        part_of=part_of,
+        as_proposal=as_proposal,
+    )
     needs_approval = as_proposal or (tier != "agent" and ctx.scope.require_approval)
     conn = ctx.conn_for_tier(tier)
+    check_repeat = dedup and prep.valid_from is None
 
-    check_repeat = dedup and not needs_approval and resolved_valid_from is None
-
-    def withdrawn() -> RememberResult | None:
-        tombstone = _find_withdrawn(
-            ctx,
-            conn,
-            tier=tier,
-            category=category,
-            clean_text=clean_text,
-            entities=entity_list,
-        )
-        if tombstone is None:
-            return None
-        if mark_episode:
-            # The turn was read; what it said is answered. It is not offered again.
-            _mark_episode(ctx, episode)
-        return _withdrawn_result(tombstone)
-
-    # Before anything else, and again under the write lock below: a statement that was
-    # withdrawn is answered, not saved (docs/RETRACTION.md).
-    refused = withdrawn()
+    # Before anything else, and again under the write lock: a statement that was withdrawn
+    # is answered, not saved (docs/RETRACTION.md).
+    refused = _refuse_withdrawn(ctx, conn, prep)
     if refused is not None:
         return refused
 
-    def refresh_repeat() -> RememberResult | None:
-        return _refresh_duplicate(
-            ctx,
-            conn,
-            tier=tier,
-            category=category,
-            clean_text=clean_text,
-            keywords=keyword_list,
-            entities=entity_list,
-            pinned=pinned,
-            episode=episode,
-            mark_episode=mark_episode,
-            links=links,
-        )
-
-    if check_repeat and (
-        _find_duplicate(
-            ctx, conn, tier=tier, category=category, clean_text=clean_text, entities=entity_list
-        )
-        is not None
-    ):
+    if check_repeat:
         # Before any model call: a repeat needs no vector and no conflict check.
-        repeated = refresh_repeat()
-        if repeated is not None:
-            return repeated
+        existing = _duplicate_for(ctx, conn, prep)
+        if existing is not None:
+            if needs_approval:
+                return _already_saved(ctx, prep, existing)
+            repeated = _refresh_for(ctx, conn, prep)
+            if repeated is not None:
+                return repeated
 
-    # With `defer`, a fact that is saved directly is saved without a vector: the model is
-    # not called here at all, and `backfill` embeds the fact and runs the meaning-based
-    # conflict check afterwards. A proposal is not deferred: nothing is saved yet, and the
-    # similar facts shown to the approver are worked out now.
-    embeddings_on = embed_store.is_enabled(ctx.scope.embeddings)
-    deferred = embeddings_on and ctx.scope.embeddings.defer and not needs_approval
-    # Otherwise one model call, made before any write lock is taken and only for a fact
-    # that will be saved. The vector serves both the conflict check and storage.
-    new_vec: list[float] | None = (
-        embed_store.embed_text(ctx.scope.embeddings, clean_text, is_query=False)
-        if embeddings_on and not deferred
-        else None
-    )
-
-    # Watermark for the delta conflict check under the write lock below: rows committed
-    # after this snapshot (a concurrent process saving while the model or the check runs)
-    # are caught there instead of missing their conflict pair.
-    max_seqs = (
-        {
-            c: int(c.execute("SELECT coalesce(max(seq), 0) FROM facts").fetchone()[0])
-            for c in ctx.connections()
-        }
-        if check_conflicts and not needs_approval
-        else {}
-    )
-    similar = (
-        similar_facts(
-            ctx,
-            clean_text,
-            entity_list,
-            keyword_list,
-            # A caller that links two facts itself says they belong together, so they are
-            # not reported as a conflict. A model that extracted the fact has no such
-            # standing: what it calls "related" is still checked, and shown to the approver.
-            linked_ids=[] if resolved_source.get("extracted_by") else link_targets,
-            query_vec=new_vec or [],
-            kind=resolved_kind,
-        )
-        if check_conflicts
-        else []
-    )
-    similar_ids = [h.id for h in similar]
-    content: dict[str, Any] = {
-        "text": clean_text,
-        "entities": entity_list,
-        "keywords": keyword_list,
-        "kind": resolved_kind,
-        "category": category,
-        "pinned": bool(pinned),
-        "review_after": explicit_review if resolved_kind == "volatile" else None,
-        "review_interval_days": interval,
-        "source": resolved_source,
-    }
-    if resolved_valid_from is not None:
-        content["valid_from"] = resolved_valid_from
-    if links and needs_approval:
-        # A proposal is not a fact yet, so nothing can be linked to it. The links wait in
-        # the payload and `proposals.approve` makes them.
-        content["links"] = [{"to": tid, "relation": relation} for tid, relation in links]
-    note = ""
-    if similar:
-        note = (
-            f" {len(similar)} similar fact(s) exist. If one is outdated, call "
-            "supersede(old, new). If both are true, call confirm(id, reason) with a reason "
-            "that names the other fact id."
-        )
-    # Values do go back to what they were, so a replaced statement is saved; the caller is
-    # told that it was replaced once (one more lookup in the `text_key` index).
-    note += _replaced_note(
-        ctx, conn, tier=tier, category=category, clean_text=clean_text, entities=entity_list
-    )
-
-    if not needs_approval:
-        new_fact: dict[str, Any] = {
-            **content,
-            "tier": tier,
-            "agent": ctx.scope.agent,
-            "similar": similar_ids,
-        }
-        if links:
-            # The links are part of the create: its log entry names them, and undoing the
-            # create removes them again.
-            new_fact["_extra"] = {
-                "links": {"created": [[tid, relation] for tid, relation in links], "skipped": []}
-            }
-        with transaction(ctx.business), transaction(conn):
-            refused = withdrawn()
-            if refused is not None:
-                return refused
-            if check_repeat:
-                # Looked at again under the write lock: another process may have saved the
-                # same text while the model or the conflict check ran.
-                repeated = refresh_repeat()
-                if repeated is not None:
-                    return repeated
-            if max_seqs:
-                # Rows another process committed between the watermark and this lock:
-                # pair them now. No model call runs here; the check reuses `new_vec`.
-                delta = similar_facts_after_seq(
-                    ctx,
-                    clean_text,
-                    entity_list,
-                    keyword_list,
-                    min_seq_by_conn=max_seqs,
-                    linked_ids=[] if resolved_source.get("extracted_by") else link_targets,
-                    query_vec=new_vec or [],
-                    kind=resolved_kind,
-                )
-                if delta:
-                    delta_ids = {h.id for h in delta}
-                    similar = (delta + [h for h in similar if h.id not in delta_ids])[:3]
-                    similar_ids = [h.id for h in similar]
-                    new_fact["similar"] = similar_ids
-                    note = ""
-                    if similar:
-                        note = (
-                            f" {len(similar)} similar fact(s) exist. If one is outdated, call "
-                            "supersede(old, new). If both are true, call confirm(id, reason) "
-                            "with a reason that names the other fact id."
-                        )
-                    note += _replaced_note(
-                        ctx,
-                        conn,
-                        tier=tier,
-                        category=category,
-                        clean_text=clean_text,
-                        entities=entity_list,
-                    )
-            fact_id = create_fact(conn, ctx, new_fact)
-            if new_vec:
-                embed_store.store_fact_embedding(
-                    conn, fact_id, clean_text, ctx.scope.embeddings, vector=new_vec
-                )
-            elif deferred:
-                backfill.enqueue(conn, fact_id, check_conflicts=check_conflicts)
-            for tid, relation in links:
-                link_facts(ctx, fact_id, tid, relation=relation, _audit=False)
-            if mark_episode:
-                _mark_episode(ctx, episode)
-        if deferred:
-            backfill.notify(ctx.scope)
-            if check_conflicts:
-                note += (
-                    " The meaning-based check runs in the background: a conflict it finds "
-                    "shows as 'possible conflict' in recall."
-                )
-        return RememberResult(fact_id, None, _similar_view(similar), f"Saved as {fact_id}." + note)
-
-    refused: RememberResult | None = None
-    proposal_id = ""
-    # Only the proposal's own file is locked. A `global` proposal writes to `global.db`
-    # alone, so `business.db` is not locked for it; the business lock is taken only
-    # when the target file is the business file itself (and `transaction(conn)` already
-    # locks it).
-    with transaction(conn):
-        tombstone = _find_withdrawn(
-            ctx,
-            conn,
-            tier=tier,
-            category=category,
-            clean_text=clean_text,
-            entities=entity_list,
-        )
-        if tombstone is not None:
-            if conn is ctx.business and mark_episode:
-                _mark_episode(ctx, episode)
-            refused = _withdrawn_result(tombstone)
-        else:
-            proposal_id = insert_proposal(
-                conn, ctx, tier=tier, payload=content, similar=similar_ids, supersedes=None
-            )
-            audit.write(
-                conn,
-                agent=ctx.scope.agent,
-                op="propose",
-                fact_id=proposal_id,
-                tier=tier,
-                owner=ctx.scope.agent,
-                before=None,
-                after={
-                    "id": proposal_id,
-                    "status": "pending",
-                    "supersedes": None,
-                    "similar": similar_ids,
-                    "payload": content,
-                },
-            )
-            if conn is ctx.business and mark_episode:
-                _mark_episode(ctx, episode)
-    if refused is not None:
-        if conn is not ctx.business and mark_episode:
-            _mark_episode(ctx, episode)
-        return refused
-    if mark_episode and conn is not ctx.business:
-        _mark_episode(ctx, episode)
-    return RememberResult(
-        None,
-        proposal_id,
-        _similar_view(similar),
-        f"Proposal {proposal_id} for the {tier} tier is waiting for the user's approval. "
-        "It is not a fact until approved." + note,
-    )
+    if needs_approval:
+        return _queue_proposal(ctx, conn, prep, check_conflicts=check_conflicts)
+    return _save_direct(ctx, conn, prep, check_conflicts=check_conflicts, check_repeat=check_repeat)

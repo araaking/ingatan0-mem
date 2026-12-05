@@ -413,7 +413,10 @@ def _process_extracted_item(
             state.rejected += 1
             return False
         if res.proposal_id is None:
-            state.withdrawn += 1  # refused as a retracted tombstone under the lock
+            if res.fact_id is not None:
+                state.known += 1  # already an open fact: nothing was queued
+            else:
+                state.withdrawn += 1  # refused as a retracted tombstone under the lock
             return False
     state.seen.add(key)
     state.proposed += 1
