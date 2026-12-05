@@ -1,6 +1,6 @@
 # Ingatan eval report
 
-Date: 2026-12-02  
+Date: 2026-12-05  
 Result: 57 scenarios: 56 pass, 0 fail, 0 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0

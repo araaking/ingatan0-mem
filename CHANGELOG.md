@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 - **Extraction skips retracted statements instead of proposing them (`extract`)**: `extract_pending` now checks `facts.withdrawn_statement` before proposing (also in dry runs) and counts skips under `ExtractReport.withdrawn` (shown as "retracted before (skipped)" by `ingatan extract`); a retracted refusal from `facts.remember` no longer increments `proposed`/`relations`/`texts`, and `seen` is only marked after a successful `remember`, so a transient failure no longer poisons later identical items.
+- **The newer correction leads even at `limit=1` (`search/core.py`)**: `_newer_of_a_pair_first` now runs on the full candidate list before `[:limit]` truncation, so a conflict correction ranking just past the limit is promoted instead of the older value being returned alone.
 
 ## [0.1.0] - 2026-12-02
 
