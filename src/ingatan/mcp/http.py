@@ -16,6 +16,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -114,6 +115,7 @@ class _ScopeServer:
     task: asyncio.Task[None]
     active_requests: int = 0
     idle: asyncio.Event = field(default_factory=asyncio.Event)
+    last_used: float = field(default_factory=time.monotonic)
 
     def __post_init__(self) -> None:
         if self.active_requests == 0:
@@ -130,6 +132,8 @@ class HTTPApp:
     # proxy) could lock that client out.
     MAX_FAILED_AUTH_PER_MINUTE = 30
     DRAIN_TIMEOUT_SECONDS = 10.0
+    EVICT_INTERVAL_SECONDS = 30.0
+    IDLE_TTL_SECONDS = 1800.0
 
     def __init__(self, home: Path) -> None:
         self.home = home
@@ -138,6 +142,9 @@ class HTTPApp:
         self._lock: asyncio.Lock | None = None
         self._failed_auth: dict[str, list[float]] = {}
         self._last_config_error: str | None = None
+        self._last_seen_sig: tuple[int, int, int] | None = None
+        self._last_evict_at = 0.0
+        self._sweep_wake: asyncio.Event | None = None
 
     # ---- lifecycle ---------------------------------------------------------------------
 
@@ -145,11 +152,15 @@ class HTTPApp:
     async def lifespan(self) -> AsyncIterator[None]:
         """Allow scope servers to start; on exit stop them all and close their contexts."""
         self._lock = asyncio.Lock()
+        self._sweep_wake = asyncio.Event()
         # Fills the vectors of facts saved with `[embeddings] defer`, off the event loop.
         backfill.start_worker()
+        sweep = asyncio.create_task(self._sweep_loop())
         try:
             yield
         finally:
+            sweep.cancel()
+            await asyncio.gather(sweep, return_exceptions=True)
             backfill.stop_worker()
             self._lock = None
             servers = list(self._servers.values())
@@ -189,6 +200,7 @@ class HTTPApp:
         key = (scope.business, scope.agent)
         found = self._servers.get(key)
         if found is not None and found.context.scope == scope:
+            found.last_used = time.monotonic()
             if acquire:
                 found.active_requests += 1
                 found.idle.clear()
@@ -200,6 +212,7 @@ class HTTPApp:
         async with lock:
             found = self._servers.get(key)
             if found is not None and found.context.scope == scope:
+                found.last_used = time.monotonic()
                 if acquire:
                     found.active_requests += 1
                     found.idle.clear()
@@ -223,6 +236,7 @@ class HTTPApp:
 
     @staticmethod
     def _release_server(server: _ScopeServer) -> None:
+        server.last_used = time.monotonic()
         if server.active_requests > 0:
             server.active_requests -= 1
             if server.active_requests == 0:
@@ -334,10 +348,12 @@ class HTTPApp:
                 await _respond(send, 429, {"error": "too many failed attempts"})
                 return
             self._note_failed_auth(scope)
-            await self._evict_revoked_scopes()
+            await self._maybe_evict_scopes()
             await _unauthorized(send)
             return
         self._last_config_error = None
+        if self.tokens.signature != self._last_seen_sig:
+            await self._maybe_evict_scopes()
         try:
             server = await self._acquire_server(who)
         except (IngatanError, sqlite3.Error):
@@ -354,15 +370,54 @@ class HTTPApp:
             self._last_config_error = exc.message
             print(f"ingatan: {exc.message}", file=sys.stderr)
 
+    async def _sweep_loop(self) -> None:
+        """Evict stale scope servers every `EVICT_INTERVAL_SECONDS` (and on wake).
+
+        A revoked scope otherwise stays open until an unrelated 401 happens to evict it
+        or the process restarts, holding its SQLite handles, WAL locks and memory.
+        """
+        wake = self._sweep_wake
+        while True:
+            if wake is not None:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(wake.wait(), timeout=self.EVICT_INTERVAL_SECONDS)
+                wake.clear()
+            else:  # pragma: no cover - lifespan always creates the event
+                await asyncio.sleep(self.EVICT_INTERVAL_SECONDS)
+            await self._evict_stale_scopes(include_idle=True)
+
+    async def _maybe_evict_scopes(self) -> None:
+        """Evict stale scopes, but not on every request: only when `tokens.json`
+        changed or `EVICT_INTERVAL_SECONDS` passed since the last check."""
+        now = time.monotonic()
+        if (
+            self.tokens.signature == self._last_seen_sig
+            and (now - self._last_evict_at) < self.EVICT_INTERVAL_SECONDS
+        ):
+            return
+        self._last_seen_sig = self.tokens.signature
+        self._last_evict_at = now
+        await self._evict_stale_scopes(include_idle=True)
+
     async def _evict_revoked_scopes(self) -> None:
         """Close cached scope servers whose `(business, agent)` no longer has any valid token."""
+        await self._evict_stale_scopes(include_idle=False)
+
+    async def _evict_stale_scopes(self, *, include_idle: bool) -> None:
         if not self._servers or self._lock is None:
             return
         active = self.tokens.active_scopes()
+        now = time.monotonic()
         evicted: list[_ScopeServer] = []
         async with self._lock:
-            for key in [k for k in self._servers if k not in active]:
-                evicted.append(self._servers.pop(key))
+            for key in list(self._servers):
+                server = self._servers[key]
+                if key not in active or (
+                    include_idle
+                    and server.active_requests == 0
+                    and (now - server.last_used) >= self.IDLE_TTL_SECONDS
+                ):
+                    evicted.append(self._servers.pop(key))
         for server in evicted:
             await self._close_server(server)
 
