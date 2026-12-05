@@ -1,0 +1,30 @@
+{
+  "id": "conflict-05-tanpa-entitas-subjek-beda-bukan-konflik",
+  "title": "Kalimat yang sama untuk 'paket A' dan 'paket B' dengan harga berbeda tidak ditandai tanpa entitas",
+  "category": "conflict",
+  "source": "pattern",
+  "actors": {"asisten": {"business": "tokoku", "agent": "asisten"}},
+  "steps": [
+    {
+      "op": "remember",
+      "key": "paket_a",
+      "text": "Biaya paket A Rp 150.000 per bulan.",
+      "keywords": ["tarif", "langganan", "harga paket"]
+    },
+    {
+      "op": "remember",
+      "key": "paket_b",
+      "text": "Biaya paket B Rp 250.000 per bulan.",
+      "keywords": ["tarif", "langganan", "harga paket"]
+    },
+    {
+      "op": "recall",
+      "query": "berapa biaya paket per bulan",
+      "expect_top5": ["paket_a", "paket_b"],
+      "expect_status": {
+        "paket_a": "valid",
+        "paket_b": "valid"
+      }
+    }
+  ]
+}

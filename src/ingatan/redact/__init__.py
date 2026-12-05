@@ -49,10 +49,20 @@ _WHOLE_PATTERNS = [
     # PEM and PGP private key blocks, including a block that was cut off before its END line
     # (only when key material follows the header, so a sentence that merely names the
     # header does not lose the rest of the text).
+    # The body stops at the next BEGIN line: a header with no END line then scans only up to
+    # the following header, not to the end of the text again from each of them. (A BEGIN
+    # inside a body is not valid; the block is then redacted from the later header, or to
+    # the end when key material follows.)
     r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"(?:.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?=\s*[A-Za-z0-9+/=]{16})[\s\S]*\Z)",
-    # JWT: three base64url parts, header and payload start with "eyJ" ({"...).
-    r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}",
+    r"(?:(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
+    r"|(?=\s*[A-Za-z0-9+/=]{16})[\s\S]*\Z)",
+    # JWT: three base64url parts, header and payload start with "eyJ" ({"...). `-` is in the
+    # class and `\b` falls between `-` and `e`, so a new start can occur only at a `-eyJ`.
+    # The header part stops there (a tempered class): each start scans up to the next possible
+    # start, not to the end of the run, so the cost is linear with no limit on the header's
+    # length (an `x5c` chain makes it thousands of characters). A header that itself
+    # contains the literal `-eyJ` is not a real case; the match then begins at that `eyJ`.
+    r"\beyJ(?:(?!-eyJ)[A-Za-z0-9_-]){5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}",
     # Provider key prefixes.
     r"\bsk-ant-[A-Za-z0-9_-]{16,}",
     rf"\bsk-{_HAS_DIGIT}[A-Za-z0-9_-]{{20,}}",

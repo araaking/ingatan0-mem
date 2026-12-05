@@ -41,6 +41,10 @@ never true". It is not a softer `forget` and shares no code with it.
    contradicts nothing any more;
 4. writes one log entry with a new op, `retract`, whose `before` holds the old `valid_to`.
 
+Other open facts that say the same words in the same tier and category, saved under other
+entity tags, are other rows and stay open. When the retraction is applied at once, the reply
+names them, because `remember` now refuses the statement while they still read as valid.
+
 `ingatan undo` of that entry clears both columns, restores `valid_to` and reopens the pairs
 it resolved, the way undoing a `supersede` does. So a retraction made by mistake is taken
 back like any other change. A retraction applied by approving a proposal puts that proposal
@@ -96,6 +100,21 @@ If one is found, nothing is saved, as a fact or as a proposal, and the result sa
 fact with the status `retracted`, so the caller has an id to show. An episode passed with
 `episode=<id>` is marked processed as it would be for a saved fact: what it said has been
 answered.
+
+### The promotion path checks it too
+
+`supersede(old, new)` with a `business` or `global` fact as `old` and the agent's own
+`agent`-tier fact as `new` copies the text of `new` into the tier of `old` (in the default
+write-then-undo mode; with `require_approval` it queues a proposal, and `approve` checks the
+retraction again). That is a write to the shared tier, so it makes the same lookup there,
+with the category and entities of `new`, before anything is written. If the statement was
+withdrawn in the tier of `old`, `supersede` raises a `ValidationError` ("Not promoted: this
+statement was withdrawn on ...") and `old` stays open. Before this check, an agent could save
+the withdrawn text privately and promote it, which brought it back.
+
+A private `remember` of a statement that was withdrawn in the `business` or `global` tier is
+still saved (the tombstone does not block the `agent` tier), but the reply says it was
+withdrawn there and cannot be promoted with `supersede`, and it no longer suggests that call.
 
 ### Why the match is exact
 

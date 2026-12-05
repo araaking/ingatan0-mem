@@ -1,0 +1,32 @@
+{
+  "id": "conflict-07-teks-sama-entitas-berbeda",
+  "title": "Teks yang sama disimpan dua kali dengan daftar entitas berbeda: keduanya 'possible conflict'",
+  "category": "conflict",
+  "source": "pattern",
+  "actors": {"asisten": {"business": "tokoku", "agent": "asisten"}},
+  "steps": [
+    {
+      "op": "remember",
+      "key": "a",
+      "text": "Retur barang diterima paling lambat tujuh hari setelah barang sampai.",
+      "keywords": ["pengembalian", "komplain", "kebijakan retur"],
+      "entities": ["toko-a"]
+    },
+    {
+      "op": "remember",
+      "key": "b",
+      "text": "Retur barang diterima paling lambat tujuh hari setelah barang sampai.",
+      "keywords": ["pengembalian", "komplain", "kebijakan retur"],
+      "entities": ["toko-b"]
+    },
+    {
+      "op": "recall",
+      "query": "batas waktu retur barang",
+      "expect_top5": ["a", "b"],
+      "expect_status": {
+        "a": "possible conflict",
+        "b": "possible conflict"
+      }
+    }
+  ]
+}

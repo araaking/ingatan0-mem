@@ -136,6 +136,10 @@ ADVERSARIAL = [
     "a://b:" + "x@" * 20000,
     "Cookie: " * 5000,
     "SECRET_KEY_" * 5000,
+    # A JWT start after every `-`, and a PEM header after every line with no END line.
+    "eyJaaaaa-" * 20000,
+    "-----BEGIN PRIVATE KEY-----\n" * 5000,
+    "eyJaaaaa.eyJ" + "bbbbb-eyJ" * 20000,
 ]
 
 
@@ -143,4 +147,6 @@ def test_redaction_is_linear_on_adversarial_text() -> None:
     started = time.perf_counter()
     for text in ADVERSARIAL:
         redact(text)
-    assert time.perf_counter() - started < 2.0
+    # Linear redaction costs about 2.5 microseconds per character (about 2 s for all the cases
+    # above on a busy machine); the quadratic shapes took many seconds each.
+    assert time.perf_counter() - started < 5.0

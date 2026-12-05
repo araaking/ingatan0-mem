@@ -269,7 +269,7 @@ ingatan proposals reject p_0123456789ab --business tokoku
 ### Status fakta
 
 - **check first**: fakta `volatile` yang sudah lewat tanggal tinjaunya, atau ada proposal yang menunggu untuk menggantikannya. Brief menaruhnya di bagian tersendiri dan meminta agen tidak bertindak sebelum memeriksa. `confirm` atau `supersede` menghapus tanda ini.
-- **possible conflict**: saat `remember` menemukan fakta serupa, pasangan itu dicatat sebagai konflik terbuka. Kedua fakta membawa tanda ini sampai agen menyelesaikannya dengan `supersede`, atau dengan `confirm` yang menyebut id fakta satunya di alasan (atau lewat `ingatan conflicts review` / `ingatan conflicts prune` di CLI). Pencocokan memadukan aturan leksikal (dengan pelindung ID sumber eksternal dan snapshot berkala beda tanggal) dan kemiripan semantik opsional, namun tetap bisa menandai pasangan yang sebenarnya sejalan.
+- **possible conflict**: saat `remember` menemukan fakta serupa, pasangan itu dicatat sebagai konflik terbuka. Kedua fakta membawa tanda ini sampai agen menyelesaikannya dengan `supersede`, atau dengan `confirm` yang menyebut id fakta satunya di alasan (atau lewat `ingatan conflicts review` / `ingatan conflicts prune` di CLI). Pencocokan memadukan aturan leksikal (dengan pelindung ID sumber eksternal dan snapshot berkala beda tanggal) dan kemiripan semantik opsional, namun tetap bisa menandai pasangan yang sebenarnya sejalan. Fakta tanpa `entities` juga diperiksa: kalimat yang hampir sama dengan angka yang berubah ditandai, sedangkan dua subjek pada kalimat yang sama ("paket A" dan "paket B") dan dua pernyataan tanpa angka tidak. Teks yang sama yang disimpan lagi dengan daftar `entities` lain tetap fakta terpisah, tetapi keduanya ditandai.
 
 `ingatan conflicts` melaporkan dari log audit berapa kandidat konflik yang diselesaikan.
 
@@ -277,7 +277,7 @@ ingatan proposals reject p_0123456789ab --business tokoku
 
 ### Forget dan batasannya
 
-`forget` menghapus baris fakta, entri indeks pencarian, pasangan konfliknya, salinan di proposal, episode asalnya, dan isi semua entri log sebelumnya tentang fakta itu. Satu entri log tanpa isi tetap ada, supaya jejak audit menunjukkan bahwa sebuah forget pernah terjadi.
+`forget` menghapus baris fakta, entri indeks pencarian, pasangan konfliknya, salinan di proposal, episode asalnya, dan isi semua entri log sebelumnya tentang fakta itu. Satu entri log tanpa isi tetap ada, supaya jejak audit menunjukkan bahwa sebuah forget pernah terjadi. Proposal lain yang berisi teks yang sama ikut dikosongkan: pada forget olehmu semua proposal itu (termasuk yang ditolak), pada forget oleh agen hanya proposalnya sendiri.
 
 <details>
 <summary><strong>Batasan yang perlu kamu tahu</strong></summary>
@@ -303,7 +303,7 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan setup [--business B] [--agent A] [--semantic\|--no-semantic] [--client claude-code\|hermes\|none] [--yes]` | Penyiapan terpandu: proyek, pencarian semantik opsional, klien, lalu pemeriksaan `doctor` |
 | `ingatan token add --business B --agent A [--label L]`, `list`, `revoke <id>` | Mengelola token mode HTTP |
 | `ingatan init [--business NAMA \| -b NAMA] [--agent NAMA]` | Membuat `.ingatan.toml` dan database |
-| `ingatan doctor [--deep] [--business NAMA]` | Memeriksa Python, fitur SQLite, konfigurasi, embedding, database, dan folder data (`--deep` menambah pemeriksaan higienitas memori secara baca-saja) |
+| `ingatan doctor [--deep] [--business NAMA]` | Memeriksa Python, fitur SQLite, konfigurasi, embedding, database (`quick_check`, gagal bila rusak), dan folder data (`--deep` menambah `integrity_check`, pemeriksaan FTS5, dan pemeriksaan higienitas memori secara baca-saja) |
 | `ingatan gc [--dry-run\|--no-dry-run] [--yes] [--business NAMA]` | Membersihkan `edges`/`conflicts` yatim yang menggantung (lihat `doctor --deep`); `--dry-run` bawaan tidak menghapus apa pun |
 | `ingatan recall QUERY [--explain] [--json] [--no-related] [--business NAMA]` | Pencarian diagnostik lewat CLI (dengan rincian skor per sinyal lewat `--explain` dan keluaran `--json`; bawaan `--no-touch`) |
 | `ingatan remember TEKS [-k KATA_KUNCI] [-e ENTITAS] [--tier T] [--kind K] [--category C] [--pin] [--review-after TANGGAL] [--related-to ID] [--part-of ID] [--business NAMA]` | Menyimpan fakta sebagai user (bawaan tier business; langsung ditulis meski mode persetujuan aktif, tercatat dan bisa di-undo) |
@@ -312,7 +312,7 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan status [--json] [--business NAMA]` | Menghitung fakta terbuka, tertutup, dan ditarik, fakta yang lewat tanggal tinjau, konflik terbuka, proposal tertunda, giliran yang menunggu, dan catatan, lalu menunjukkan langkah berikutnya |
 | `ingatan review [--list] [--limit N] [--business NAMA]` | Menelusuri fakta yang lewat tanggal tinjau: konfirmasi, perbarui (ketik teks baru), tarik, atau lewati. Tanpa terminal hanya menampilkan daftarnya |
 | `ingatan backup [FOLDER] [--all] [--business NAMA]` | Salinan konsisten database (serta `tokens.json`, `config.toml`) lewat online backup SQLite, aman meski server berjalan. Folder bawaan: `backups/<waktu>` di folder data |
-| `ingatan restore FOLDER [--with-config] [--yes]` | Mengembalikan cadangan setelah cek integritas; berkas yang diganti disimpan dulu di `backups/pre-restore-<waktu>`. Hentikan semua server dulu |
+| `ingatan restore FOLDER [--with-config] [--yes]` | Mengembalikan cadangan setelah cek integritas (cadangan dari skema yang lebih baru ditolak); berkas yang diganti disimpan dulu di `backups/pre-restore-<waktu>` bersama manifesnya, juga database yang rusak (salinan mentah). Hentikan semua server dulu |
 | `ingatan hooks install [--user] [--yes]` | Menambahkan tiga hook Claude Code ke `.claude/settings.json` (atau `~/.claude/settings.json`) setelah menampilkan perubahannya; hook yang sudah ada dipertahankan |
 | `ingatan log [--limit N] [--fact ID] [--business NAMA] [--agent NAMA]` | Daftar entri log, terbaru dulu |
 | `ingatan diff <log_id> [--business NAMA]` | Sebelum dan sesudah satu entri log |
@@ -326,10 +326,10 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan extract [--limit N] [--dry-run] [--documents] [--retry-failed] [--business NAMA] [--agent NAMA]` | Opsional: model yang kamu atur di `[llm]` membaca episode yang tertunda (atau, dengan `--documents`, catatan hasil ingest yang belum dibaca) dan mengusulkan fakta. Semuanya masuk antrean proposal dengan tanda `extracted by`; tidak ada yang menjadi fakta sebelum kamu setujui. Teks yang tiga kali gagal dibaca model dilewati sampai kamu memakai `--retry-failed`, dan usulan yang sudah kamu tolak tidak diusulkan lagi |
 | `ingatan export PATH\|- [--tier T] [--category C] [--entity E] [--include-retracted\|--no-include-retracted] [--include-closed] [--format jsonl\|json] [--force] [--business NAMA]` | Mengekspor snapshot portabel fakta yang terlihat oleh pemanggil (tersaring per tier/kategori/entitas; menjaga *tombstone* pencabutan secara bawaan; `-` menulis ke stdout; berkas yang sudah ada hanya diganti dengan `--force`) |
 | `ingatan import <file.jsonl\|json> [--dry-run] [--import-retracted] [--business NAMA] [--scan-conflicts]` | Impor massal fakta dengan tanggal asli (mendukung `--dry-run`). Semua rekaman diperiksa sebelum ada yang ditulis, dan rekaman yang sudah diimpor dilewati; bawaan melewati rekaman retracted/closed, atau pakai `--import-retracted` untuk memulihkan *tombstone* pencabutan hasil ekspor |
-| `ingatan move <fact_id> --to <business> [--business NAMA]` | Memindahkan fakta aktif antar database bisnis |
+| `ingatan move <fact_id> --to <business> [--business NAMA]` | Memindahkan fakta aktif antar database bisnis; bisnis tujuan harus sudah punya database, dan fakta di sumber tidak dilupakan bila tujuan tidak menyimpan apa pun |
 | `ingatan conflicts`, `conflicts list`, `conflicts scan [--dry-run]`, `conflicts prune [--dry-run]` | Laporan audit konflik, daftar konflik terbuka, pindai ulang fakta, dan bersihkan false positive lama tanpa menautkan |
 | `ingatan conflicts review [--apply keep_both\|keep_newer\|keep_older\|dismiss --all]` | Menyelesaikan pasangan konflik terbuka satu per satu tanpa mengetik id: simpan keduanya (ditautkan), abaikan/dismiss tanpa menautkan, yang baru atau yang lama menggantikan yang lain, lupakan salah satu, atau lewati. Semuanya tercatat dan bisa di-undo, kecuali lupa |
-| `ingatan reindex [--force] [--business NAMA]` | Menghitung/memperbarui vektor embedding untuk fakta & catatan yang sudah ada |
+| `ingatan reindex [--force] [--business NAMA]` | Menghitung/memperbarui vektor embedding untuk fakta & catatan yang sudah ada; fakta yang menunggu di antrean embedding diisi lebih dulu |
 | `ingatan embeddings enable [--model NAMA] [--global] [--no-reindex]` | Menyalakan pencarian semantik dalam satu langkah: unduh model bila belum ada, tulis `provider = "local"`, embed fakta yang sudah ada |
 | `ingatan embeddings serve [--idle-seconds N]`, `embeddings stop` | Menjalankan atau menghentikan proses model bersama (`[embeddings] shared`); server menyalakannya sendiri saat dibutuhkan |
 | `ingatan embeddings pull [--model NAMA]` | Hanya mengunduh dan memverifikasi model embedding lokal. Pengunduhan hanya terjadi lewat perintah ini, `embeddings enable`, dan `setup` |
@@ -354,31 +354,31 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 ### Angka terukur
 
-Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-02, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (dijalankan 2026-12-02), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-05, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (dijalankan 2026-12-02), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-Eval berisi 57 skenario berbahasa Indonesia (50 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Kedua kolom dijalankan pada kode yang sama. Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
+Eval berisi 67 skenario berbahasa Indonesia (60 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Kolom bawaan (FTS5 saja) adalah run 2026-12-05 pada kode saat ini dengan 66 skenario. Kolom model lokal adalah run 2026-12-02, pada kode hari itu dengan 57 skenario, dan belum dijalankan lagi sejak perubahan ini karena butuh model di disk (`python -m evals --embeddings local`). Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
 | Metrik | Bawaan (FTS5 saja) | Dengan model lokal | Target tebakan awal |
 |---|---|---|---|
-| Skenario | 57: 56 lulus, 1 dilewati | 57: 56 lulus, 1 xfail | tidak ada |
-| recall@5 | 100,0% dari 62 pemeriksaan | 100,0% dari 64 pemeriksaan | di atas 80% |
-| Stale rate | 0,0% dari 88 pemeriksaan recall | 0,0% dari 90 pemeriksaan recall | di bawah 5% |
-| Leak rate | 0,0% (0 dari 128 hasil) | 0,0% (0 dari 146 hasil) | 0 |
-| Token per brief | rata-rata 76, maksimum 243 dari 22 brief | rata-rata 76, maksimum 243 dari 22 brief | sekitar 1.000 |
+| Skenario | 67: 66 lulus, 1 dilewati | 57: 56 lulus, 1 xfail | tidak ada |
+| recall@5 | 100,0% dari 73 pemeriksaan | 100,0% dari 64 pemeriksaan | di atas 80% |
+| Stale rate | 0,0% dari 99 pemeriksaan recall | 0,0% dari 90 pemeriksaan recall | di bawah 5% |
+| Leak rate | 0,0% (0 dari 156 hasil) | 0,0% (0 dari 146 hasil) | 0 |
+| Token per brief | rata-rata 82, maksimum 256 dari 23 brief | rata-rata 76, maksimum 243 dari 22 brief | sekitar 1.000 |
 
-Pemeriksaan kode, dijalankan 2026-12-02 di Linux dengan Python 3.13 (perintahnya ada di [Pengembangan](#id-pengembangan)):
+Pemeriksaan kode, dijalankan 2026-12-05 di Windows 11 dengan Python 3.14 (perintahnya ada di [Pengembangan](#id-pengembangan)):
 
 | Pemeriksaan | Hasil |
 |---|---|
-| Test (`pytest`) | 1.880 lulus, 5 dilewati (kelimanya butuh model embedding lokal; dengan model, kelimanya lulus) |
+| Test (`pytest`) | 2.315 lulus, 17 dilewati (5 butuh model embedding lokal; 12 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas) |
 | Lint dan format (`ruff check`, `ruff format --check`) | bersih |
 | Type check (`pyright`) | 0 error, 0 peringatan |
-| Eval (`python -m evals`) | 56 lulus, 1 dilewati, 0 gagal; 0 percobaan jaringan |
-| Eval dengan model lokal (`--embeddings local`) | 56 lulus, 1 xfail, 0 gagal |
+| Eval (`python -m evals`) | 66 lulus, 1 dilewati, 0 gagal; 0 percobaan jaringan |
+| Eval dengan model lokal (`--embeddings local`) | tidak dijalankan pada kode ini; run terakhir, 2026-12-02, 56 lulus, 1 xfail, 0 gagal dari 57 skenario |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori. Lulus semua: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, accent 1, filter 1, graph 1, ranking 1, retract 1. Dilewati: semantic 1.">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori. Lulus semua: conflict 10, inflection 10, brief 7, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, ranking 2, retract 2, accent 1, filter 1, graph 1. Dilewati: semantic 1.">
 </picture>
 
 <details>
@@ -386,9 +386,9 @@ Pemeriksaan kode, dijalankan 2026-12-02 di Linux dengan Python 3.13 (perintahnya
 
 | Kategori | Skenario | Pola | Insiden | Lulus | Dilewati |
 |---|---|---|---|---|---|
-| inflection | 8 | 8 | 0 | 8 | 0 |
-| brief | 6 | 4 | 2 | 6 | 0 |
-| conflict | 5 | 3 | 2 | 5 | 0 |
+| conflict | 10 | 8 | 2 | 10 | 0 |
+| inflection | 10 | 10 | 0 | 10 | 0 |
+| brief | 7 | 5 | 2 | 7 | 0 |
 | proposal | 5 | 5 | 0 | 5 | 0 |
 | leak-agent | 4 | 4 | 0 | 4 | 0 |
 | leak-business | 4 | 4 | 0 | 4 | 0 |
@@ -398,26 +398,26 @@ Pemeriksaan kode, dijalankan 2026-12-02 di Linux dengan Python 3.13 (perintahnya
 | supersede | 3 | 3 | 0 | 3 | 0 |
 | usage | 3 | 2 | 1 | 3 | 0 |
 | noise | 2 | 1 | 1 | 2 | 0 |
+| ranking | 2 | 2 | 0 | 2 | 0 |
+| retract | 2 | 2 | 0 | 2 | 0 |
 | accent | 1 | 1 | 0 | 1 | 0 |
 | filter | 1 | 1 | 0 | 1 | 0 |
 | graph | 1 | 1 | 0 | 1 | 0 |
-| ranking | 1 | 1 | 0 | 1 | 0 |
-| retract | 1 | 1 | 0 | 1 | 0 |
 | semantic | 1 | 1 | 0 | 0 | 1 |
-| **Total** | **57** | **50** | **7** | **56** | **1** |
+| **Total** | **67** | **60** | **7** | **66** | **1** |
 
 </details>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-briefs-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-briefs-light.svg" width="720" alt="Grafik batang ukuran tiap brief sebagai porsi dari anggaran tokennya. Tiga brief dengan anggaran ketat memakai 81%, 77%, dan 52% anggarannya; 19 brief lainnya memakai kurang dari 16% dari anggaran 1.000 token. Tidak ada yang melebihi anggaran.">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-briefs-light.svg" width="720" alt="Grafik batang ukuran tiap brief sebagai porsi dari anggaran tokennya. Empat brief dengan anggaran ketat memakai 85%, 80%, 65%, dan 52% anggarannya; 19 brief lainnya memakai kurang dari 16% dari anggaran 1.000 token. Tidak ada yang melebihi anggaran.">
 </picture>
 
 Angka tiap brief (token dan anggarannya) ada di tabel *Briefs measured* di [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md). Kedua grafik digambar oleh `scripts/render_eval_charts.py` dari laporan itu; sebuah test gagal bila grafik tertinggal dari laporannya.
 
 Ekstraksi fakta opsional (`ingatan extract`) **belum diukur**: `python -m evals.extraction` menghitung berapa bagian dari fakta hasil ekstraksi yang benar, berapa yang salah, dan berapa yang tidak ada di daftar jawaban (bisa benar, bisa karangan: penilainya tidak bisa membedakan), pada 7 kasus dengan jawaban yang sudah diketahui, tetapi butuh model yang kamu atur di `[llm]`. Sampai ada laporan di `evals/reports/latest-extraction.md`, README ini tidak menyebut angka apa pun untuknya.
 
-Semua skenario lulus di kedua mode kecuali satu yang memang ditandai *xfail* khusus mode model: di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung (batas model yang tercatat di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
+Pada run model 2026-12-02 (57 skenario; sepuluh skenario yang ditambahkan sejak itu hanya dijalankan tanpa model), semua skenario lulus di kedua mode kecuali satu yang memang ditandai *xfail* khusus mode model: di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung (batas model yang tercatat di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
 
 Memori satu proses server stdio setelah 500 fakta, di satu laptop Windows 11 (Python 3.14.3, mcp 2.3.0): 79,5 MB tanpa model, 275,0 MB dengan model lokal bawaan termuat (puncak 324,1 MB). Di satu container Linux x86-64 (Python 3.13.18, 2026-12-02): 75,7 MB tanpa model, 285,9 MB dengan model (puncak 319,8 MB). Model dilepas setelah lima menit diam.
 
@@ -462,9 +462,9 @@ src/ingatan/
   mcp/           server MCP (stdio, dan HTTP di http.py)
   cli/           perintah untuk manusia
   integrations/  hook Claude Code dan plugin Hermes
-evals/           harness dan 57 skenario
+evals/           harness dan 67 skenario
 tests/           satu folder per modul
-docs/            desain, PRD, rencana, kontrak, embedding, RAM, panduan setup
+docs/            desain, PRD, peta jalan, kontrak, embedding, RAM, panduan setup
 scripts/         pengukuran: RAM, kecepatan, kalibrasi embedding; grafik eval
 ```
 
@@ -490,7 +490,7 @@ uv run python -m evals
 uv run python scripts/render_eval_charts.py
 ```
 
-Peta modul, aturan lapisan, cara menambah skenario eval, dan cara menambah migrasi ada di [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Dokumen lain: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (alasan), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (persyaratan), [PLAN](https://github.com/araaking/ingatan0-mem/blob/main/docs/PLAN.md) (tugas), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (kontrak), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
+Peta modul, aturan lapisan, cara menambah skenario eval, dan cara menambah migrasi ada di [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Dokumen lain: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (alasan), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (persyaratan), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (kontrak), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
 
 <a id="id-peta-jalan"></a>
 
@@ -507,6 +507,7 @@ Setelah MVP, menurut [docs/DESIGN.md](https://github.com/araaking/ingatan0-mem/b
 | `ingatan doctor` gagal di FTS5, trigram, atau secure-delete | Pakai build Python dengan SQLite 3.42 atau lebih baru. |
 | Server berhenti dengan pesan konfigurasi | Jalankan `ingatan init`, atau atur `INGATAN_BUSINESS` dan `INGATAN_AGENT`. |
 | Hook tidak menangkap apa pun | Lihat `capture-errors.log` di folder data. Hook sengaja diam saat gagal. |
+| `ingatan doctor` melaporkan database rusak | Pulihkan dari cadangan: `ingatan restore FOLDER`. File yang rusak disalin mentah ke `backups/pre-restore-<waktu>` sebelum diganti. |
 | `forget` melaporkan WAL masih sibuk | Tutup proses Ingatan lain, lalu jalankan forget lagi atau mulai ulang. |
 | Perintah `ingatan` tidak ditemukan setelah `uv tool install` | Folder tool uv belum ada di `PATH`: jalankan `uv tool update-shell`, lalu buka terminal baru. |
 | `ingatan doctor` gagal di embeddings | Ikuti perintah yang disebutkannya: `pip install numpy onnxruntime sentencepiece` di environment tempat Ingatan berjalan (untuk `uv tool`: pasang ulang dengan `--with numpy --with onnxruntime --with sentencepiece`), atau `ingatan embeddings pull`. Sampai itu beres, recall tetap berjalan dengan FTS5 saja. |
@@ -728,7 +729,7 @@ ingatan proposals reject p_0123456789ab --business tokoku
 ### Fact status
 
 - **check first**: a `volatile` fact past its review date, or one that a proposal is waiting to replace. The brief lists these in their own section and tells the agent not to act on them before checking. `confirm` or `supersede` clears the mark.
-- **possible conflict**: when `remember` finds a similar fact, the pair is recorded as an open conflict. Both facts carry this tag until the agent resolves it with `supersede`, or with `confirm` naming the other fact id in the reason (or via `ingatan conflicts review` / `ingatan conflicts prune` in the CLI). Matching combines lexical rules (with external resource-ID and distinct dated-snapshot guards) and optional semantic similarity, though it can still flag pairs that agree.
+- **possible conflict**: when `remember` finds a similar fact, the pair is recorded as an open conflict. Both facts carry this tag until the agent resolves it with `supersede`, or with `confirm` naming the other fact id in the reason (or via `ingatan conflicts review` / `ingatan conflicts prune` in the CLI). Matching combines lexical rules (with external resource-ID and distinct dated-snapshot guards) and optional semantic similarity, though it can still flag pairs that agree. Facts with no `entities` are checked too: a nearly identical sentence with a changed figure is flagged, while two subjects on one sentence ("paket A" and "paket B") and two statements with no figure are not. The same text saved again with another `entities` list stays a separate fact, but both are flagged.
 
 `ingatan conflicts` reports, from the audit log, how many conflict candidates were resolved.
 
@@ -736,7 +737,7 @@ ingatan proposals reject p_0123456789ab --business tokoku
 
 ### Forget and its limits
 
-`forget` removes the fact row, its search-index entries, its conflict pairs, the copies in proposals, the episode it was digested from, and the content of every earlier log entry about it. One log entry without content remains, so the audit trail shows that a forget happened.
+`forget` removes the fact row, its search-index entries, its conflict pairs, the copies in proposals, the episode it was digested from, and the content of every earlier log entry about it. One log entry without content remains, so the audit trail shows that a forget happened. Other proposals that hold the same text are emptied too: all of them (rejected ones included) when you forget, only the agent's own when an agent does.
 
 <details>
 <summary><strong>Limits you should know</strong></summary>
@@ -762,7 +763,7 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan setup [--business B] [--agent A] [--semantic\|--no-semantic] [--client claude-code\|hermes\|none] [--yes]` | Guided setup: project, optional semantic search, client, then the `doctor` checks |
 | `ingatan token add --business B --agent A [--label L]`, `list`, `revoke <id>` | Manage the HTTP-mode tokens |
 | `ingatan init [--business NAME \| -b NAME] [--agent NAME]` | Create `.ingatan.toml` and the databases |
-| `ingatan doctor [--deep] [--business NAME]` | Check Python, SQLite features, config, embeddings, databases and the data folder (`--deep` adds read-only memory hygiene checks) |
+| `ingatan doctor [--deep] [--business NAME]` | Check Python, SQLite features, config, embeddings, databases (`quick_check`, fails on damage) and the data folder (`--deep` adds `integrity_check`, the FTS5 check and read-only memory hygiene checks) |
 | `ingatan gc [--dry-run\|--no-dry-run] [--yes] [--business NAME]` | Clean up dangling orphan `edges`/`conflicts` (see `doctor --deep`); `--dry-run` by default deletes nothing |
 | `ingatan recall QUERY [--explain] [--json] [--no-related] [--business NAME]` | Diagnostic search from the CLI (per-signal score breakdown with `--explain`, `--json` output; defaults to `--no-touch`) |
 | `ingatan remember TEXT [-k KEYWORD] [-e ENTITY] [--tier T] [--kind K] [--category C] [--pin] [--review-after DATE] [--related-to ID] [--part-of ID] [--business NAME]` | Save a fact as the user (business tier by default; written at once even in approval mode, logged and undoable) |
@@ -771,7 +772,7 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan status [--json] [--business NAME]` | Count open, closed and retracted facts, overdue facts, open conflicts, pending proposals, waiting turns and notes, and point at the next step |
 | `ingatan review [--list] [--limit N] [--business NAME]` | Walk through the facts past their review date: confirm, update (type the new text), retract or skip. Without a terminal it only lists them |
 | `ingatan backup [FOLDER] [--all] [--business NAME]` | Consistent copy of the databases (and `tokens.json`, `config.toml`) through SQLite's online backup, safe while a server runs. Default folder: `backups/<time>` in the data folder |
-| `ingatan restore FOLDER [--with-config] [--yes]` | Put a backup back after an integrity check; the files it replaces are kept in `backups/pre-restore-<time>` first. Stop every server first |
+| `ingatan restore FOLDER [--with-config] [--yes]` | Put a backup back after an integrity check (a backup from a newer schema is refused); the files it replaces are kept in `backups/pre-restore-<time>` first, with a manifest, a damaged database as a raw copy. Stop every server first |
 | `ingatan hooks install [--user] [--yes]` | Add the three Claude Code hooks to `.claude/settings.json` (or `~/.claude/settings.json`), after showing the change; hooks already there are kept |
 | `ingatan log [--limit N] [--fact ID] [--business NAME] [--agent NAME]` | List log entries, newest first |
 | `ingatan diff <log_id> [--business NAME]` | Before and after of one log entry |
@@ -785,10 +786,10 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan extract [--limit N] [--dry-run] [--documents] [--retry-failed] [--business NAME] [--agent NAME]` | Optional: the model you set under `[llm]` reads pending episodes (or, with `--documents`, ingested notes it has not read yet) and proposes facts. Everything goes to the proposal queue marked `extracted by`; nothing is a fact until you approve it. A text the model failed on three times is left out until you pass `--retry-failed`, and what you rejected is not proposed again |
 | `ingatan export PATH\|- [--tier T] [--category C] [--entity E] [--include-retracted\|--no-include-retracted] [--include-closed] [--format jsonl\|json] [--force] [--business NAME]` | Export a portable filtered snapshot of caller-visible facts (preserves retraction tombstones by default; `-` writes to stdout; an existing file is replaced only with `--force`) |
 | `ingatan import <file.jsonl\|json> [--dry-run] [--import-retracted] [--business NAME] [--scan-conflicts]` | Bulk-import facts preserving original dates (supports `--dry-run`). Every record is checked before anything is written, and records already imported are skipped; retracted/closed records are skipped by default, or pass `--import-retracted` to restore exported retraction tombstones |
-| `ingatan move <fact_id> --to <business> [--business NAME]` | Move an active fact between business databases |
+| `ingatan move <fact_id> --to <business> [--business NAME]` | Move an active fact between business databases; the destination must already have a database, and the source fact is not forgotten when the destination saved nothing |
 | `ingatan conflicts`, `conflicts list`, `conflicts scan [--dry-run]`, `conflicts prune [--dry-run]` | Audit conflict report, list open conflicts, scan existing facts, and dismiss legacy false positives without linking |
 | `ingatan conflicts review [--apply keep_both\|keep_newer\|keep_older\|dismiss --all]` | Settle the open conflict pairs one by one without typing an id: keep both (they are linked), dismiss without linking, let the newer or the older replace the other, forget one, or skip. Everything but forget is logged and can be undone |
-| `ingatan reindex [--force] [--business NAME]` | Compute or refresh semantic embeddings for existing facts and notes |
+| `ingatan reindex [--force] [--business NAME]` | Compute or refresh semantic embeddings for existing facts and notes; facts waiting in the embedding queue are filled first |
 | `ingatan embeddings enable [--model NAME] [--global] [--no-reindex]` | Switch semantic search on in one step: download the model if it is missing, write `provider = "local"`, embed the facts that already exist |
 | `ingatan embeddings serve [--idle-seconds N]`, `embeddings stop` | Run or stop the shared model process (`[embeddings] shared`); a server starts it by itself when it needs it |
 | `ingatan embeddings pull [--model NAME]` | Only download and verify the local embedding model. Nothing is downloaded except by this command, `embeddings enable` and `setup` |
@@ -813,31 +814,31 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 ### Measured numbers
 
-Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-02, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (run on 2026-12-02), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-05, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (run on 2026-12-02), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-The eval contains 57 scenarios in Indonesian (50 pattern-based + 7 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. Both columns were run on the same code. These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
+The eval contains 67 scenarios in Indonesian (60 pattern-based + 7 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. The default (FTS5 only) column is the run of 2026-12-05 on the current code with 66 scenarios. The local-model column is the run of 2026-12-02, on that day's code with its 57 scenarios, and it has not been run again since these changes because it needs the model on disk (`python -m evals --embeddings local`). These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
 | Metric | Default (FTS5 only) | With the local model | First-guess target |
 |---|---|---|---|
-| Scenarios | 57: 56 pass, 1 skipped | 57: 56 pass, 1 xfail | none |
-| recall@5 | 100.0% over 62 checks | 100.0% over 64 checks | over 80% |
-| Stale rate | 0.0% over 88 recall checks | 0.0% over 90 recall checks | under 5% |
-| Leak rate | 0.0% (0 of 128 results) | 0.0% (0 of 146 results) | 0 |
-| Tokens per brief | mean 76, max 243 over 22 briefs | mean 76, max 243 over 22 briefs | about 1,000 |
+| Scenarios | 67: 66 pass, 1 skipped | 57: 56 pass, 1 xfail | none |
+| recall@5 | 100.0% over 73 checks | 100.0% over 64 checks | over 80% |
+| Stale rate | 0.0% over 99 recall checks | 0.0% over 90 recall checks | under 5% |
+| Leak rate | 0.0% (0 of 156 results) | 0.0% (0 of 146 results) | 0 |
+| Tokens per brief | mean 82, max 256 over 23 briefs | mean 76, max 243 over 22 briefs | about 1,000 |
 
-Code checks, run on 2026-12-02 on Linux with Python 3.13 (the commands are under [Development](#en-development)):
+Code checks, run on 2026-12-05 on Windows 11 with Python 3.14 (the commands are under [Development](#en-development)):
 
 | Check | Result |
 |---|---|
-| Tests (`pytest`) | 1,880 pass, 5 skipped (all five need the local embedding model; with it, all five pass) |
+| Tests (`pytest`) | 2,315 pass, 17 skipped (5 need the local embedding model; 12 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock) |
 | Lint and format (`ruff check`, `ruff format --check`) | clean |
 | Type check (`pyright`) | 0 errors, 0 warnings |
-| Evals (`python -m evals`) | 56 pass, 1 skipped, 0 fail; 0 network attempts |
-| Evals with the local model (`--embeddings local`) | 56 pass, 1 xfail, 0 fail |
+| Evals (`python -m evals`) | 66 pass, 1 skipped, 0 fail; 0 network attempts |
+| Evals with the local model (`--embeddings local`) | not run on this code; the last run, on 2026-12-02, was 56 pass, 1 xfail, 0 fail over 57 scenarios |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category. All pass: inflection 8, brief 6, conflict 5, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, accent 1, filter 1, graph 1, ranking 1, retract 1. Skipped: semantic 1.">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category. All pass: conflict 10, inflection 10, brief 7, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, ranking 2, retract 2, accent 1, filter 1, graph 1. Skipped: semantic 1.">
 </picture>
 
 <details>
@@ -845,9 +846,9 @@ Code checks, run on 2026-12-02 on Linux with Python 3.13 (the commands are under
 
 | Category | Scenarios | Pattern | Incident | Pass | Skipped |
 |---|---|---|---|---|---|
-| inflection | 8 | 8 | 0 | 8 | 0 |
-| brief | 6 | 4 | 2 | 6 | 0 |
-| conflict | 5 | 3 | 2 | 5 | 0 |
+| conflict | 10 | 8 | 2 | 10 | 0 |
+| inflection | 10 | 10 | 0 | 10 | 0 |
+| brief | 7 | 5 | 2 | 7 | 0 |
 | proposal | 5 | 5 | 0 | 5 | 0 |
 | leak-agent | 4 | 4 | 0 | 4 | 0 |
 | leak-business | 4 | 4 | 0 | 4 | 0 |
@@ -857,26 +858,26 @@ Code checks, run on 2026-12-02 on Linux with Python 3.13 (the commands are under
 | supersede | 3 | 3 | 0 | 3 | 0 |
 | usage | 3 | 2 | 1 | 3 | 0 |
 | noise | 2 | 1 | 1 | 2 | 0 |
+| ranking | 2 | 2 | 0 | 2 | 0 |
+| retract | 2 | 2 | 0 | 2 | 0 |
 | accent | 1 | 1 | 0 | 1 | 0 |
 | filter | 1 | 1 | 0 | 1 | 0 |
 | graph | 1 | 1 | 0 | 1 | 0 |
-| ranking | 1 | 1 | 0 | 1 | 0 |
-| retract | 1 | 1 | 0 | 1 | 0 |
 | semantic | 1 | 1 | 0 | 0 | 1 |
-| **Total** | **57** | **50** | **7** | **56** | **1** |
+| **Total** | **67** | **60** | **7** | **66** | **1** |
 
 </details>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-briefs-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-briefs-light.svg" width="720" alt="Bar chart of each brief's size as a share of its token budget. The three briefs with tight budgets use 81%, 77% and 52% of them; the other 19 use under 16% of a 1,000-token budget. None is over budget.">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-briefs-light.svg" width="720" alt="Bar chart of each brief's size as a share of its token budget. The four briefs with tight budgets use 85%, 80%, 65% and 52% of them; the other 19 use under 16% of a 1,000-token budget. None is over budget.">
 </picture>
 
 The figures for each brief (tokens and budget) are in the *Briefs measured* table of [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md). Both charts are drawn by `scripts/render_eval_charts.py` from that report; a test fails when a chart falls behind it.
 
 The optional fact extraction (`ingatan extract`) is **not measured yet**: `python -m evals.extraction` counts how much of what a model extracts is correct, how much is wrong, and how much is not on the list of answers (true or invented: the judge cannot tell), on 7 cases with a known answer, but it needs the model you configure under `[llm]`. Until there is a report in `evals/reports/latest-extraction.md`, this README states no figure for it.
 
-Every scenario passes in both modes except one marked *xfail* for model runs only: in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly (the model limit recorded in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
+In the model run of 2026-12-02 (57 scenarios; the ten scenarios added since have only been run without a model), every scenario passes in both modes except one marked *xfail* for model runs only: in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly (the model limit recorded in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
 
 Memory of one stdio server process after 500 facts, on one Windows 11 laptop (Python 3.14.3, mcp 2.3.0): 79.5 MB without a model, 275.0 MB with the default local model loaded (peak 324.1 MB). On one Linux x86-64 container (Python 3.13.18, 2026-12-02): 75.7 MB without a model, 285.9 MB with it (peak 319.8 MB). The model is unloaded after five idle minutes.
 
@@ -921,9 +922,9 @@ src/ingatan/
   mcp/           MCP server (stdio, and HTTP in http.py)
   cli/           commands for humans
   integrations/  Claude Code hooks and the Hermes plugin
-evals/           harness and 57 scenarios
+evals/           harness and 67 scenarios
 tests/           one folder per module
-docs/            design, PRD, plan, contract, embeddings, RAM, setup guides
+docs/            design, PRD, roadmap, contract, embeddings, RAM, setup guides
 scripts/         measurements: RAM, speed, embedding calibration; eval charts
 ```
 
@@ -949,7 +950,7 @@ uv run python -m evals
 uv run python scripts/render_eval_charts.py
 ```
 
-The module map, the layering rule, how to add an eval scenario and how to add a migration are in [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Other documents: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (why), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (requirements), [PLAN](https://github.com/araaking/ingatan0-mem/blob/main/docs/PLAN.md) (tasks), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (contract), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
+The module map, the layering rule, how to add an eval scenario and how to add a migration are in [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Other documents: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (why), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (requirements), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (contract), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
 
 <a id="en-roadmap"></a>
 
@@ -966,6 +967,7 @@ After the MVP, per [docs/DESIGN.md](https://github.com/araaking/ingatan0-mem/blo
 | `ingatan doctor` fails on FTS5, trigram or secure-delete | Use a Python build with SQLite 3.42 or newer. |
 | The server exits with a config message | Run `ingatan init`, or set `INGATAN_BUSINESS` and `INGATAN_AGENT`. |
 | Hooks capture nothing | Look at `capture-errors.log` in the data folder. Hooks stay silent on failure by design. |
+| `ingatan doctor` reports a damaged database | Restore a backup: `ingatan restore FOLDER`. The damaged file is copied byte for byte to `backups/pre-restore-<time>` before it is replaced. |
 | `forget` reports the WAL is still busy | Close other Ingatan processes, then forget again or restart. |
 | The `ingatan` command is not found after `uv tool install` | uv's tool folder is not on `PATH`: run `uv tool update-shell` and open a new terminal. |
 | `ingatan doctor` fails on embeddings | Run the command it names: `pip install numpy onnxruntime sentencepiece` in the environment Ingatan runs in (for `uv tool`: reinstall with `--with numpy --with onnxruntime --with sentencepiece`), or `ingatan embeddings pull`. Until then recall keeps working on FTS5 alone. |

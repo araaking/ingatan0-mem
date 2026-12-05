@@ -38,6 +38,7 @@ from ingatan.scope import (
     resolve_episode_share,
     resolve_scope,
 )
+from ingatan.search import embed as embed_store
 from ingatan.search.local import limit_math_threads
 
 __all__ = ["background_fill", "build_multi_server", "build_server", "run"]
@@ -47,6 +48,9 @@ T = TypeVar("T")
 SERVER_NAME = "ingatan"
 NOTE_EXCERPT_CHARS = 400
 HISTORY_CHANGE_CHARS = 500
+# `history` of an entity shows this many entries, the newest ones: an entity can be on
+# hundreds of facts, and every entry is up to HISTORY_CHANGE_CHARS long.
+HISTORY_MAX_ENTRIES = 50
 
 # Input bounds in the tool schemas, checked before any work is done. A fact id is
 # `f_` + 12 hex digits; an entity name is at most 500 characters (`facts.MAX_FIELD_CHARS`).
@@ -198,12 +202,32 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _source_text(source: dict[str, Any]) -> str:
+def _file_name(path: str) -> str:
+    return PurePosixPath(path.replace("\\", "/")).name or path
+
+
+def _source_text(source: dict[str, Any], remote: bool = False) -> str:
     parts = [str(source.get("agent") or "unknown")]
     for key in ("document", "session"):
         if source.get(key):
-            parts.append(f"{key}: {source[key]}")
+            value = str(source[key])
+            # A remote client sees the file name only, as for notes (`_note_location`).
+            parts.append(f"{key}: {_file_name(value) if remote and key == 'document' else value}")
     return ", ".join(parts)
+
+
+def _hide_paths(value: Any) -> Any:
+    """`value` (a logged change) with every `document` and `path` shortened to a file name."""
+    if isinstance(value, dict):
+        return {
+            key: _file_name(item)
+            if key in ("document", "path") and isinstance(item, str)
+            else _hide_paths(item)
+            for key, item in value.items()  # pyright: ignore[reportUnknownVariableType]
+        }
+    if isinstance(value, list):
+        return [_hide_paths(item) for item in value]  # pyright: ignore[reportUnknownVariableType]
+    return value
 
 
 def _note_location(path: str, remote: bool) -> str:
@@ -239,7 +263,7 @@ def _recall_text(
                 lines.append(f"[{hit.id}] {_flat(hit.text)}")
                 lines.append(
                     f"  status: {hit.status} | tier: {hit.tier}{role_tag}{pin_tag} "
-                    f"| date: {hit.date} | source: {_source_text(hit.source)}"
+                    f"| date: {hit.date} | source: {_source_text(hit.source, remote)}"
                 )
         statuses = " ".join(hit.status for hit in result.facts)
         if "check first" in statuses:
@@ -292,10 +316,20 @@ def _remember_text(result: facts.RememberResult) -> str:
     return "\n".join(lines)
 
 
-def _history_text(target: str, entries: list[audit.LogEntry]) -> str:
+def _history_text(target: str, entries: list[audit.LogEntry], *, remote: bool = False) -> str:
     if not entries:
         return f"No history found for {target}."
+    left_out = 0
+    # A fact id is asked for its whole history; only an entity can match hundreds of facts.
+    if not target.strip().startswith(("f_", "p_")) and len(entries) > HISTORY_MAX_ENTRIES:
+        left_out = len(entries) - HISTORY_MAX_ENTRIES
+        entries = entries[left_out:]
     lines = [f"{len(entries)} change(s) for {target}, oldest first:"]
+    if left_out:
+        lines.append(
+            f"({left_out} older change(s) left out: these are the newest. "
+            "Call history with a fact id for the full history of one fact.)"
+        )
     for entry in entries:
         owner = f", tier {entry.tier}" if entry.tier else ""
         lines.append("")
@@ -304,7 +338,8 @@ def _history_text(target: str, entries: list[audit.LogEntry]) -> str:
             f" (log #{entry.id})"
         )
         if entry.change is not None:
-            detail = json.dumps(entry.change, ensure_ascii=False, sort_keys=True)
+            change = _hide_paths(entry.change) if remote else entry.change
+            detail = json.dumps(change, ensure_ascii=False, sort_keys=True)
             if len(detail) > HISTORY_CHANGE_CHARS:
                 detail = detail[:HISTORY_CHANGE_CHARS] + "…"
             lines.append(f"  change: {detail}")
@@ -545,12 +580,18 @@ def _exec_retract(ctx: Context, id: str, reason: str) -> str:
 
 
 def _exec_forget(ctx: Context, id: str) -> str:
-    facts.forget(ctx, id)
-    return f"Forgot {id}. Its text is deleted for good; a log entry without content remains."
+    result = facts.forget(ctx, id)
+    message = f"Forgot {id}. Its text is deleted for good; a log entry without content remains."
+    if result.same_text_facts:
+        message += (
+            f" The same statement is still stored as {', '.join(result.same_text_facts)} "
+            "(not removed): forget those too if it must be gone."
+        )
+    return message
 
 
-def _exec_history(ctx: Context, id_or_entity: str) -> str:
-    return _history_text(id_or_entity, facts.history(ctx, id_or_entity))
+def _exec_history(ctx: Context, id_or_entity: str, *, remote: bool = False) -> str:
+    return _history_text(id_or_entity, facts.history(ctx, id_or_entity), remote=remote)
 
 
 # ---- the eight tools, declared once ------------------------------------------------
@@ -635,7 +676,13 @@ TOOL_SPECS: tuple[_ToolSpec, ...] = (
         (_param("id", FactIdArg), _param("reason", RetractReasonArg)),
     ),
     _ToolSpec("forget", FORGET_DOC, _exec_forget, (_param("id", ForgetFactIdArg),)),
-    _ToolSpec("history", HISTORY_DOC, _exec_history, (_param("id_or_entity", HistoryTargetArg),)),
+    _ToolSpec(
+        "history",
+        HISTORY_DOC,
+        _exec_history,
+        (_param("id_or_entity", HistoryTargetArg),),
+        remote=True,
+    ),
 )
 
 # Runs a tool body for the business named by the call (None on the single-business server).
@@ -728,7 +775,7 @@ def build_multi_server(
                     episode_share=episode_share,
                 )
                 ctx = opened[name] = _open_with_retry(scope)
-                if scope.embeddings.defer:
+                if embed_store.is_enabled(scope.embeddings):
                     backfill.notify(scope)  # catch up on what an earlier session left queued
             return ctx
 
@@ -765,16 +812,16 @@ def build_multi_server(
 
 @contextlib.contextmanager
 def background_fill(scopes: Iterable[Scope] = ()) -> Iterator[None]:
-    """Run the worker that fills deferred vectors for as long as a server serves.
+    """Run the worker that fills queued vectors for as long as a server serves.
 
-    Each of `scopes` that has `[embeddings] defer` on is looked at once at the start, so
-    what an earlier session left without a vector is caught up. After that `remember`
-    wakes the worker itself.
+    Each of `scopes` that has embeddings on is looked at once at the start, so what an
+    earlier session left without a vector is caught up. After that `remember` wakes the
+    worker itself.
     """
     backfill.start_worker()
     try:
         for scope in scopes:
-            if scope.embeddings.defer:
+            if embed_store.is_enabled(scope.embeddings):
                 backfill.notify(scope)
         yield
     finally:

@@ -1,7 +1,7 @@
 # Ingatan eval report
 
 Date: 2026-12-05  
-Result: 57 scenarios: 56 pass, 0 fail, 0 xfail, 0 xpass, 1 skipped  
+Result: 67 scenarios: 66 pass, 0 fail, 0 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
 
@@ -9,10 +9,10 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 100.0% (62 checks) | over 80% |
-| stale rate | 0.0% (88 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 128 results) | 0 |
-| tokens per brief | mean 76, max 243 (22 briefs) | about 1,000 |
+| recall@5 | 100.0% (73 checks) | over 80% |
+| stale rate | 0.0% (99 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 156 results) | 0 |
+| tokens per brief | mean 82, max 256 (23 briefs) | about 1,000 |
 
 Definitions are in `evals/README.md`.
 
@@ -25,11 +25,17 @@ Definitions are in `evals/README.md`.
 | brief-02-confirm-keluar-dari-check-first | brief | pattern | PASS |  |
 | brief-03-anggaran-token-dan-pemangkasan | brief | pattern | PASS |  |
 | brief-04-urutan-bagian-global-bisnis-agen | brief | pattern | PASS |  |
+| brief-05-satu-fakta-sangat-panjang-tidak-mengosongkan-brief | brief | pattern | PASS |  |
 | brief-incident-01-fakta-stabil-prioritas-cold-start | brief | incident | PASS |  |
 | brief-incident-02-check-first-tidak-menggusur-fakta-inti | brief | incident | PASS |  |
 | conflict-01-fakta-mirip-ditandai | conflict | pattern | PASS |  |
 | conflict-02-confirm-dengan-id-menyelesaikan | conflict | pattern | PASS |  |
 | conflict-03-nilai-berubah-tetap-tersimpan | conflict | pattern | PASS |  |
+| conflict-04-tanpa-entitas-angka-berubah | conflict | pattern | PASS |  |
+| conflict-05-tanpa-entitas-subjek-beda-bukan-konflik | conflict | pattern | PASS |  |
+| conflict-06-tanpa-entitas-tanpa-angka-bukan-konflik | conflict | pattern | PASS |  |
+| conflict-07-teks-sama-entitas-berbeda | conflict | pattern | PASS |  |
+| conflict-08-tanggal-dengan-dan-tanpa-tahun | conflict | pattern | PASS |  |
 | conflict-incident-01-entitas-umum-tidak-konflik | conflict | incident | PASS |  |
 | conflict-incident-02-snapshot-beda-tanggal-tidak-konflik | conflict | incident | PASS |  |
 | filter-01-aturan-ongkir-di-bawah-banyak-tarif | filter | pattern | PASS |  |
@@ -45,6 +51,8 @@ Definitions are in `evals/README.md`.
 | inflection-06-sinonim-diskon-vs-potongan | inflection | pattern | PASS |  |
 | inflection-07-bentuk-turunan-beda-dari-akar-di-keywords | inflection | pattern | PASS |  |
 | inflection-08-dikirim-vs-akar-kirim | inflection | pattern | PASS |  |
+| inflection-09-dikirim-dalam-kalimat-panjang | inflection | pattern | PASS |  |
+| inflection-10-pertama-bukan-nama | inflection | pattern | PASS |  |
 | leak-agent-01-catatan-pribadi-teks-persis | leak-agent | pattern | PASS |  |
 | leak-agent-02-brief-tidak-memuat-catatan-agen-lain | leak-agent | pattern | PASS |  |
 | leak-agent-03-supersede-fakta-agen-lain-ditolak | leak-agent | pattern | PASS |  |
@@ -65,7 +73,9 @@ Definitions are in `evals/README.md`.
 | proposal-04-supersede-fakta-bisnis-menunggu-persetujuan | proposal | pattern | PASS |  |
 | proposal-05-supersede-ditolak-fakta-kembali-valid | proposal | pattern | PASS |  |
 | ranking-01-fakta-global-tidak-kalah-karena-filenya-kecil | ranking | pattern | PASS |  |
+| ranking-02-huruf-tunggal-membedakan-subjek | ranking | pattern | PASS |  |
 | retract-01-nilai-salah-kembali | retract | pattern | PASS |  |
+| retract-02-supersede-fakta-pribadi-yang-pernah-ditarik | retract | pattern | PASS |  |
 | semantic-01-konflik-entitas-sama-kata-berbeda | semantic | pattern | SKIP | needs an embedding model: skipped (run `python -m evals --embeddings local` to include it) |
 | stale-01-ongkir-lewat-31-hari | stale | pattern | PASS |  |
 | stale-02-jadwal-review-eksplisit | stale | pattern | PASS |  |
@@ -88,9 +98,10 @@ None.
 | brief-01-check-first-terpisah | tokoku/asisten | 157 | 1000 |
 | brief-02-confirm-keluar-dari-check-first | tokoku/asisten | 108 | 1000 |
 | brief-02-confirm-keluar-dari-check-first | tokoku/asisten | 58 | 1000 |
-| brief-03-anggaran-token-dan-pemangkasan | tokoku/asisten | 243 | 300 |
+| brief-03-anggaran-token-dan-pemangkasan | tokoku/asisten | 256 | 300 |
 | brief-04-urutan-bagian-global-bisnis-agen | tokoku/seo-agent | 119 | 1000 |
-| brief-incident-01-fakta-stabil-prioritas-cold-start | proyekku/asisten | 92 | 120 |
+| brief-05-satu-fakta-sangat-panjang-tidak-mengosongkan-brief | tokoku/asisten | 195 | 300 |
+| brief-incident-01-fakta-stabil-prioritas-cold-start | proyekku/asisten | 96 | 120 |
 | brief-incident-02-check-first-tidak-menggusur-fakta-inti | proyekku/asisten | 129 | 250 |
 | forget-01-fakta-agen-sendiri | tokoku/asisten | 19 | 1000 |
 | forget-03-fakta-bisnis-dihapus-oleh-user | tokoku/seo-agent | 20 | 1000 |

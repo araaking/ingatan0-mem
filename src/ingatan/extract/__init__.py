@@ -63,6 +63,12 @@ MAX_FACT_CHARS = 400
 MAX_KNOWN_FACTS = 5
 # Failed readings of one text before it is left out (until `retry_failed`).
 MAX_READ_FAILURES = 3
+# The most of one document section sent to the model. A section can be megabytes (a document
+# with no sub-headings), and it is sent once per attempt, up to MAX_READ_FAILURES times.
+MAX_NOTE_CHARS = 6000
+# Redaction reads this much more than is kept, so a secret that straddles the cut is still
+# long enough to be recognised and is not sent half-removed.
+_REDACT_MARGIN = 512
 # Calls in a row without an answer before a pass gives up on the endpoint.
 MAX_UNREACHABLE = 3
 _RELATIONS = ("related_to", "part_of")
@@ -297,13 +303,20 @@ def _note_readings(ctx: Context, limit: int, max_failures: int | None) -> list[_
                     (note_id,),
                 )
 
-        heading, text = str(row["heading"]), str(row["text"])
+        heading, full_text = str(row["heading"]), str(row["text"])
+        text = full_text[:MAX_NOTE_CHARS]
+        shown = redact(full_text[: MAX_NOTE_CHARS + _REDACT_MARGIN])[:MAX_NOTE_CHARS]
+        if len(full_text) > MAX_NOTE_CHARS:
+            shown += (
+                f"\n[The rest of this section was cut: {len(full_text) - MAX_NOTE_CHARS} "
+                "more characters were not sent. Do not state anything about them.]"
+            )
         readings.append(
             _Reading(
                 # The file's name, not its path: the folders above it name the user's
                 # machine and often the user, and the model has no use for them.
                 message=prompt.document_message(
-                    PurePosixPath(str(row["path"])).name, redact(heading), redact(text)
+                    PurePosixPath(str(row["path"])).name, redact(heading), shown
                 ),
                 stated_text=f"{heading}\n{text}",
                 source={"document": str(row["path"])},

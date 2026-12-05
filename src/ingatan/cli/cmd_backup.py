@@ -19,6 +19,7 @@ from ingatan.cli._shared import (
     cli_command,
     hooks_app,
     is_interactive,
+    require_database,
 )
 from ingatan.cli.render import safe
 from ingatan.db import backup as db_backup
@@ -30,6 +31,36 @@ __all__ = ["BACKUPS_DIR"]
 BACKUPS_DIR = "backups"
 # Files beside the databases that a backup carries (when present).
 _OTHER_FILES = ("tokens.json", HOME_CONFIG_NAME)
+
+
+_DAMAGED_NOTE = (
+    "A raw copy of a damaged file cannot be restored as it is: open it with the sqlite3 "
+    "tool to salvage what you can."
+)
+
+
+def _check_manifest_names(manifest: db_backup.BackupManifest) -> None:
+    """Refuse a manifest (maybe edited by hand) that names anything but Ingatan's own files.
+
+    A restore writes into the data folder under these names, so they are limited to
+    `global.db`, `<business>.db` and the two files `backup` itself carries.
+    """
+    for name in manifest.databases:
+        stem = name[: -len(".db")] if name.endswith(".db") else ""
+        try:
+            if stem != GLOBAL_NAME:
+                validate_business(stem)
+        except ConfigError as exc:
+            raise ValidationError(
+                f"The backup lists {name!r}, which is not a database file name of Ingatan "
+                f"({exc.message}). Nothing was restored."
+            ) from exc
+    for name in manifest.other_files:
+        if name not in _OTHER_FILES:
+            raise ValidationError(
+                f"The backup lists {name!r}, which is not one of {', '.join(_OTHER_FILES)}. "
+                "Nothing was restored."
+            )
 
 
 def _stamp() -> str:
@@ -104,7 +135,13 @@ def backup(
 ) -> None:
     """Copy the databases (and tokens.json, config.toml) safely, even while a server runs."""
     home = data_home()
-    names = _business_names(home) if all_businesses else [_resolve(business=business).business]
+    if all_businesses:
+        names = _business_names(home)
+    else:
+        names = [_resolve(business=business).business]
+        # One named business that has no file is a typo (or a business never used): say so
+        # instead of backing up `global.db` alone and reporting success.
+        require_database(home, names[0])
     folder = destination if destination is not None else home / BACKUPS_DIR / _stamp()
     written = _write_backup(home, names, folder)
     typer.echo(f"Backed up {', '.join(written)} to {folder}")
@@ -128,11 +165,17 @@ def restore(
     What is replaced is backed up first, to backups/pre-restore-<time> in the data folder.
     """
     manifest = db_backup.read_manifest(source)
+    _check_manifest_names(manifest)
     for name in manifest.databases:
         db_backup.check_database(source / name)
     others = [name for name in manifest.other_files if with_config]
     home = data_home()
     typer.echo(f"Backup of {manifest.created_at} (Ingatan {manifest.version or '?'}).")
+    if manifest.unreadable:
+        typer.echo(
+            f"  {', '.join(manifest.unreadable)}: raw copy of a damaged file. It cannot be "
+            "restored as it is, and is left out."
+        )
     for name in [*manifest.databases, *others]:
         state = "replaces the current file" if (home / name).exists() else "new"
         typer.echo(f"  {name}: {state}")
@@ -145,16 +188,46 @@ def restore(
             typer.echo("Nothing was restored.")
             raise typer.Exit(1)
     existing = [name for name in [*manifest.databases, *others] if (home / name).is_file()]
+    damaged: list[str] = []
     if existing:
         safety = home / BACKUPS_DIR / f"pre-restore-{_stamp()}"
+        repeat = 1
+        while safety.exists():  # two restores within one second must not share a folder
+            repeat += 1
+            safety = home / BACKUPS_DIR / f"pre-restore-{_stamp()}-{repeat}"
         _private_folder(safety)
+        kept_databases: list[str] = []
+        kept_others: list[str] = []
         for name in existing:
-            if name.endswith(".db"):
-                db_backup.backup_database(home / name, safety / name)
-            else:
+            if not name.endswith(".db"):
                 shutil.copyfile(home / name, safety / name)
+                kept_others.append(name)
+            elif db_backup.preserve_database(home / name, safety / name):
+                damaged.append(name)
+            else:
+                kept_databases.append(name)
+        # A manifest, so that this folder is itself something `ingatan restore` accepts.
+        db_backup.write_manifest(
+            safety,
+            db_backup.BackupManifest(
+                created_at=timeutil.iso(timeutil.now()),
+                version=__version__,
+                databases=kept_databases,
+                other_files=kept_others,
+                unreadable=damaged,
+                note=_DAMAGED_NOTE if damaged else "",
+            ),
+        )
         typer.echo(f"The files it replaces are kept in {safety}")
+        if damaged:
+            typer.echo(
+                f"SQLite cannot read {', '.join(damaged)}: they were kept as raw copies "
+                f"(with their -wal and -shm). {_DAMAGED_NOTE}"
+            )
     _private_folder(home)
+    for name in damaged:
+        # Nothing of a damaged file can be written into; the backup goes into a fresh one.
+        db_backup.remove_database_files(home / name)
     for name in manifest.databases:
         db_backup.restore_database(source / name, home / name)
     for name in others:

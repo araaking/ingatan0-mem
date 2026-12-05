@@ -35,6 +35,10 @@ __all__ = ["MAX_CANDIDATES", "MIN_ROOT", "candidates"]
 MAX_CANDIDATES = 6
 MIN_ROOT = 4
 _MIN_WORD = 5  # shorter words are never stripped
+# A possessive (-ku, -mu) comes off only when at least this many letters stay: `ketemu` is not
+# `kete` (a piece of `ketentuan`), while `rumahku` is `rumah`. The particles and `-nya` are
+# longer and keep MIN_ROOT.
+_MIN_POSSESSIVE_ROOT = 5
 
 _VOWELS = frozenset("aiueo")
 # First letter of a root -> what meN-/peN- turns it into (kirim -> mengirim, tukar -> menukar).
@@ -56,6 +60,7 @@ _STOP = frozenset(
         "perlu", "mereka", "terhadap", "tersebut", "sekarang", "sedang", "selain", "serta",
         "seluruh", "sekolah", "telah", "salah", "sebab", "sekitar", "dengan", "kembali",
         "pernah", "berapa", "bagaimana", "kenapa", "mengapa", "terima", "dimana", "kemana",
+        "pertama",  # not `per-` + `tama` (`nama`)
     }
 )  # fmt: skip
 
@@ -138,7 +143,8 @@ def _outer_variants(word: str) -> list[str]:
             variants.append(current)
             break
     for possessive in _POSSESSIVES:
-        if current.endswith(possessive) and len(current) - len(possessive) >= MIN_ROOT:
+        floor = MIN_ROOT if possessive == "nya" else _MIN_POSSESSIVE_ROOT
+        if current.endswith(possessive) and len(current) - len(possessive) >= floor:
             variants.append(current[: -len(possessive)])
             break
     return variants

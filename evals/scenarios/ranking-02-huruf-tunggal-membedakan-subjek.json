@@ -1,0 +1,33 @@
+{
+  "id": "ranking-02-huruf-tunggal-membedakan-subjek",
+  "title": "Query 'ongkir toko b' menaruh fakta toko B di urutan pertama walau fakta toko A juga memuat huruf B",
+  "category": "ranking",
+  "source": "pattern",
+  "actors": {"asisten": {"business": "tokoku", "agent": "asisten"}},
+  "steps": [
+    {
+      "op": "remember",
+      "key": "toko_b",
+      "text": "Ongkir toko B Rp 10.000 per paket, sedangkan A gratis ongkir.",
+      "keywords": ["tarif kirim", "ekspedisi"]
+    },
+    {
+      "op": "remember",
+      "key": "toko_a",
+      "text": "Ongkir toko A Rp 5.000 per paket, sedangkan B beda tarif.",
+      "keywords": ["tarif kirim", "ekspedisi"]
+    },
+    {
+      "op": "recall",
+      "query": "ongkir toko b",
+      "expect_top5": ["toko_a", "toko_b"],
+      "expect_first": "toko_b"
+    },
+    {
+      "op": "recall",
+      "query": "ongkir toko a",
+      "expect_top5": ["toko_a", "toko_b"],
+      "expect_first": "toko_a"
+    }
+  ]
+}

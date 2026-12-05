@@ -1,0 +1,32 @@
+{
+  "id": "conflict-08-tanggal-dengan-dan-tanpa-tahun",
+  "title": "Laporan bertanggal '28 Nov' dan '28 Nov 2026' dengan nilai berubah dianggap tanggal yang sama",
+  "category": "conflict",
+  "source": "pattern",
+  "actors": {"asisten": {"business": "tokoku", "agent": "asisten"}},
+  "steps": [
+    {
+      "op": "remember",
+      "key": "tanpa_tahun",
+      "text": "Laporan stok kaos hitam 28 Nov: tersisa 40 pcs di gudang.",
+      "keywords": ["inventaris", "persediaan"],
+      "entities": ["stok kaos hitam"]
+    },
+    {
+      "op": "remember",
+      "key": "dengan_tahun",
+      "text": "Laporan stok kaos hitam 28 Nov 2026: tersisa 25 pcs di gudang.",
+      "keywords": ["inventaris", "persediaan"],
+      "entities": ["stok kaos hitam"]
+    },
+    {
+      "op": "recall",
+      "query": "stok kaos hitam di gudang",
+      "expect_top5": ["tanpa_tahun", "dengan_tahun"],
+      "expect_status": {
+        "tanpa_tahun": "possible conflict",
+        "dengan_tahun": "possible conflict"
+      }
+    }
+  ]
+}

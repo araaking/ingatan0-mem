@@ -34,7 +34,7 @@ GLOBAL_LOG_OFFSET = 1_000_000_000
 
 _MIGRATION_NAME = re.compile(r"^(\d{4})_[A-Za-z0-9_]+\.sql$")
 _WHITESPACE = re.compile(r"\s+")
-_TRAILING_PUNCTUATION = re.compile(r"[.!?,;:\s]+$")
+_TRAILING_CHARS = ".!?,;: "
 
 
 @dataclass(frozen=True)
@@ -166,15 +166,31 @@ def migrate(conn: sqlite3.Connection, migrations: Sequence[Migration] | None = N
     return applied
 
 
+def _log_seq(conn: sqlite3.Connection) -> int | None:
+    row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'log'").fetchone()
+    return None if row is None else int(row[0])
+
+
 def _seed_global_log_ids(conn: sqlite3.Connection) -> None:
+    """Make the log ids of global.db start above `GLOBAL_LOG_OFFSET`.
+
+    Almost every open finds the seed in place, and that is checked with a plain read, so
+    opening does not queue on the writer lock of the file every business shares. The write
+    lock is taken only when the seed is missing or too low, and the check is made again
+    under it. The counter only ever goes up, so a value at or above the offset seen without
+    the lock stays true, and two processes seeding at once do the work once.
+    """
+    seq = _log_seq(conn)
+    if seq is not None and seq >= GLOBAL_LOG_OFFSET:
+        return
     conn.execute("BEGIN IMMEDIATE")
     try:
-        row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'log'").fetchone()
-        if row is None:
+        seq = _log_seq(conn)
+        if seq is None:
             conn.execute(
                 "INSERT INTO sqlite_sequence (name, seq) VALUES ('log', ?)", (GLOBAL_LOG_OFFSET,)
             )
-        elif row[0] < GLOBAL_LOG_OFFSET:
+        elif seq < GLOBAL_LOG_OFFSET:
             conn.execute(
                 "UPDATE sqlite_sequence SET seq = ? WHERE name = 'log'", (GLOBAL_LOG_OFFSET,)
             )
@@ -210,7 +226,10 @@ def normalize_fact_text(text: str) -> str:
     """`text` without the differences that do not make it another statement: case, runs of
     whitespace, and trailing punctuation. Nothing else: "<" and ">" or "5" and "-5" still
     differ, because a sign or a comparison is part of what a fact says."""
-    return _TRAILING_PUNCTUATION.sub("", _WHITESPACE.sub(" ", text).strip()).casefold()
+    # After the collapse the only whitespace left is " ", so `rstrip` with this set removes
+    # exactly what the old `[.!?,;:\s]+$` regex did, in one pass (the regex retried from every
+    # dot of a long run of punctuation). Stored `text_key` values depend on this result.
+    return _WHITESPACE.sub(" ", text).strip().rstrip(_TRAILING_CHARS).casefold()
 
 
 def fact_text_key(text: str) -> str:

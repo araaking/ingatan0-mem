@@ -34,7 +34,7 @@ def _replaced_text(ctx: Context, fact_id: str) -> str | None:
 @cli_command
 def proposals_list(business: BusinessOption = None, agent: AgentOption = None) -> None:
     """List pending proposals from every agent of this business and of the global tier."""
-    with open_ctx(business=business, agent=agent) as ctx:
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         pending = proposals.pending(ctx)
         if not pending:
             typer.echo("No pending proposals.")

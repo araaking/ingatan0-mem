@@ -1,0 +1,48 @@
+{
+  "id": "retract-02-supersede-fakta-pribadi-yang-pernah-ditarik",
+  "title": "Pernyataan bisnis yang ditarik tidak bisa kembali lewat supersede dari catatan pribadi agen",
+  "category": "retract",
+  "source": "pattern",
+  "actors": {"asisten": {"business": "tokoku", "agent": "asisten"}},
+  "steps": [
+    {
+      "op": "remember",
+      "key": "salah",
+      "text": "Harga grosir kopi susu literan Rp 85.000 per botol menurut daftar harga PDF bulan lalu.",
+      "keywords": ["harga", "grosir", "kopi susu", "literan"],
+      "entities": ["kopi susu literan"],
+      "tier": "business"
+    },
+    {
+      "op": "retract",
+      "key": "salah",
+      "reason": "Pemilik bilang daftar harga PDF bulan lalu salah cetak; harga grosir tidak pernah Rp 85.000."
+    },
+    {
+      "op": "remember",
+      "key": "benar",
+      "text": "Harga grosir kopi susu literan Rp 58.000 per botol sesuai konfirmasi pemilik.",
+      "keywords": ["harga", "grosir", "kopi susu", "literan"],
+      "entities": ["kopi susu literan"],
+      "tier": "business"
+    },
+    {
+      "op": "remember",
+      "key": "pribadi",
+      "text": "Harga grosir kopi susu literan Rp 85.000 per botol menurut daftar harga PDF bulan lalu.",
+      "keywords": ["harga", "grosir", "kopi susu", "literan"],
+      "entities": ["kopi susu literan"]
+    },
+    {
+      "op": "supersede",
+      "old": "benar",
+      "new": "pribadi",
+      "expect_error": "ValidationError"
+    },
+    {
+      "op": "recall",
+      "query": "harga grosir kopi susu literan",
+      "expect_top5": ["benar"]
+    }
+  ]
+}

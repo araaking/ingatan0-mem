@@ -7,6 +7,7 @@ model packages. And it may hold API keys the shared process has no use for.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import stat
 import subprocess
@@ -93,8 +94,12 @@ def test_the_probe_answers_for_a_fresh_process_and_is_asked_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     env = shared._child_env()  # pyright: ignore[reportPrivateUsage]
-    # The test environment has Ingatan and the model packages.
-    assert shared._interpreter_can_serve(env, None) is True  # pyright: ignore[reportPrivateUsage]
+    # Where the optional vector packages are installed, a fresh process can serve. Without
+    # them the probe correctly says "no", so this one premise is skipped on such a machine;
+    # the rest of the test needs no packages.
+    probed = ("ingatan.cli", "numpy", "onnxruntime", "sentencepiece")
+    if all(importlib.util.find_spec(name) for name in probed):
+        assert shared._interpreter_can_serve(env, None) is True  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(shared, "_probe_cache", {})
     # A module a fresh process cannot find gives a clean "no", which is remembered.
     monkeypatch.setattr(

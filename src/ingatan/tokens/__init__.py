@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -157,6 +158,14 @@ def hash_token(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+_HASH_FORMAT = re.compile(r"[0-9a-f]{64}")
+
+
+class _UnreadableError(ConfigError):
+    """The file could not be read for an OS reason (too many open files, a sharing
+    violation). It may read fine a moment later, unlike a file that is invalid."""
+
+
 def _record(item: object) -> Token:
     if not isinstance(item, dict):
         raise ConfigError("A record in tokens.json is not an object.")
@@ -168,6 +177,13 @@ def _record(item: object) -> Token:
     label = data.get("label", "")
     if not all(isinstance(v, str) for v in (*values.values(), label)):
         raise ConfigError("A record in tokens.json has a field that is not text.")
+    # `hash_token` gives 64 lowercase hex digits. Anything else (also a non-ASCII value,
+    # which makes `hmac.compare_digest` raise TypeError) can never match a token.
+    if not _HASH_FORMAT.fullmatch(values["hash"]):
+        raise ConfigError(
+            f"The record {values['id']!r} in tokens.json has a 'hash' that is not 64 "
+            "lowercase hex digits."
+        )
     return Token(label=label, **values)
 
 
@@ -191,7 +207,7 @@ def _read(path: Path) -> list[Token]:
     except FileNotFoundError:
         return []
     except OSError as exc:
-        raise ConfigError(f"Cannot read {path}: {exc}") from exc
+        raise _UnreadableError(f"Cannot read {path}: {exc}") from exc
     try:
         document = json.loads(text)
     except ValueError as exc:
@@ -324,8 +340,13 @@ class TokenStore:
             return
         try:
             records = _read(path) if signature is not None else []
+        except _UnreadableError:
+            # A failed read says nothing about the file. Keep what the last good read gave
+            # (nothing on the first one) and do not store the signature, so the next
+            # request reads again instead of answering 401 until the file changes.
+            return
         except ConfigError:
-            records = []  # an unreadable file lets nobody in
+            records = []  # an invalid file lets nobody in
         self._records = records
         self._signature = signature
         self._loaded = True

@@ -10,7 +10,7 @@ import contextlib
 import json
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ingatan import episodes, proposals, timeutil
 from ingatan.scope import DEFAULT_EPISODE_SHARE, Context
@@ -24,6 +24,11 @@ CHARS_PER_TOKEN = 4
 TARGET_CHARS_PER_TOKEN = 3.5
 # Below this many spare characters an episode is not worth showing, even cut short.
 MIN_EPISODE_CHARS = 120
+# A fact line longer than this share of the brief is clipped (its id and tags stay), so one
+# very long fact can never take the room of all the others; recall gives it in full.
+FACT_LINE_SHARE = 0.25
+MIN_FACT_LINE_CHARS = 80
+MIN_FACT_CHARS = 40
 # When facts fill the brief, up to `scope.episode_share` of it (`[brief] episode_share`, this
 # by default) is given up, least used facts first, so that one pending episode, cut short, is
 # still shown. Without it a store with enough facts would never offer an episode again, and
@@ -61,6 +66,22 @@ class _Item:
     # so ending on the id alone would make two stores with the same content cut differently.
     rank: tuple[int, int, str, int, int, str, int, str]
     line: str
+    # `line` is `prefix + body + suffix`; kept apart so a long body can be clipped while the
+    # id (in the prefix) and the tags (in the suffix) stay whole.
+    prefix: str = ""
+    body: str = ""
+    suffix: str = ""
+
+    def clipped(self, cap: int) -> _Item:
+        """This item with its text cut to make the line at most `cap` characters (best
+        effort: at least `MIN_FACT_CHARS` of the text stay), ending in "…" like an episode."""
+        if len(self.line) <= cap:
+            return self
+        room = max(cap - len(self.prefix) - len(self.suffix), MIN_FACT_CHARS)
+        if len(self.body) <= room:
+            return self
+        body = self.body[: room - 1].rstrip() + "…"
+        return replace(self, body=body, line=self.prefix + body + self.suffix)
 
 
 def _flat(text: str) -> str:
@@ -105,6 +126,9 @@ def _item(row: sqlite3.Row, tags: list[str]) -> _Item:
             row["id"],
         ),
         line=f"- [{row['id']}] {_flat(row['text'])}{suffix}",
+        prefix=f"- [{row['id']}] ",
+        body=_flat(row["text"]),
+        suffix=suffix,
     )
 
 
@@ -142,8 +166,15 @@ def _facts(ctx: Context) -> tuple[list[_Item], dict[str, list[_Item]]]:
     return check, tiers
 
 
-def _core(header: str, check: list[_Item], omitted: int, tiers: dict[str, list[_Item]]) -> str:
-    if check or any(tiers.values()) or omitted:
+def _core(
+    header: str,
+    check: list[_Item],
+    omitted: int,
+    tiers: dict[str, list[_Item]],
+    hidden: int = 0,
+) -> str:
+    """The core sections. `hidden` facts left out of the tiers are counted in a last line."""
+    if check or any(tiers.values()) or omitted or hidden:
         header = f"{header}\n{_DATA_WARNING}"
     blocks = [header]
     if check or omitted:
@@ -154,9 +185,15 @@ def _core(header: str, check: list[_Item], omitted: int, tiers: dict[str, list[_
                 'recall shows them with status "check first".'
             )
         blocks.append("\n".join(lines))
-    for name, title in _SECTIONS:
-        if tiers[name]:
-            blocks.append("\n".join([title, *(i.line for i in tiers[name])]))
+    note = f"- {hidden} more fact(s) are not shown; recall finds them." if hidden else None
+    present = [(name, title) for name, title in _SECTIONS if tiers[name]]
+    for position, (name, title) in enumerate(present):
+        lines = [title, *(i.line for i in tiers[name])]
+        if note and position == len(present) - 1:
+            lines.append(note)  # the note ends the last section that is shown
+        blocks.append("\n".join(lines))
+    if note and not present:
+        blocks.append(note)
     return "\n\n".join(blocks)
 
 
@@ -164,10 +201,19 @@ def _char_limit(budget: int) -> int:
     return min(budget * CHARS_PER_TOKEN, max(1, int(budget * TARGET_CHARS_PER_TOKEN)))
 
 
+def _count(tiers: dict[str, list[_Item]]) -> int:
+    return sum(len(items) for items in tiers.values())
+
+
 def _fit_core(header: str, check: list[_Item], tiers: dict[str, list[_Item]], limit: int) -> str:
     """The core sections cut down to at most `limit` characters."""
-    tiers = {name: list(items) for name, items in tiers.items()}
+    # No line may take more than a share of the brief: one very long fact must not push out
+    # the others (nor, past `limit`, itself end the coarse cut below with nothing kept).
+    cap = max(int(limit * FACT_LINE_SHARE), MIN_FACT_LINE_CHARS)
+    tiers = {name: [i.clipped(cap) for i in items] for name, items in tiers.items()}
+    check = [i.clipped(cap) for i in check]
     has_normal = any(tiers.values())
+    total = _count(tiers)
 
     # Reserve room for normal facts (pinned rules, global, business, agent) so a backlog of
     # overdue `check first` items can never starve the rest of the brief.
@@ -199,18 +245,37 @@ def _fit_core(header: str, check: list[_Item], tiers: dict[str, list[_Item]], li
             break
         kept.add(position)
     kept_objs = {id(item) for position, (item, _) in enumerate(everyone) if position in kept}
+    all_tiers = tiers
     tiers = {
         name: [item for item in items if id(item) in kept_objs] for name, items in tiers.items()
     }
     while True:
-        text = _core(header, shown_check, omitted_check, tiers)
-        if len(text) <= limit:
+        text = _core(header, shown_check, omitted_check, tiers, total - _count(tiers))
+        if len(text) <= limit and (total == 0 or _count(tiers) > 0):
             return text
         victims = [(items[-1], name) for name, items in tiers.items() if items]
         if not victims:
             break
         _, name = min(victims, key=lambda pair: pair[0].rank)
         tiers[name].pop()
+
+    # Not even the most used fact fits next to the check-first list. Dropping from the least
+    # used end emptied the list, but a smaller fact further down may still fit: try each in
+    # turn, most used first, and skip the ones that do not.
+    first_fit: dict[str, list[_Item]] = {name: [] for name in all_tiers}
+    for position, (item, name) in enumerate(everyone):
+        if position not in kept:  # past the coarse cut: bounds the work for huge stores
+            continue
+        first_fit[name].append(item)
+        text = _core(header, shown_check, omitted_check, first_fit, total - _count(first_fit))
+        if len(text) > limit:
+            first_fit[name].pop()
+    if any(first_fit.values()):
+        return _core(header, shown_check, omitted_check, first_fit, total - _count(first_fit))
+    tiers = first_fit
+    text = _core(header, shown_check, omitted_check, tiers, total)
+    if len(text) <= limit:
+        return text  # no fact fits, but the check-first list and the note do
 
     # Header and "check first" alone are too big: trim that list from the least used.
     shown = list(shown_check)
@@ -225,7 +290,7 @@ def _fit_core(header: str, check: list[_Item], tiers: dict[str, list[_Item]], li
         cut = len(shown)
     shown = shown[:cut]
     while True:
-        text = _core(header, shown, len(check) - len(shown), tiers)
+        text = _core(header, shown, len(check) - len(shown), tiers, total)
         if len(text) <= limit or not shown:
             break
         shown.pop()
@@ -328,6 +393,14 @@ def build(ctx: Context, *, offer_episodes: bool = True) -> str:
                 text = smaller
         if count:
             # Only what fits is offered, so nothing is counted as offered without being shown.
-            final, _ = _with_episodes(text, episodes.offer(ctx, limit=count), limit)
+            try:
+                offered = episodes.offer(ctx, limit=count)
+            except sqlite3.OperationalError as exc:
+                # The brief is built; a file another process holds locked costs only the
+                # episode offer (nothing was counted, so the next brief offers it again).
+                if "locked" not in str(exc) and "busy" not in str(exc):
+                    raise
+                return text
+            final, _ = _with_episodes(text, offered, limit)
             text = final
     return text

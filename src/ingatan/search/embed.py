@@ -222,7 +222,12 @@ def similarity_profile(cfg: EmbeddingConfig) -> SimilarityProfile:
 
 
 def _normalize(vec: Sequence[float]) -> list[float]:
-    values = [float(x) for x in vec]
+    # A remote reply is untrusted: a null, a nested list, a word or a 400-digit integer in the
+    # vector is "no vector" (the caller then answers from the word index), not an exception.
+    try:
+        values = [float(x) for x in vec]
+    except (TypeError, ValueError, OverflowError):
+        return []
     norm = math.sqrt(sum(x * x for x in values))
     if norm <= 0.0 or not math.isfinite(norm):
         return []

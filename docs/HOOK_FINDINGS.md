@@ -104,6 +104,8 @@ All of B is verified (web) from https://code.claude.com/docs/en/hooks (fetched i
 - Also fires for turns Claude Code starts on its own, so `prompt` may not be typed by a human (web). How to tell the two apart: **not verified**.
 - Can block (exit 2, or `decision: "block"`). Can inject with stdout or `additionalContext`. Default timeout 30 s for command hooks on this event.
 
+- Observed 2026-12-05 (Claude Code 2.1.330, one real headless turn): the `UserPromptSubmit` payload and the `Stop` payload carried the same `prompt_id`. One turn only; Ingatan pairs by it when it is present and falls back to the session when it is not.
+
 ### B3. Stop and SessionEnd
 
 - Stop fires when the main agent finishes responding, so once per turn, not once per session. It does not fire on a user interrupt; API errors fire `StopFailure` instead (doc lines 202-206). This confirms DESIGN.md.
@@ -161,7 +163,7 @@ Snippet shape (from the docs example and claude-mem `hooks.json`; verified (web)
 
 ### OQ-1 (can Ingatan run next to the built-in memory?)
 
-Answered: yes. Only one external provider may be active; the built-in `MEMORY.md`/`USER.md` memory is separate and stays on (A3). Ingatan cannot be the memory provider at the same time as another external provider such as claude-mem or honcho. Practical split: the provider plugin (T-20) takes the single slot and does capture and injection; the seven tools come through `mcp_servers.ingatan` and do not use the slot. If the owner ever wants a different provider, Ingatan keeps working through MCP alone. Caveat: this is read from upstream docs and source, not from the owner's installed Hermes version. Version is unknown (PLAN.md line 366 says the owner has not supplied it); re-check against it. The claude-mem plugin requires Hermes `>=0.21` (`plugin.yaml` line 6), which is the only version number seen.
+Answered: yes. Only one external provider may be active; the built-in `MEMORY.md`/`USER.md` memory is separate and stays on (A3). Ingatan cannot be the memory provider at the same time as another external provider such as claude-mem or honcho. Practical split: the provider plugin (T-20) takes the single slot and does capture and injection; the seven tools come through `mcp_servers.ingatan` and do not use the slot. If the owner ever wants a different provider, Ingatan keeps working through MCP alone. Caveat: this is read from upstream docs and source, not from the owner's installed Hermes version. Version is unknown (the MVP plan, since removed, said the owner has not supplied it); re-check against it. The claude-mem plugin requires Hermes `>=0.21` (`plugin.yaml` line 6), which is the only version number seen.
 
 ### OQ-2 (can a hook make the agent digest?)
 

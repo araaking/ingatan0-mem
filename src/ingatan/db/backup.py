@@ -16,10 +16,12 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from ingatan.db import LATEST_VERSION
 from ingatan.errors import ValidationError
 
 __all__ = [
@@ -27,7 +29,9 @@ __all__ = [
     "BackupManifest",
     "backup_database",
     "check_database",
+    "preserve_database",
     "read_manifest",
+    "remove_database_files",
     "restore_database",
     "write_manifest",
 ]
@@ -45,6 +49,10 @@ class BackupManifest:
     version: str
     databases: list[str]
     other_files: list[str]
+    # Databases SQLite could not read, kept as raw file copies (with their -wal and -shm):
+    # `databases` does not list them, and a restore never puts them back as they are.
+    unreadable: list[str] = field(default_factory=lambda: [])
+    note: str = ""
 
 
 def _private_file(path: Path) -> None:
@@ -54,6 +62,45 @@ def _private_file(path: Path) -> None:
 
 def _open_read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+
+
+_SUFFIXES = ("", "-wal", "-shm")
+
+
+def _with_suffix(path: Path, suffix: str) -> Path:
+    return path.with_name(path.name + suffix)
+
+
+def preserve_database(source: Path, target: Path) -> bool:
+    """Keep a copy of the current database `source` as `target`. True when it is a raw copy.
+
+    A readable database is copied through SQLite (`backup_database`). When SQLite refuses
+    because the file is damaged (`malformed`, `not a database`), the file and its -wal and
+    -shm are copied byte for byte instead: they are all that is left to salvage from, and
+    the caller can then replace the file. Anything else (a locked file, no permission) is
+    raised as it is: that is not damage.
+    """
+    try:
+        backup_database(source, target)
+    except sqlite3.OperationalError:
+        target.unlink(missing_ok=True)
+        raise
+    except sqlite3.DatabaseError:
+        for suffix in _SUFFIXES:
+            _with_suffix(target, suffix).unlink(missing_ok=True)  # the failed copy's leftovers
+        for suffix in _SUFFIXES:
+            original = _with_suffix(source, suffix)
+            if original.is_file():
+                shutil.copyfile(original, _with_suffix(target, suffix))
+                _private_file(_with_suffix(target, suffix))
+        return True
+    return False
+
+
+def remove_database_files(path: Path) -> None:
+    """Delete the database `path` with its -wal and -shm, so a fresh file can take its place."""
+    for suffix in _SUFFIXES:
+        _with_suffix(path, suffix).unlink(missing_ok=True)
 
 
 def backup_database(source: Path, target: Path) -> None:
@@ -81,6 +128,14 @@ def check_database(path: Path) -> None:
     except sqlite3.Error as exc:
         raise ValidationError(f"{path} cannot be opened: {exc}") from exc
     try:
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if version > LATEST_VERSION:
+            # Checked first: a newer schema may hold what this version cannot judge.
+            raise ValidationError(
+                f"{path} was made by a newer Ingatan (schema version {version}; this one "
+                f"knows up to {LATEST_VERSION}). Upgrade Ingatan, then restore it. "
+                "Nothing was changed."
+            )
         result = conn.execute("PRAGMA integrity_check").fetchone()
         tables = {
             str(row[0])
@@ -145,11 +200,13 @@ def read_manifest(folder: Path) -> BackupManifest:
         raise ValidationError(f"{path} does not hold a JSON object.")
     databases = data.get("databases")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
     others = data.get("other_files", [])  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-    if not isinstance(databases, list) or not isinstance(others, list):
+    raw = data.get("unreadable", [])  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+    if not isinstance(databases, list) or not isinstance(others, list) or not isinstance(raw, list):
         raise ValidationError(f"{path} does not list its files.")
     names = [str(n) for n in databases]  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
     other_names = [str(n) for n in others]  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
-    for name in [*names, *other_names]:
+    raw_names = [str(n) for n in raw]  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
+    for name in [*names, *other_names, *raw_names]:
         if Path(name).name != name or name in ("", ".", ".."):
             raise ValidationError(f"{path} names a file outside the backup: {name!r}.")
     return BackupManifest(
@@ -157,4 +214,6 @@ def read_manifest(folder: Path) -> BackupManifest:
         version=str(data.get("version", "")),  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
         databases=names,
         other_files=other_names,
+        unreadable=raw_names,
+        note=str(data.get("note", "")),  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
     )

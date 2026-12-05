@@ -486,9 +486,17 @@ def test_retire_proposal_to_a_fact_that_is_gone_is_refused(
 # ---- the store changed while the proposal waited -------------------------------------
 
 
-def test_a_proposal_whose_statement_was_retracted_meanwhile_is_refused(ctx: Context) -> None:
+def test_a_proposal_whose_statement_was_retracted_meanwhile_is_refused(
+    make_ctx: MakeContext, ctx: Context
+) -> None:
+    # The same agent asking again is answered with the waiting proposal (test_audit3_dedup);
+    # a second proposal with the same text comes from another agent.
     first = propose(ctx, "Ongkir ke Bandung gratis", keywords=["ongkir"])
-    second = propose(ctx, "Ongkir ke Bandung gratis", keywords=["ongkir"])
+    second = propose(
+        make_ctx(agent="agen-b", require_approval=True),
+        "Ongkir ke Bandung gratis",
+        keywords=["ongkir"],
+    )
     fact_id = proposals.approve(ctx, first)
     facts.retract(ctx, fact_id, "tidak pernah benar", by_user=True)
 
@@ -499,9 +507,13 @@ def test_a_proposal_whose_statement_was_retracted_meanwhile_is_refused(ctx: Cont
     assert status.fetchone()["status"] == "pending"
 
 
-def test_two_proposals_with_the_same_text_make_one_fact(ctx: Context) -> None:
+def test_two_proposals_with_the_same_text_make_one_fact(
+    make_ctx: MakeContext, ctx: Context
+) -> None:
     first = propose(ctx, "Toko buka jam 9 pagi", keywords=["jam"])
-    second = propose(ctx, "Toko buka jam 9 pagi.", keywords=["jam"])
+    second = propose(
+        make_ctx(agent="agen-b", require_approval=True), "Toko buka jam 9 pagi.", keywords=["jam"]
+    )
     fact_id = proposals.approve(ctx, first)
 
     with pytest.raises(ValidationError, match=f"already saved as {fact_id}"):

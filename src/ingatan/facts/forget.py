@@ -17,20 +17,41 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from dataclasses import dataclass
 
-from ingatan import audit
-from ingatan.db import transaction
+from ingatan import audit, timeutil
+from ingatan.db import fact_text_key, normalize_fact_text, transaction
 from ingatan.errors import IngatanError, NotFoundError, ScopeError
 from ingatan.facts._util import now_iso
 from ingatan.scope import Context, find_fact
+from ingatan.search import is_valid_sql
 
-__all__ = ["forget", "purge_freed_bytes"]
+__all__ = ["ForgetResult", "forget", "purge_freed_bytes"]
 
 _CHECKPOINT_TRIES = 5
 
 
-def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> None:
+@dataclass(frozen=True)
+class ForgetResult:
+    """What a forget leaves to tell the caller.
+
+    `same_text_facts`: ids of open facts the caller can see that say the same thing as the
+    forgotten one (for example the private original of a promoted copy). The statement
+    still exists under those ids; forget removes one fact, not every copy of its words.
+    """
+
+    same_text_facts: tuple[str, ...] = ()
+
+
+def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult:
     """Delete a fact and every trace of its content.
+
+    Proposals that say the same thing are emptied too (all of them for the user, the
+    agent's own for an agent), so the text is not left in a rejected twin. An approved twin
+    whose fact is still stored is kept: that fact holds the text and undo needs the payload.
+
+    Returns a `ForgetResult`, so a caller can tell the user when the same statement still
+    exists under another id (`same_text_facts`) and the forget did not remove all of it.
 
     A `business` or `global` fact needs `by_user=True` (the CLI); an agent gets `ScopeError`.
     Facts that pointed at this one through `superseded_by` stay closed (OQ-17).
@@ -50,26 +71,26 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> None:
             "ingatan CLI. Nothing was changed."
         )
 
+    text = str(row["text"])
+    normalized = normalize_fact_text(text)
+    # A user's forget clears every agent's same-text proposals; an agent only its own.
+    twin_agent = None if by_user else ctx.scope.agent
     dirty: list[sqlite3.Connection] = []
-    # Work in the other file first: if something fails, the fact is still there and a
-    # second forget can finish the job. Always track the business file too: its
-    # conflicts/edges (and any re-scanned proposals) changed even when the fact
-    # itself lived in global.db, so its WAL must be checkpointed as well.
-    for other in ctx.connections():
-        if other is conn:
-            continue
-        with transaction(other):
-            if _scrub_proposals(other, fact_id):
+    # One atomic unit over both files, business first (the repo's lock order): a lock
+    # timeout anywhere rolls everything back, so the fact is never left alive without its
+    # edges, pairs or episode while its proposals are already closed. The purge below must
+    # run after the commit: the WAL checkpoint cannot run inside a transaction.
+    with transaction(ctx.business), transaction(ctx.glob):
+        for other in ctx.connections():
+            if other is not conn and _scrub_proposals(other, fact_id, normalized, twin_agent):
                 dirty.append(other)
-    with transaction(ctx.business):
         ctx.business.execute(
             "DELETE FROM conflicts WHERE fact_a = ? OR fact_b = ?", (fact_id, fact_id)
         )
         ctx.business.execute("DELETE FROM edges WHERE src_id = ? OR dst_id = ?", (fact_id, fact_id))
-        episodes_gone = _delete_episodes(ctx, row, by_user)
-        episodes_gone = _delete_episodes_by_text(ctx, row, by_user) or episodes_gone
-    with transaction(conn):
-        _scrub_proposals(conn, fact_id)
+        _delete_episodes(ctx, row, by_user)
+        _delete_episodes_by_text(ctx, row, by_user)
+        _scrub_proposals(conn, fact_id, normalized, twin_agent)
         audit.scrub(conn, fact_id)
         conn.execute("DELETE FROM fact_embeddings WHERE fact_id = ?", (fact_id,))
         conn.execute("DELETE FROM embed_queue WHERE fact_id = ?", (fact_id,))
@@ -84,12 +105,33 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> None:
             before=None,
             after=None,
         )
+    remaining = _same_text_facts(ctx, text, fact_id)
     if conn not in dirty:
         dirty.append(conn)
     # The business file was always touched above (conflicts/edges), so purge it too.
     if ctx.business not in dirty:
         dirty.append(ctx.business)
     _purge_all(dirty)
+    return ForgetResult(same_text_facts=remaining)
+
+
+def _same_text_facts(ctx: Context, text: str, fact_id: str) -> tuple[str, ...]:
+    """Ids of open facts the caller can see that say the same as `text`, after a forget.
+
+    A promoted copy leaves its private original behind (and the other way round): the
+    statement then still exists under another id, which the caller should be told.
+    """
+    now = timeutil.iso(timeutil.now())
+    key = fact_text_key(text)
+    found: list[str] = []
+    for conn in ctx.connections():
+        rows = conn.execute(
+            f"SELECT id FROM facts WHERE text_key = :key AND id != :fact AND {is_valid_sql()} "
+            f"AND {ctx.visible_sql(conn)} ORDER BY seq",
+            {"key": key, "fact": fact_id, "now": now, **ctx.params},
+        ).fetchall()
+        found.extend(str(r["id"]) for r in rows)
+    return tuple(found)
 
 
 def _purge_all(targets: list[sqlite3.Connection]) -> None:
@@ -175,8 +217,49 @@ def _delete_episodes_by_text(ctx: Context, row: sqlite3.Row, by_user: bool) -> b
     return deleted
 
 
-def _scrub_proposals(conn: sqlite3.Connection, fact_id: str) -> bool:
-    """Remove the fact's content from proposals and their log entries. True if any changed."""
+def _same_text_proposals(conn: sqlite3.Connection, normalized: str, agent: str | None) -> set[str]:
+    """Ids of proposals whose payload text is the same statement as `normalized`.
+
+    "The same" is `normalize_fact_text`, as for dedup. Payloads are JSON, so no index can
+    find them: the table is scanned (it is small: decided proposals are emptied over time).
+    Their log entries need no scan: a proposal's entries are keyed by the proposal id.
+    `agent` limits the match to that agent's own proposals (None: every agent's).
+
+    An approved proposal whose own fact is still stored is left alone: that fact holds the
+    text anyway (emptying the proposal gains nothing), and undoing its approval needs the
+    payload to put the proposal back to pending.
+    """
+    sql = (
+        "SELECT id, status, fact_id, json_extract(payload, '$.text') AS text "
+        "FROM proposals WHERE payload != '{}'"
+    )
+    params: tuple[str, ...] = ()
+    if agent is not None:
+        sql += " AND agent = ?"
+        params = (agent,)
+    found: set[str] = set()
+    for p in conn.execute(sql, params).fetchall():
+        if not isinstance(p["text"], str) or normalize_fact_text(p["text"]) != normalized:
+            continue
+        if (
+            p["status"] == "approved"
+            and p["fact_id"]
+            and conn.execute("SELECT 1 FROM facts WHERE id = ?", (p["fact_id"],)).fetchone()
+        ):
+            continue
+        found.add(p["id"])
+    return found
+
+
+def _scrub_proposals(
+    conn: sqlite3.Connection, fact_id: str, normalized: str, agent: str | None
+) -> bool:
+    """Remove the fact's content from proposals and their log entries. True if any changed.
+
+    Besides the proposals linked to the fact by id, this empties those that hold the same
+    text without a link (a twin proposed twice, one approved and one rejected): the
+    rejected one keeps its payload, and the text would stay in the file.
+    """
     rows = conn.execute(
         "SELECT id, status, supersedes, fact_id, "
         "json_extract(payload, '$.origin_fact') AS origin, "
@@ -186,12 +269,20 @@ def _scrub_proposals(conn: sqlite3.Connection, fact_id: str) -> bool:
         "OR retract = :id OR supersedes = :id",
         {"id": fact_id},
     ).fetchall()
+    twins = _same_text_proposals(conn, normalized, agent)
+    seen = {p["id"] for p in rows}
+    if twins - seen:
+        rows += conn.execute(
+            "SELECT id, status, supersedes, fact_id, NULL AS origin, NULL AS retire_to, "
+            f"NULL AS retract FROM proposals WHERE id IN ({','.join('?' * len(twins - seen))})",
+            sorted(twins - seen),
+        ).fetchall()
     touched = False
     for p in rows:
-        if fact_id in (p["fact_id"], p["origin"], p["retire_to"], p["retract"]):
+        if p["id"] in twins or fact_id in (p["fact_id"], p["origin"], p["retire_to"], p["retract"]):
             # This proposal holds a copy of the text (it created the fact, or it was copied
-            # from it), it would retire another fact in favour of this one, which is gone,
-            # or it would retract this fact and holds the reason why.
+            # from it, or it says the same), it would retire another fact in favour of this
+            # one, which is gone, or it would retract this fact and holds the reason why.
             # Empty the payload, close it if pending and let go of its target.
             conn.execute(
                 "UPDATE proposals SET payload = '{}', "

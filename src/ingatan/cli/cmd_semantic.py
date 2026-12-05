@@ -49,8 +49,7 @@ def reindex(
                 "run `ingatan embeddings pull` once."
             )
             return
-        report = search.reindex(ctx, force=force)
-    typer.echo(setup_steps.reindex_summary(provider, report))
+        report = setup_steps.reindex_and_report(ctx, provider, typer.echo, force=force)
     if report.errors > 0:
         if report.last_error:
             typer.echo(f"ingatan: embedding error: {one_line(report.last_error)}", err=True)
@@ -204,7 +203,7 @@ def alias_add(
 @cli_command
 def alias_list(business: BusinessOption = None, agent: AgentOption = None) -> None:
     """List all glossary aliases in the configured business."""
-    with open_ctx(business=business, agent=agent) as ctx:
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         items = search.list_aliases(ctx)
         if not items:
             typer.echo("No aliases configured.")

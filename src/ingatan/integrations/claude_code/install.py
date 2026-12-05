@@ -139,12 +139,27 @@ def diff_lines(change: ConfigChange) -> list[str]:
 
 
 def write_change(change: ConfigChange) -> None:
-    """Write `change.after` to `change.path`, replacing the file in one step."""
+    """Write `change.after` to `change.path`, replacing the file in one step.
+
+    A symlinked file is written through to its target (replacing the link itself would turn
+    it into a regular file). The file must still hold what the diff was made from: the user
+    confirmed that diff, not whatever the file became since.
+    """
     try:
-        change.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = change.path.with_name(change.path.name + ".tmp")
+        target = change.path.resolve()
+        try:
+            now = target.read_bytes().decode("utf-8") if target.is_file() else ""
+        except UnicodeDecodeError:
+            now = None
+        if now != change.before:
+            raise ConfigError(
+                f"{change.path} changed since the diff was shown, so nothing was written. "
+                "Run the command again."
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".tmp")
         temporary.write_bytes(change.after.encode("utf-8"))
-        os.replace(temporary, change.path)
+        os.replace(temporary, target)
     except OSError as exc:
         raise ConfigError(f"Cannot write {change.path}: {exc}") from exc
 

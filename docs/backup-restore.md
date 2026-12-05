@@ -26,13 +26,26 @@ ingatan doctor
 - `ingatan backup` copies through SQLite's online backup API, so it is consistent even
   while a server is running, and each copy is one self-contained file (no `-wal`). The
   default folder is `backups/<YYYYmmdd-HHMMSS>` in the data folder, readable by you only.
-  The folder holds `ingatan-backup.json`, which lists what it contains.
+  The folder holds `ingatan-backup.json`, which lists what it contains. `--business NAME`
+  with a name that has no database file is an error, not a backup of `global.db` alone.
 - `ingatan restore FOLDER` checks every database in the backup with SQLite's integrity
   check first, shows what it will replace, and asks (or takes `--yes`). The current files
-  it replaces are copied to `backups/pre-restore-<time>` before anything is written.
-  `tokens.json` and `config.toml` are put back only with `--with-config`. Stop every
+  it replaces are copied to `backups/pre-restore-<time>` before anything is written. A
+  backup made by a newer Ingatan (a higher schema version) is refused: a backup made after
+  the `0009_log_ord` migration (schema version 9) can be restored only by this version or a
+  newer one, and so is a manifest
+  that lists a file other than `global.db`, `<business>.db`, `tokens.json` or `config.toml`.
+  Restore also works when the current database is damaged: a file SQLite cannot read is
+  copied byte for byte (with its `-wal` and `-shm`) into the pre-restore folder, and the
+  backup is restored into a fresh file. The pre-restore folder gets its own
+  `ingatan-backup.json`, so it can be restored with `ingatan restore` too; a raw copy of a
+  damaged file is listed there as `unreadable` and is not restored (open it with the
+  `sqlite3` tool to salvage what you can). `tokens.json` and `config.toml` are put back only with `--with-config`. Stop every
   Ingatan server and client before restoring: a running server would go on with what it
   had read before.
+- `ingatan doctor` runs SQLite's `quick_check` on each database and fails on damage,
+  pointing at `ingatan restore`. `ingatan doctor --deep` adds `integrity_check` and the
+  FTS5 integrity check (on an in-memory copy: the files are not written to).
 - **A backup keeps what `forget` removes later.** `forget` erases a fact's bytes from the
   live files only. Delete backups you no longer need, or forget the fact in a restored
   copy again.

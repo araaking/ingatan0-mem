@@ -1,0 +1,30 @@
+{
+  "id": "conflict-04-tanpa-entitas-angka-berubah",
+  "title": "Dua fakta tanpa entitas dengan kalimat sama dan angka berbeda sama-sama 'possible conflict'",
+  "category": "conflict",
+  "source": "pattern",
+  "actors": {"asisten": {"business": "tokoku", "agent": "asisten"}},
+  "steps": [
+    {
+      "op": "remember",
+      "key": "lama",
+      "text": "Biaya pengiriman luar kota Rp 15.000 per paket untuk pesanan reguler.",
+      "keywords": ["ongkir", "ekspedisi", "tarif kirim"]
+    },
+    {
+      "op": "remember",
+      "key": "baru",
+      "text": "Biaya pengiriman luar kota Rp 18.000 per paket untuk pesanan reguler.",
+      "keywords": ["ongkir", "ekspedisi", "tarif kirim"]
+    },
+    {
+      "op": "recall",
+      "query": "berapa ongkir luar kota",
+      "expect_top5": ["lama", "baru"],
+      "expect_status": {
+        "lama": "possible conflict",
+        "baru": "possible conflict"
+      }
+    }
+  ]
+}

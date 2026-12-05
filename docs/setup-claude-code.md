@@ -28,6 +28,11 @@ agent = "claude-code"
 ```
 
 The hooks read it from the `cwd` field Claude Code sends, walking up to the nearest parent.
+A hook never acts on a `.ingatan.toml` whose choice of business or agent was not reported yet
+(a hook's warnings reach nobody): until one `ingatan` command has been run in that folder
+(for example `ingatan status`), which reports and records the choice, it injects and captures
+nothing and writes the reason to `capture-errors.log`. `ingatan init` records the file it
+writes at once, so a file written by hand is the case that needs the command.
 `INGATAN_BUSINESS` and `INGATAN_AGENT` override each field. A project with no scope at all is
 left alone: the hooks print nothing and exit 0.
 
@@ -112,8 +117,8 @@ What each one does:
 | Event | Command | Effect |
 |---|---|---|
 | SessionStart | `ingatan hook session-start` | Prints `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<brief>"}}`. On `startup`, `clear` and `fork` the brief ends with up to three episodes to digest. On `compact` and `resume` the brief is injected again without the episodes. |
-| UserPromptSubmit | `ingatan hook user-prompt` | Stores the redacted prompt in `<data home>/pending/<session_id>.json`. Prints nothing. |
-| Stop | `ingatan hook stop` | Pairs the stored prompt with `last_assistant_message` and records one episode. Prints nothing. Skipped when `stop_hook_active` is true or no prompt is stored. |
+| UserPromptSubmit | `ingatan hook user-prompt` | Stores the redacted prompt in `<data home>/pending/<session_id>.json`, or in `<session_id>.<prompt_id>.json` when the payload carries `prompt_id`. Prints nothing. |
+| Stop | `ingatan hook stop` | Pairs the stored prompt (the file of its own `prompt_id` when the payload has one, else the session's file) with `last_assistant_message` and records one episode; per-prompt files of interrupted turns that are more than ten minutes older than the one claimed are removed. Prints nothing. Skipped when `stop_hook_active` is true or no prompt is stored. |
 
 Stored text: only the user prompt and Claude's final reply, redacted and cut at 2000
 characters each. Tool calls, tool results, thinking and file contents are never read. If
@@ -148,5 +153,6 @@ A project without `.ingatan.toml` and without the env variables is skipped silen
 - Where settings files live and how hooks merge across them. If both a user and a project file
   declare the hooks, they may run twice; keep them in one place.
 - `async: true` on Stop: the docs say it is supported, but nobody has measured whether the
-  pending-prompt file of the next turn can be written before a slow Stop has read the old one
-  (pairing is per session id, so a rare mispair is possible).
+  pending-prompt file of the next turn can be written before a slow Stop has read the old one.
+  With `prompt_id` in both payloads each prompt has its own file, so that cannot mispair; a
+  payload without it pairs per session id, where a rare mispair is possible.

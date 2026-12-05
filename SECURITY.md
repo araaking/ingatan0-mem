@@ -55,7 +55,11 @@ Ingatan stores private memory, so these are treated as security problems:
   The first time a project file is seen choosing a business or agent, and
   whenever that choice changes, a warning on stderr names the file and what it
   chose (`ingatan init` records the file it writes, so it is not reported). The
-  choices seen are kept in `<INGATAN_HOME>/projects.json`. Names set through
+  choices seen are kept in `<INGATAN_HOME>/projects.json`. A Claude Code hook has
+  nobody to show that warning to, so it never acts on a project file whose choice
+  has not been recorded: it injects and captures nothing, and writes the reason to
+  `capture-errors.log`, until one `ingatan` command has been run in that folder
+  (which reports and records the choice). Names set through
   `INGATAN_BUSINESS` and `INGATAN_AGENT` are your own and are not checked.
 - **Outbound calls are opt-in and endpoint-pinned.** The server makes no
   network call by default. Optional remote providers (`[embeddings]` and `[llm]`)
@@ -98,7 +102,8 @@ Ingatan stores private memory, so these are treated as security problems:
   not a file in the shared temp folder. Backups, sync folders and snapshots are
   not touched by `forget` and remain readable until they are also removed.
 - **What stays until you remove it.** The text of a rejected proposal stays
-  until `ingatan proposals purge`. An ingested note stays until
+  until `ingatan proposals purge`, or until you forget a fact that says the same text
+  (that empties the proposals holding it, rejected ones too). An ingested note stays until
   `ingatan forget n_<id>` (or until its file changes and is ingested again).
   Undigested captured turns are deleted 30 days after capture. Forgetting a
   global fact deletes the captured turn it came from only when that turn is in

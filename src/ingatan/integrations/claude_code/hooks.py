@@ -23,6 +23,7 @@ import re
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,14 @@ __all__ = ["EVENTS", "run"]
 ERROR_LOG_NAME = "capture-errors.log"
 PENDING_DIR = "pending"
 PENDING_MAX_AGE_SECONDS = 7 * 24 * 3600
+# Stop renames the stored prompt to `<session>.<random>.claimed` before reading it, so a prompt
+# that arrives meanwhile has its own file. A claimed file lives for one capture: anything this
+# old was left by a Stop that died.
+CLAIMED_SUFFIX = ".claimed"
+# A per-prompt file this much older than the one a Stop claims belongs to a turn whose Stop
+# will not come (it was interrupted); one younger may only have a slow Stop.
+ORPHAN_GRACE_SECONDS = 600
+CLAIMED_MAX_AGE_SECONDS = 3600
 # Sources on which the session continues: inject the brief but do not offer episodes again.
 NO_OFFER_SOURCES = frozenset({"compact", "resume"})
 # Transcript fallback: read the file from the end in growing chunks up to this size.
@@ -46,6 +55,8 @@ _TAIL_MAX = 64 * 1024 * 1024
 # kept: redaction never reads a huge paste, and a secret that straddles the cut is still
 # long enough to be recognised.
 _REDACT_MARGIN = 512
+# Longest prompt id kept in a pending file name (a UUID is 36).
+_PROMPT_ID_MAX = 64
 
 
 # --------------------------------------------------------------------------- plumbing
@@ -110,8 +121,14 @@ def _safe_name(session_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", session_id)[:128]
 
 
-def _pending_path(scope: Scope, session_id: str) -> Path:
-    return scope.home / PENDING_DIR / f"{_safe_name(session_id)}.json"
+def _pending_path(scope: Scope, session_id: str, prompt_id: str = "") -> Path:
+    """`pending/<session>.json`, or `pending/<session>.<prompt_id>.json` when the hook
+    payload names the prompt: Stop runs async, so the next prompt can be stored before the
+    Stop of this one has run, and a file of its own is not overwritten by it."""
+    name = _safe_name(session_id)
+    if prompt_id:
+        name = f"{name}.{_safe_name(prompt_id)[:_PROMPT_ID_MAX]}"
+    return scope.home / PENDING_DIR / f"{name}.json"
 
 
 # --------------------------------------------------------------------------- handlers
@@ -143,7 +160,7 @@ def _user_prompt(payload: dict[str, Any], scope: Scope) -> str | None:
     prompt = _text(payload.get("prompt"))
     if not session_id or not prompt.strip():
         return None
-    path = _pending_path(scope, session_id)
+    path = _pending_path(scope, session_id, _text(payload.get("prompt_id")).strip())
     path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         scope.home.chmod(0o700)
@@ -167,11 +184,36 @@ def _user_prompt(payload: dict[str, Any], scope: Scope) -> str | None:
 
 def _prune_pending(folder: Path) -> None:
     """Drop pending files nobody came back for (an interrupted turn never reaches Stop)."""
-    cutoff = time.time() - PENDING_MAX_AGE_SECONDS
-    for old in folder.glob("*.json"):
+    now = time.time()
+    for pattern, max_age in (
+        ("*.json", PENDING_MAX_AGE_SECONDS),
+        (f"*{CLAIMED_SUFFIX}", CLAIMED_MAX_AGE_SECONDS),
+    ):
+        for old in folder.glob(pattern):
+            with contextlib.suppress(OSError):
+                if old.stat().st_mtime < now - max_age:
+                    old.unlink()
+
+
+def _drop_older_prompts(own: Path, claimed: Path) -> None:
+    """Remove this session's per-prompt files older than the one just claimed.
+
+    A turn that was interrupted never reaches Stop, and its file is no longer overwritten by
+    the next prompt, so it would stay for PENDING_MAX_AGE_SECONDS. A newer file is the next
+    prompt, waiting for its own Stop: it is never touched. An older file is also kept for
+    ORPHAN_GRACE_SECONDS: Stop hooks are async and can finish out of order (a slow start of
+    Stop 1 while a quick turn 2 has already stopped), so an older file may still have its
+    Stop on the way. `_prune_pending` removes whatever is never claimed.
+    """
+    session = own.name.split(".", 1)[0]
+    try:
+        claimed_at = claimed.stat().st_mtime
+    except OSError:
+        return
+    for other in own.parent.glob(f"{session}.*.json"):
         with contextlib.suppress(OSError):
-            if old.stat().st_mtime < cutoff:
-                old.unlink()
+            if other != own and other.stat().st_mtime < claimed_at - ORPHAN_GRACE_SECONDS:
+                other.unlink()
 
 
 def _stop(payload: dict[str, Any], scope: Scope) -> str | None:
@@ -180,13 +222,33 @@ def _stop(payload: dict[str, Any], scope: Scope) -> str | None:
     session_id = _text(payload.get("session_id")).strip()
     if not session_id:
         return None
-    path = _pending_path(scope, session_id)
-    try:
-        pending = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    # The prompt's own file when the payload names it; else, or when no such file exists
+    # (the two events need not carry the same id), the one file of the session.
+    prompt_id = _text(payload.get("prompt_id")).strip()
+    paths = [_pending_path(scope, session_id)]
+    if prompt_id:
+        paths.insert(0, _pending_path(scope, session_id, prompt_id))
+    # Claim the file with an atomic rename. Stop runs async, so the next prompt can arrive
+    # while this one is still capturing: it then writes a file this Stop neither reads nor
+    # deletes, and a prompt Stop already claimed cannot be overwritten.
+    claimed: Path | None = None
+    for path in paths:
+        candidate = path.with_name(f"{path.stem}.{uuid.uuid4().hex}{CLAIMED_SUFFIX}")
+        try:
+            os.replace(path, candidate)
+        except FileNotFoundError:
+            continue
+        claimed = candidate
+        if prompt_id and path == paths[0]:
+            _drop_older_prompts(path, claimed)
+        break
+    if claimed is None:
         return None
-    user_text = _text(pending.get("prompt")) if isinstance(pending, dict) else ""  # pyright: ignore[reportUnknownMemberType]
     try:
+        with contextlib.suppress(OSError):
+            os.utime(claimed)  # the file kept the prompt's age: restart it for the prune
+        pending = json.loads(claimed.read_text(encoding="utf-8"))
+        user_text = _text(pending.get("prompt")) if isinstance(pending, dict) else ""  # pyright: ignore[reportUnknownMemberType]
         if not user_text.strip():
             return None
         reply = _text(payload.get("last_assistant_message"))
@@ -196,7 +258,7 @@ def _stop(payload: dict[str, Any], scope: Scope) -> str | None:
         episodes.capture(scope, user_text, reply, session=session_id)
     finally:
         with contextlib.suppress(OSError):
-            path.unlink()
+            claimed.unlink()
     return None
 
 
@@ -220,8 +282,10 @@ def _content_text(content: Any) -> str:
 def _last_assistant_text(transcript_path: str) -> str:
     """Fallback when Stop carries no `last_assistant_message`: scan the transcript backward.
 
-    Takes the last non-sidechain `assistant` line that has text blocks. Transcripts can be
-    huge, so the file is read from the end in growing chunks.
+    Takes the last non-sidechain `assistant` line that has text blocks, looking back no
+    further than the user's prompt of this turn: a turn that ended without text has an empty
+    reply, not the previous turn's. Transcripts can be huge, so the file is read from the end
+    in growing chunks.
     """
     if not transcript_path:
         return ""
@@ -236,15 +300,16 @@ def _last_assistant_text(transcript_path: str) -> str:
                 lines = data.split(b"\n")
                 if start > 0:
                     lines = lines[1:]  # the first line may be cut in half
-                found = _scan_lines(lines)
-                if found or start == 0 or chunk >= _TAIL_MAX:
+                found, reached_prompt = _scan_lines(lines)
+                if found or reached_prompt or start == 0 or chunk >= _TAIL_MAX:
                     return found
                 chunk *= 4
     except OSError:
         return ""
 
 
-def _scan_lines(lines: list[bytes]) -> str:
+def _scan_lines(lines: list[bytes]) -> tuple[str, bool]:
+    """The last reply text in `lines`, and whether the scan reached the turn's own prompt."""
     for line in reversed(lines):
         if not line.strip():
             continue
@@ -252,17 +317,24 @@ def _scan_lines(lines: list[bytes]) -> str:
             entry = json.loads(line.decode("utf-8", errors="replace"))
         except ValueError:
             continue
-        if not isinstance(entry, dict) or entry.get("type") != "assistant":  # pyright: ignore[reportUnknownMemberType]
+        if not isinstance(entry, dict) or entry.get("isSidechain"):  # pyright: ignore[reportUnknownMemberType]
             continue
-        if entry.get("isSidechain"):  # pyright: ignore[reportUnknownMemberType]
+        kind = entry.get("type")  # pyright: ignore[reportUnknownMemberType]
+        if kind not in ("assistant", "user"):
             continue
         message = entry.get("message")  # pyright: ignore[reportUnknownMemberType]
         if not isinstance(message, dict):
             continue
         text = _content_text(message.get("content"))  # pyright: ignore[reportUnknownMemberType]
+        if kind == "user":
+            # A user line with text is a prompt; one with only `tool_result` blocks is a
+            # tool answer inside the same turn.
+            if text:
+                return "", True
+            continue
         if text:
-            return text
-    return ""
+            return text, False
+    return "", False
 
 
 _Handler = Callable[[dict[str, Any], Scope], "str | None"]

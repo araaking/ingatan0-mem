@@ -18,8 +18,8 @@ Decisions:
 - An entry can only be undone while nothing built on it: no later entry may mention the
   same fact or a fact/proposal the entry touched. Later entries that were themselves
   undone do not count, so changes can be unwound newest first. Across the two files only
-  the timestamp orders entries, and it counts whole seconds, so an entry of the other file
-  written in the same second counts as later.
+  the timestamp orders entries, and it counts whole seconds, so in the same second the
+  write time `ord` decides (a fixed rule when an entry has none; see `_later_entries`).
 - Every check is made under the write lock of the undo itself, so the same entry cannot
   be undone twice by two processes.
 - One new `undo` entry is written, in the file of the entry it reverses. The old entry is
@@ -158,26 +158,39 @@ def _later_entries(
         "OR EXISTS (SELECT 1 FROM json_each(change, '$.after.affects') "
         "WHERE value IN (SELECT value FROM json_each(:ids)))"
     )
-    found: list[tuple[int, str, str | None]] = []
-    undone: set[int] = set()
+    found: list[tuple[int, str]] = []
+    mine = conn.execute("SELECT ord FROM log WHERE id = ?", (log_id,)).fetchone()
+    my_ord = None if mine is None else mine["ord"]
     for other in ctx.connections():
-        # Ids order entries inside one file. Across files only the timestamp can, and it
-        # counts whole seconds: an entry of the same second may have been written after
-        # this one, so it counts as later (refusing is safe, undoing past it is not).
-        later = "id > :id" if other is conn else "ts >= :ts"
+        # Ids order entries inside one file. Across files `ts` orders them, but it counts
+        # whole seconds. Inside one second `ord` (the write time in nanoseconds) decides when
+        # both entries have it. Entries from before schema version 9 have none, and two equal
+        # values cannot be told apart, so then a fixed rule decides: a call that writes to
+        # both files writes global.db first and the business file after (`remember` of an
+        # open global text writes its `confirm` to global.db, then the `link`s to the
+        # business file), so in a tie the business entry is the later one. Exactly one of
+        # the two counts as later, so each can be undone in turn, newest first.
+        if other is conn:
+            later = "id > :id"
+        elif conn is ctx.glob:
+            # `other` is the business file: it wins an undecided tie.
+            later = "ts > :ts OR (ts = :ts AND (ord IS NULL OR :ord IS NULL OR ord >= :ord))"
+        else:
+            # `other` is global.db: it loses an undecided tie.
+            later = "ts > :ts OR (ts = :ts AND ord IS NOT NULL AND :ord IS NOT NULL AND ord > :ord)"
         for row in other.execute(
-            f"SELECT id, op, change FROM log WHERE {later} AND ({mentions})",
-            {"id": log_id, "ts": ts, "ids": ids},
+            f"SELECT id, op FROM log WHERE ({later}) AND ({mentions})",
+            {"id": log_id, "ts": ts, "ord": my_ord, "ids": ids},
         ):
-            found.append((row["id"], row["op"], row["change"]))
-            if row["op"] == "undo" and row["change"]:
-                target = (json.loads(row["change"]).get("after") or {}).get("undoes")
-                if isinstance(target, int):
-                    undone.add(target)
+            found.append((row["id"], row["op"]))
     # A `conflict` entry changes no fact: it only opened pairs, and undoing the entry it
-    # follows resolves those pairs anyway. So it never stands in the way.
+    # follows resolves those pairs anyway. So it never stands in the way. Whether a later
+    # entry was undone is looked up for that entry itself: the undo of a supersede names
+    # only the fact it reopened, so the scan above does not necessarily select it.
     return sorted(
-        (e_id, op) for e_id, op, _ in found if op not in ("undo", "conflict") and e_id not in undone
+        (e_id, op)
+        for e_id, op in found
+        if op not in ("undo", "conflict") and _undone_by(ctx, e_id) is None
     )
 
 

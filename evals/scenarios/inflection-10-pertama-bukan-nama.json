@@ -1,0 +1,29 @@
+{
+  "id": "inflection-10-pertama-bukan-nama",
+  "title": "Query 'pertama' tidak membawa fakta yang hanya berisi kata 'nama'",
+  "category": "inflection",
+  "source": "pattern",
+  "actors": {"asisten": {"business": "tokoku", "agent": "asisten"}},
+  "steps": [
+    {
+      "op": "remember",
+      "key": "nama_toko",
+      "text": "Nama toko di marketplace adalah Tokoku Official dengan rating 4,9.",
+      "keywords": ["lapak", "reputasi", "ulasan"],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "promo",
+      "text": "Pembelian pertama pelanggan baru mendapat diskon 10 persen.",
+      "keywords": ["promo", "pembeli baru"],
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "pertama",
+      "expect_top5": ["promo"],
+      "expect_absent": ["nama_toko"]
+    }
+  ]
+}

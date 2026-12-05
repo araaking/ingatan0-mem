@@ -82,7 +82,9 @@ INGATAN_HOME=...               # optional, default ~/.ingatan
 `is_available()` before it calls `initialize()`, so until then the plugin looks for that file in
 the folder Hermes' own `get_hermes_home()` names (it knows the active profile), else in
 `HERMES_HOME`, else in `~/.hermes`. Once `initialize()` has passed `hermes_home`, that folder
-is used. With no business from any of these sources `is_available()` returns false and the
+is used. The file fills in only what nothing else names: its business is used only when
+neither `INGATAN_BUSINESS` nor `.ingatan.toml` names one, so a business in `.ingatan.toml`
+wins over the set-up file. With no business from any of these sources `is_available()` returns false and the
 plugin does nothing.
 
 ## 4. The MCP server

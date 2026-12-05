@@ -709,8 +709,9 @@ def resolve_scope(
 
     The business and agent a project file chooses are limited and reported (see
     `_check_project_choice`). `report_project_choice=False` keeps the limit but neither
-    warns nor records: for a caller whose stderr nobody reads (a Claude Code hook), so the
-    first use is still reported where the user can see it.
+    warns nor records: for a caller whose stderr nobody reads (a Claude Code hook). Such a
+    caller refuses a project file whose choice is not recorded yet, so the first use is
+    still reported, by the CLI or server, where the user can see it.
     """
     source = os.environ if env is None else env
     home = data_home(source)
@@ -859,6 +860,9 @@ def _check_project_choice(
       choice changes, a warning on stderr says which file chose what. The choice is then
       remembered in `<INGATAN_HOME>/projects.json`, so the warning is shown once.
 
+    A caller that does not report (`report=False`, a hook) never honours a choice that is
+    not recorded yet: it raises, so a cloned repository cannot be used silently.
+
     The environment (`INGATAN_BUSINESS`, `INGATAN_AGENT`) is the user's own and is never
     checked here.
     """
@@ -869,27 +873,50 @@ def _check_project_choice(
             f"{config_file} chooses business {business!r}, which is not in allowed_businesses "
             f"of {home_origin}. Add it there if this project is yours, or set INGATAN_BUSINESS."
         )
-    if not report or not home.is_dir():
+    if not home.is_dir():
         return  # first run: nothing to protect yet, and nowhere to remember the choice
     key = str(config_file.resolve())
     seen = _load_projects(home).get(key)
+    # Only the keys the file is used for in this run: a key the environment overrides (for
+    # example `--business`) says nothing about the file and must not make it look changed.
     wanted: dict[str, str] = {}
     if business:
         wanted["business"] = business
     if agent:
         wanted["agent"] = agent
-    if seen == wanted:
+    if seen is not None and all(seen.get(name) == value for name, value in wanted.items()):
         return
-    parts = [f"{name} {value!r}" for name, value in wanted.items()]
+    if not report:
+        # A hook has no one to tell, so it cannot be the first to honour a file the user was
+        # never shown: the next `ingatan` command run in this folder reports and records it.
+        raise ConfigError(
+            f"{config_file} chooses {_describe_choice(wanted)}, but this project file has not "
+            "been confirmed yet, so it is not used. Run any `ingatan` command in that folder "
+            "(for example `ingatan status`) once to confirm it."
+        )
     how = (
         f"If this project is not yours, delete that file. To limit the businesses a project "
         f"file may choose, list them in allowed_businesses of {home_origin}."
     )
     if seen is None:
-        _warn(f"{config_file} chooses {' and '.join(parts)} (first use of this file). {how}")
+        _warn(f"{config_file} chooses {_describe_choice(wanted)} (first use of this file). {how}")
     else:
-        _warn(f"{config_file} now chooses {' and '.join(parts)} (it chose {seen}). {how}")
-    remember_project_choice(home, config_file, business=business, agent=agent)
+        _warn(
+            f"{config_file} now chooses {_describe_choice(wanted)} "
+            f"(it chose {_describe_choice(seen)}). {how}"
+        )
+    # Merge: a key the environment overrode in this run keeps its recorded value.
+    remember_project_choice(
+        home,
+        config_file,
+        business=wanted.get("business", (seen or {}).get("business")),
+        agent=wanted.get("agent", (seen or {}).get("agent")),
+    )
+
+
+def _describe_choice(choice: Mapping[str, str]) -> str:
+    """`business 'tokoku' and agent 'asisten'`: a recorded choice in words."""
+    return " and ".join(f"{name} {value!r}" for name, value in choice.items()) or "nothing"
 
 
 def _name_list(value: object) -> list[str] | None:

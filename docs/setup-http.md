@@ -54,7 +54,8 @@ ingatan serve --http --forwarded-allow-ips 10.0.0.0/8   # trust X-Forwarded-For 
 - At most 200 connections are served at once, and an idle keep-alive connection is closed
   after 5 seconds. A reverse proxy in front should also time out slow request headers.
 - A remote client sees a document excerpt's folder and file name (`docs/a.md`), not the full
-  path on the server.
+  path on the server. `recall` shows the source document of a fact, and `history` the
+  `document` and `path` of a logged change, as the file name only.
 - The server refuses to start when no token exists. The message names `ingatan token add`.
 - A bind host other than a loopback address prints one warning line to stderr: the traffic is
   not encrypted unless a reverse proxy or a private network is in front.
