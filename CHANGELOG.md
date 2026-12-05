@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **`recall --explain` (`search/core.py`, `cli/cmd_search.py`)**: `search.recall` accepts `explain=True` and returns per-hit `RecallExplain` (per-signal `SignalDetail` ranks/raw scores/RRF deltas, coverage bonus, role boost, freshness/overdue/usage factors, `conflict_reordered` for the promoted correction) plus gate drop reasons on `RecallResult.dropped`; with the default `explain=False` neither field is populated (MCP and evals unchanged). `ingatan recall QUERY [--explain] [--json]` (default `--no-touch`) prints the same breakdown, sanitized through `cli.render.safe`.
+
 ### Fixed
 - **Extraction skips retracted statements instead of proposing them (`extract`)**: `extract_pending` now checks `facts.withdrawn_statement` before proposing (also in dry runs) and counts skips under `ExtractReport.withdrawn` (shown as "retracted before (skipped)" by `ingatan extract`); a retracted refusal from `facts.remember` no longer increments `proposed`/`relations`/`texts`, and `seen` is only marked after a successful `remember`, so a transient failure no longer poisons later identical items.
 - **The newer correction leads even at `limit=1` (`search/core.py`)**: `_newer_of_a_pair_first` now runs on the full candidate list before `[:limit]` truncation, so a conflict correction ranking just past the limit is promoted instead of the older value being returned alone.
