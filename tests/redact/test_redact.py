@@ -32,11 +32,12 @@ def test_corpora_are_not_empty() -> None:
 
 @pytest.mark.parametrize(("text", "secret"), SECRET_CASES)
 def test_every_secret_in_the_corpus_is_redacted(text: str, secret: str) -> None:
-    text = text.replace("\n", "\n")
+    # The corpus writes a newline as a literal backslash-n (see its header).
+    text = text.replace("\\n", "\n")
     result = redact(text)
     assert result != text
     assert MARKER in result
-    assert secret.replace("\n", "\n") not in result
+    assert secret.replace("\\n", "\n") not in result
 
 
 @pytest.mark.parametrize("text", PLAIN_CASES)
@@ -130,6 +131,11 @@ ADVERSARIAL = [
     "a://b:" * 2000,
     "Bearer a" * 1500,
     "\npass:" * 2000,
+    "sk-" * 20000,
+    "xai-" * 20000,
+    "a://b:" + "x@" * 20000,
+    "Cookie: " * 5000,
+    "SECRET_KEY_" * 5000,
 ]
 
 

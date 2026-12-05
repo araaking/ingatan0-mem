@@ -184,3 +184,16 @@ def test_collect_garbage_acquires_business_and_glob_locks_before_reading_fact_id
     report = facts.collect_garbage(ctx, dry_run=False)
     assert report.removed_edges == 0 and report.removed_conflicts == 0
     assert events == ["lock:business", "lock:glob"]
+
+
+def test_a_scheduled_fact_is_not_counted_as_closed(make_ctx: Callable[..., Context]) -> None:
+    from datetime import timedelta
+
+    from ingatan import timeutil
+    from ingatan.facts.hygiene import _is_closed
+
+    ctx = make_ctx()
+    later = timeutil.iso(timeutil.now() + timedelta(days=10))
+    fact_id = facts.remember(ctx, "Harga baru mulai bulan depan", valid_from=later).fact_id
+    assert fact_id is not None
+    assert _is_closed(ctx, fact_id) is False

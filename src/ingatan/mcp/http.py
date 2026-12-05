@@ -47,6 +47,10 @@ DEFAULT_PORT = 8765
 MCP_PATH = "/mcp"
 HEALTH_PATH = "/healthz"
 MAX_BODY_BYTES = 1024 * 1024
+# uvicorn: at most this many connections at once (503 above it), and an idle keep-alive
+# connection is closed after this many seconds.
+HTTP_LIMIT_CONCURRENCY = 200
+HTTP_KEEP_ALIVE_SECONDS = 5
 MAX_TOKEN_CHARS = 512
 
 # The SDK's own Host/Origin check (DNS-rebinding protection) is switched off on purpose. By
@@ -319,7 +323,7 @@ class HTTPApp:
             backfill.notify(scope)  # catch up on what an earlier run left queued
         stop = asyncio.Event()
         try:
-            mcp_server = build_server(context)
+            mcp_server = build_server(context, remote=True)
             # Stateless: every request stands alone, which fits per-request token auth and
             # needs no session table. JSON responses: no server-initiated messages exist.
             mcp_server.streamable_http_app(
@@ -425,6 +429,12 @@ class HTTPApp:
             self._last_seen_sig = self.tokens.signature
             if self._sweep_wake is not None:
                 self._sweep_wake.set()
+        if scope["method"] != "POST":
+            # Stateless JSON mode answers POST only. The SDK holds a GET (the optional
+            # server-to-client stream) open forever, which would pin the scope server and
+            # keep it from ever being evicted; DELETE ends a session that does not exist.
+            await _respond(send, 405, {"error": "method not allowed"}, ((b"allow", b"POST"),))
+            return
         try:
             server = await self._acquire_server(who)
         except (IngatanError, sqlite3.Error):
@@ -565,5 +575,9 @@ def run_http(
         server_header=False,
         proxy_headers=True,
         forwarded_allow_ips=allow_forwarded,
+        # A bound on open connections and on how long an idle keep-alive one is held, so a
+        # client that opens many and sends nothing cannot use up the process.
+        limit_concurrency=HTTP_LIMIT_CONCURRENCY,
+        timeout_keep_alive=HTTP_KEEP_ALIVE_SECONDS,
     )
     uvicorn.Server(config).run()

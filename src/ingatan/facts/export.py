@@ -96,6 +96,9 @@ def export_facts(
             "pinned": bool(row["pinned"]),
             "valid_from": str(row["valid_from"] or ""),
             "review_after": str(row["review_after"] or ""),
+            "review_interval_days": (
+                int(row["review_interval_days"]) if row["review_interval_days"] else None
+            ),
             "source": loads_dict(str(row["source"])),
             "status": status,
             "retracted_at": (

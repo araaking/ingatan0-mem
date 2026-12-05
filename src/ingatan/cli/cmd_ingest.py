@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -213,6 +215,7 @@ class _ImportRecord:
     keywords: list[str]
     entities: list[str]
     review_after: str | None
+    review_interval_days: int | None
     valid_from: str | None
     source: dict[str, Any]
     retracted_at: str | None
@@ -276,6 +279,17 @@ def _record_date(value: Any, name: str, idx: int) -> str | None:
         return timeutil.normalize(value.strip())
     except ValidationError as exc:
         raise ValidationError(f"Record #{idx}: `{name}`: {exc.message}") from exc
+
+
+def _record_interval(value: Any, idx: int) -> int | None:
+    """`review_interval_days` of an exported record: a whole number of days, or None."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 36500:
+        raise ValidationError(
+            f"Record #{idx}: `review_interval_days` must be a whole number from 1 to 36500."
+        )
+    return value
 
 
 def _validate_import_records(
@@ -419,6 +433,7 @@ def _validate_import_records(
                 keywords=keywords,
                 entities=entities,
                 review_after=_record_date(rec.get("review_after"), "review_after", idx),
+                review_interval_days=_record_interval(rec.get("review_interval_days"), idx),
                 valid_from=valid_from,
                 source=source_dict,
                 retracted_at=retracted_at,
@@ -538,7 +553,9 @@ def _retracted_fact_fields(ctx: Context, rec: _ImportRecord) -> dict[str, Any]:
     interval: int | None = None
     if kind == "volatile":
         interval = DEFAULT_REVIEW_DAYS
-        if rec.review_after is not None:
+        if rec.review_interval_days is not None:
+            interval = rec.review_interval_days
+        elif rec.review_after is not None:
             seconds = (timeutil.parse(rec.review_after) - timeutil.now()).total_seconds()
             interval = max(1, math.ceil(seconds / 86400)) if seconds > 0 else DEFAULT_REVIEW_DAYS
     source_extra = dict(rec.source)
@@ -601,7 +618,9 @@ def _restore_retracted_fact(ctx: Context, rec: _ImportRecord) -> tuple[bool, str
 @app.command()
 @cli_command
 def export(
-    path: Annotated[Path, typer.Argument(help="Destination file for the snapshot.")],
+    path: Annotated[
+        Path, typer.Argument(help="Destination file for the snapshot, or - for stdout.")
+    ],
     tier: Annotated[
         list[str] | None,
         typer.Option("--tier", help="Include only this tier; repeatable."),
@@ -610,6 +629,9 @@ def export(
         list[str] | None,
         typer.Option("--category", help="Include only this category; repeatable."),
     ] = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Replace the destination file if it exists.")
+    ] = False,
     entity: Annotated[
         list[str] | None,
         typer.Option("--entity", help="Include only facts mentioning this entity; repeatable."),
@@ -646,6 +668,9 @@ def export(
                 raise ValidationError(f"Unknown category '{name}'.")
     if format not in ("jsonl", "json"):
         raise ValidationError(f"Unknown format '{format}'. Use jsonl or json.")
+    to_stdout = str(path) == "-"
+    if not to_stdout and path.exists() and not force:
+        raise ValidationError(f"{path} already exists. Pass --force to replace it.")
     with open_ctx(business=business, agent=agent) as ctx:
         records = facts.export_facts(
             ctx,
@@ -659,8 +684,16 @@ def export(
         text = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
     else:
         text = "".join(json.dumps(rec, ensure_ascii=False) + "\n" for rec in records)
+    if to_stdout:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        typer.echo(f"{len(records)} fact(s) exported.", err=True)
+        return
     try:
-        path.write_text(text, encoding="utf-8")
+        # Only the user may read it: a snapshot holds the text of every exported fact.
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
     except OSError as exc:
         raise ValidationError(f"Cannot write {path}: {exc}") from exc
     typer.echo(f"{len(records)} fact(s) exported to {path}.")
@@ -816,6 +849,7 @@ def import_facts(
                     category=rec.category,
                     pinned=rec.pinned,
                     review_after=rec.review_after,
+                    review_interval_days=rec.review_interval_days,
                     source=rec.source or None,
                     valid_from=rec.valid_from,
                     check_conflicts=check_conflicts and not scan,

@@ -503,3 +503,20 @@ def test_an_entry_undone_meanwhile_by_another_process_is_not_undone_twice(
         audit.undo(first, entry.id)
     undos = first.business.execute("SELECT count(*) FROM log WHERE op = 'undo'")
     assert undos.fetchone()[0] == 1
+
+
+def test_undo_of_a_confirm_does_not_restore_a_mark_whose_proposal_was_rejected(
+    make_ctx: MakeContext, ctx: Context
+) -> None:
+    direct = make_ctx()
+    target = rem(direct, "Harga kopi Rp 20.000 per bungkus", tier="business")
+    newer = rem(ctx, "Harga kopi Rp 22.000 per bungkus")  # an agent fact
+    pid = facts.supersede(ctx, target, newer).proposal_id
+    assert row(ctx, target)["pending_proposal"] == pid
+    facts.confirm(ctx, target, "harga masih sama")
+    assert row(ctx, target)["pending_proposal"] is None
+    facts.forget(ctx, newer)  # rejects the proposal that pointed at it
+
+    audit.undo(ctx, last_log(ctx, target, "confirm"))
+
+    assert row(ctx, target)["pending_proposal"] is None

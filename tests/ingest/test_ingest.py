@@ -349,3 +349,11 @@ def test_forget_note_removes_every_byte_of_its_text(
     assert entry.op == "forget" and entry.change is None
     with pytest.raises(NotFoundError):
         forget_note(ctx, secret_id)
+
+
+def test_an_empty_file_is_reported_as_skipped(ctx: Context, tmp_path: Path) -> None:
+    (tmp_path / "kosong.md").write_text("", encoding="utf-8")
+    (tmp_path / "toko.md").write_text(DOC, encoding="utf-8")
+    report = ingest_path(ctx, tmp_path)
+    assert report.files == 2
+    assert [s.reason for s in report.skipped] == ["empty file"]

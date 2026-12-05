@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from ingatan import timeutil
 from ingatan.db import transaction
+from ingatan.facts._util import is_closed
 from ingatan.facts.forget import purge_freed_bytes
 from ingatan.scope import Context
 from ingatan.search import is_valid_sql
@@ -69,18 +70,15 @@ def _orphan_counts(ctx: Context) -> tuple[int, int]:
 
 
 def _is_closed(ctx: Context, fid: str) -> bool:
-    """Whether an existing fact is closed (superseded, expired, or retracted)."""
-    now = timeutil.iso(timeutil.now())
+    """Whether an existing fact is closed (superseded, expired, or retracted).
+
+    A scheduled fact (`valid_from` in the future) is not closed: it is the same rule
+    `is_closed` applies everywhere else.
+    """
     for conn in ctx.connections():
         row = conn.execute("SELECT * FROM facts WHERE id = ?", (fid,)).fetchone()
         if row is not None:
-            valid = str(row["valid_from"] or "") <= now and (
-                row["valid_to"] is None or str(row["valid_to"] or "") > now
-            )
-            closed = (
-                row["superseded_by"] is not None or row["retracted_at"] is not None or not valid
-            )
-            return closed
+            return is_closed(row)
     return False
 
 

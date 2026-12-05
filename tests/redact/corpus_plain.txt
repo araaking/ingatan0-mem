@@ -42,3 +42,7 @@ Paket basic plan 2024 sudah aktif.
 Server lokal ada di http://localhost:8080/admin@toko untuk tes.
 The input_tokens: 1200 and output_tokens: 300 for that call.
 Pinned: ya, untuk catatan stok 2026.
+Pipeline pakai sk-learn-pipeline-with-hyphens-everywhere untuk eksperimen
+Model xai-grok-model-name-for-testing-things dicoba minggu depan
+Kunci PEM diawali -----BEGIN PRIVATE KEY----- lalu baris base64, jangan disimpan di sini.
+cookie: enak dimakan sore hari

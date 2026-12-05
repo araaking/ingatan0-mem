@@ -449,6 +449,22 @@ def _refresh_duplicate(
     return RememberResult(fact_id, None, [], f"Already remembered as {fact_id} (refreshed).")
 
 
+MAX_REVIEW_INTERVAL_DAYS = 36500
+
+
+def _check_interval(days: int) -> int:
+    if (
+        isinstance(days, bool)
+        or not isinstance(days, int)
+        or not 1 <= days <= MAX_REVIEW_INTERVAL_DAYS
+    ):
+        raise ValidationError(
+            f"review_interval_days must be a whole number of days from 1 to "
+            f"{MAX_REVIEW_INTERVAL_DAYS}."
+        )
+    return days
+
+
 def remember(
     ctx: Context,
     text: str,
@@ -460,6 +476,7 @@ def remember(
     category: str = "fact",
     pinned: bool = False,
     review_after: str | None = None,
+    review_interval_days: int | None = None,
     source: Mapping[str, Any] | str | None = None,
     episode: int | None = None,
     mark_episode: bool = True,
@@ -533,7 +550,11 @@ def remember(
     interval: int | None = None
     if resolved_kind == "volatile":
         interval = DEFAULT_REVIEW_DAYS
-        if explicit_review is not None:
+        if review_interval_days is not None:
+            # The interval a fact had where it came from (an export): the time left until
+            # its `review_after` is not its interval.
+            interval = _check_interval(review_interval_days)
+        elif explicit_review is not None:
             seconds = (timeutil.parse(explicit_review) - timeutil.now()).total_seconds()
             interval = max(1, math.ceil(seconds / 86400)) if seconds > 0 else DEFAULT_REVIEW_DAYS
     _check_episode(ctx, episode)

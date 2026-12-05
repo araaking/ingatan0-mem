@@ -1,13 +1,15 @@
 # Set up Ingatan in Claude Code
 
 Two pieces: the MCP server (the eight tools) and the hooks (capture and brief injection).
-The server alone works. The hooks add the automatic brief at session start (FR-47) and the
-safety-net capture of turns (FR-44).
+The server alone works. The hooks add the automatic brief at session start and the
+safety-net capture of turns.
 
-Marks used below: **verified** means HOOK_FINDINGS.md read it in the Claude Code hook docs
-(https://code.claude.com/docs/en/hooks) or in a real hooks file. **not verified** means it
-was not checked, or it is standard behaviour that nobody tested with Ingatan on this machine.
-No real Claude Code session has run these hooks yet (PLAN T-19, first checkbox).
+Marks used below: **verified** means it was checked against the Claude Code hook docs
+(https://code.claude.com/docs/en/hooks) or a real hooks file (notes in
+[HOOK_FINDINGS.md](HOOK_FINDINGS.md)). **not verified** means it was not checked, or it is
+standard behaviour that was not tested with Ingatan. The hook commands themselves are
+covered by the test suite; a full Claude Code session running them has not been recorded
+yet, so report anything that behaves differently.
 
 ## 1. Install and give the project a scope
 

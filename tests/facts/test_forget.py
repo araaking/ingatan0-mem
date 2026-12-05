@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
@@ -299,3 +300,26 @@ def test_forget_works_while_a_reader_connection_is_idle(
     finally:
         raw.close()
     assert present(raw_bytes(ingatan_home, "tokoku"), ALL_MARKS) == []
+
+
+def test_a_busy_file_does_not_keep_the_other_files_from_being_purged(
+    make_ctx: Callable[..., Context], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.errors import IngatanError
+
+    forget_module = importlib.import_module("ingatan.facts.forget")
+
+    ctx = make_ctx()
+    fact_id = facts.remember(ctx, "Kode gudang lama 4471", tier="global").fact_id
+    assert fact_id is not None
+    purged: list[object] = []
+
+    def purge(conn: object) -> None:
+        purged.append(conn)
+        if conn is ctx.glob:
+            raise IngatanError("busy")
+
+    monkeypatch.setattr(forget_module, "_purge", purge)
+    with pytest.raises(IngatanError, match="busy"):
+        facts.forget(ctx, fact_id, by_user=True)
+    assert ctx.glob in purged and ctx.business in purged

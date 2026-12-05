@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator
+from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal, TypeVar
 
 from mcp.server.mcpserver import MCPServer
@@ -163,7 +164,12 @@ def _error(exc: BaseException) -> ToolError:
         except Exception:
             pass
         return ToolError(message)
-    return ToolError(f"The memory database is busy or unavailable ({exc}). Try again.")
+    # SQLite's own text names tables and constraints; only the operator needs it.
+    print(f"ingatan: database error: {exc}", file=sys.stderr)
+    text = str(exc).lower()
+    if isinstance(exc, sqlite3.OperationalError) and ("locked" in text or "busy" in text):
+        return ToolError("The memory database is busy. Try again in a moment.")
+    return ToolError("The memory database could not complete the request.")
 
 
 async def _run_ctx(ctx: Context, gate: asyncio.Lock, fn: Callable[[], T]) -> T:
@@ -198,8 +204,22 @@ def _source_text(source: dict[str, Any]) -> str:
     return ", ".join(parts)
 
 
+def _note_location(path: str, remote: bool) -> str:
+    """Where a note came from. A remote client sees only its folder and file name: the
+    full path names the server's user and folder layout."""
+    if not remote:
+        return path
+    parts = PurePosixPath(path.replace("\\", "/")).parts
+    return "/".join(parts[-2:]) if parts else path
+
+
 def _recall_text(
-    query: str, result: search.RecallResult, include_closed: bool, *, compact: bool = False
+    query: str,
+    result: search.RecallResult,
+    include_closed: bool,
+    *,
+    compact: bool = False,
+    remote: bool = False,
 ) -> str:
     lines: list[str] = []
     if not result.facts:
@@ -255,7 +275,7 @@ def _recall_text(
             if len(excerpt) > NOTE_EXCERPT_CHARS:
                 excerpt = excerpt[:NOTE_EXCERPT_CHARS].rstrip() + "…"
             lines.append("")
-            lines.append(f"--- {note.path} > {note.heading}")
+            lines.append(f"--- {_note_location(note.path, remote)} > {note.heading}")
             lines.append(excerpt)
     return "\n".join(lines)
 
@@ -457,6 +477,8 @@ def _exec_recall(
     as_of: str | None,
     category: str | None,
     include_related: bool,
+    *,
+    remote: bool = False,
 ) -> str:
     effective_notes = notes if notes is not None else (0 if compact else 2)
     result = search.recall(
@@ -469,7 +491,7 @@ def _exec_recall(
         category=category,
         include_related=include_related,
     )
-    return _recall_text(query, result, include_closed, compact=compact)
+    return _recall_text(query, result, include_closed, compact=compact, remote=remote)
 
 
 def _exec_remember(
@@ -529,8 +551,12 @@ def _exec_history(ctx: Context, id_or_entity: str) -> str:
     return _history_text(id_or_entity, facts.history(ctx, id_or_entity))
 
 
-def build_server(ctx: Context) -> MCPServer:
-    """Build the server for an open context. Exactly eight tools, no scope parameters."""
+def build_server(ctx: Context, *, remote: bool = False) -> MCPServer:
+    """Build the server for an open context. Exactly eight tools, no scope parameters.
+
+    `remote` is set by HTTP mode: the client is on another machine, so note paths are
+    shortened (see `_note_location`).
+    """
     server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS)
     gate = asyncio.Lock()
 
@@ -564,6 +590,7 @@ def build_server(ctx: Context) -> MCPServer:
                 as_of,
                 category,
                 include_related,
+                remote=remote,
             ),
         )
 
@@ -646,7 +673,9 @@ def build_multi_server(
     allowed = tuple(businesses)
     allowed_set = frozenset(allowed)
     opened: dict[str, Context] = {}
-    opened_lock = threading.Lock()
+    # One lock per business: opening one (which may wait on a busy file) never holds up
+    # calls to another.
+    open_locks = {name: threading.Lock() for name in allowed}
     # One asyncio lock per business: see `_run_ctx` for why the wait happens here.
     gates = {name: asyncio.Lock() for name in allowed}
 
@@ -657,7 +686,7 @@ def build_multi_server(
                 f"Business {business!r} is not allowed on this server. "
                 f"Allowed: {', '.join(allowed)}."
             )
-        with opened_lock:
+        with open_locks[name]:
             ctx = opened.get(name)
             if ctx is None:
                 scope = Scope(

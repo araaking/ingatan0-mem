@@ -156,6 +156,23 @@ def test_every_method_on_mcp_needs_a_token(ingatan_home: Path) -> None:
     assert run_async(go()) == [401] * 5
 
 
+def test_only_post_is_served_on_mcp_and_a_get_does_not_hang(ingatan_home: Path) -> None:
+    secret, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
+
+    async def go() -> list[httpx2.Response]:
+        async with serving(ingatan_home) as client:
+            return [
+                await asyncio.wait_for(
+                    client.request(method, "/mcp", headers=bearer(secret)), timeout=5
+                )
+                for method in ("GET", "DELETE", "PUT")
+            ]
+
+    for response in run_async(go()):
+        assert response.status_code == 405
+        assert response.headers["allow"] == "POST"
+
+
 def test_a_server_with_no_tokens_lets_nobody_in(ingatan_home: Path) -> None:
     async def go() -> httpx2.Response:
         async with serving(ingatan_home) as client:

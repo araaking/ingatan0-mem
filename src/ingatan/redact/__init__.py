@@ -13,7 +13,10 @@ Forms covered:
   and `password=abc,def1` redacts the whole password).
 - `key value` where *value* looks secret-like (contains a digit), so ordinary
   prose such as `Token listrik habis` or `secret santa` is left alone.
-- `scheme://user:password@host` and `Authorization: Basic <credentials>`.
+- `scheme://user:password@host`, `Authorization: Basic <credentials>` and the value of a
+  `Cookie:` / `Set-Cookie:` header.
+- Settings named after a key word with a suffix: `SECRET_KEY`, `secret_key_base`,
+  `AZURE_STORAGE_KEY`, `AccountKey`.
 
 Short or everyday key words only count as a word of their own: `pin` does not match
 inside `spin`; `kode` only with a word that makes it a secret (`kode akses`, `kode OTP`,
@@ -38,15 +41,21 @@ __all__ = ["MARKER", "redact"]
 
 MARKER = "[redacted]"
 
+# A digit within the next 200 characters. Bounded, so a long run of `sk-sk-sk-...` is not
+# scanned to its end again from every start.
+_HAS_DIGIT = r"(?=[A-Za-z0-9_-]{0,200}\d)"
+
 _WHOLE_PATTERNS = [
-    # PEM and PGP private key blocks, including a block that was cut off before its END line.
+    # PEM and PGP private key blocks, including a block that was cut off before its END line
+    # (only when key material follows the header, so a sentence that merely names the
+    # header does not lose the rest of the text).
     r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"(?:.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*\Z)",
+    r"(?:.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?=\s*[A-Za-z0-9+/=]{16})[\s\S]*\Z)",
     # JWT: three base64url parts, header and payload start with "eyJ" ({"...).
     r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}",
     # Provider key prefixes.
     r"\bsk-ant-[A-Za-z0-9_-]{16,}",
-    r"\bsk-[A-Za-z0-9_-]{20,}",
+    rf"\bsk-{_HAS_DIGIT}[A-Za-z0-9_-]{{20,}}",
     r"\bgh[pousr]_[A-Za-z0-9]{20,}",
     r"\bgithub_pat_[A-Za-z0-9_]{20,}",
     r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
@@ -62,11 +71,26 @@ _WHOLE_PATTERNS = [
     # Slack incoming webhook: the path after /services/ is the secret.
     r"\bhooks\.slack\.com/services/[A-Za-z0-9/_-]{10,}",
     # Other common provider prefixes (same shape, no live keys here).
-    r"\bpplx-[A-Za-z0-9_-]{20,}",
-    r"\bgsk_[A-Za-z0-9_-]{20,}",
-    r"\bcsk-[A-Za-z0-9_-]{20,}",
-    r"\bxai-[A-Za-z0-9_-]{20,}",
-    r"\bdapi[A-Za-z0-9_-]{20,}",
+    # These prefixes are also the start of ordinary hyphenated words (`sk-learn-...`,
+    # `xai-grok-model-...`), so the key must hold a digit; a random key always does.
+    rf"\bpplx-{_HAS_DIGIT}[A-Za-z0-9_-]{{20,}}",
+    rf"\bgsk_{_HAS_DIGIT}[A-Za-z0-9_-]{{20,}}",
+    rf"\bcsk-{_HAS_DIGIT}[A-Za-z0-9_-]{{20,}}",
+    rf"\bxai-{_HAS_DIGIT}[A-Za-z0-9_-]{{20,}}",
+    rf"\bdapi{_HAS_DIGIT}[A-Za-z0-9_-]{{20,}}",
+    r"\bxapp-[A-Za-z0-9-]{10,}",
+    r"\b(?:sk|rk)_test_[A-Za-z0-9]{16,}",
+    r"\bwhsec_[A-Za-z0-9]{24,}",
+    r"\bshp(?:at|ca|pa|ss)_[A-Fa-f0-9]{32}",
+    r"\bSK[0-9a-fA-F]{32}\b",
+    r"\bdo[por]_v1_[A-Fa-f0-9]{64}",
+    r"\bAGE-SECRET-KEY-1[0-9A-Z]{50,}",
+    r"\bya29\.[A-Za-z0-9_-]{20,}",
+    # Telegram bot token: the bot id, a colon, then 35 characters starting with "AA".
+    r"\b\d{6,12}:AA[A-Za-z0-9_-]{30,}",
+    # Payment gateways common in Indonesia: Midtrans server/client keys, Xendit keys.
+    r"\b(?:SB-)?Mid-(?:server|client)-[A-Za-z0-9_-]{16,}",
+    r"\bxnd_(?:public_)?(?:production|development)_[A-Za-z0-9_-]{16,}",
     # AWS secret access key is 40 chars of the base64 alphabet; only as a whole
     # token (assignment contexts are handled below as well).
     r"\baws_secret_access_key\s*[:=]\s*[A-Za-z0-9/+=]{40}\b",
@@ -90,8 +114,15 @@ _BASIC = re.compile(
 
 # A password inside a URL: `postgres://user:password@host`, `redis://:password@host`.
 # The scheme, the user name and the host stay. The password stops at `/`, so a port
-# followed by a path (`http://host:8080/a@b`) is not mistaken for one.
-_URL_PASSWORD = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,19}://[^\s:/@?#]{0,256}:)[^\s@/?#]+(?=@)")
+# followed by a path (`http://host:8080/a@b`) is not mistaken for one. It runs to the last
+# `@` before the host, so an unescaped `@` inside it (`user:p@ss@host`) is not left half.
+_URL_PASSWORD = re.compile(
+    r"(\b[A-Za-z][A-Za-z0-9+.-]{0,19}://[^\s:/@?#]{0,256}:)[^\s/?#]{1,1024}(?=@)"
+)
+
+# A `Cookie:` or `Set-Cookie:` header with a `name=value` pair: the header name stays and
+# the rest of the line goes (session ids). `cookie: enak` (no `=`) is left alone.
+_COOKIE = re.compile(r"(\b(?:Set-)?Cookie[ \t]*:[ \t]*)[^\s=;]{1,256}=[^\n]*", re.IGNORECASE)
 
 # Key words that are unambiguous wherever they appear in an identifier (`db_password`,
 # `GITHUB_TOKEN`, `clientSecret`, `katasandi`). `token` is not a key when it names an
@@ -99,8 +130,12 @@ _URL_PASSWORD = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,19}://[^\s:/@?#]{0,256}
 _TOKEN_WORD = r"token(?![ \t_-]*(?:budget|limit|count|usage|window)\b)"
 _LONG_KEYS = (
     r"password|passwd|passcode|secret|" + _TOKEN_WORD + r"|api[_-]?key|access[_-]?key|"
-    r"private[_-]?key|credential|sandi"
+    r"private[_-]?key|credential|sandi|storage[_-]?key|account[_-]?key|"
+    r"signing[_-]?key|encryption[_-]?key|master[_-]?key"
 )
+# What may follow a key word in the same identifier: `SECRET_KEY`, `secretKey`,
+# `secret_key_base`, `TOKEN_ID` (Django, Rails and Flask settings).
+_KEY_TAIL = r"(?:[_-]?(?:key|base|value|id)){0,2}"
 _LONG_SPACE_KEYS = r"password|passwd|passcode|secret|" + _TOKEN_WORD + r"|api[_-]?key|sandi"
 # Everyday words: only as a word of their own (start of a word, after `_`, `.` or `-`, or
 # a camelCase hump), so `spin 2000` is not a PIN. `kode` (code) only with a word that makes
@@ -125,7 +160,7 @@ _VALUE = r"(?:\"[^\"\n]*\"|'[^'\n]*'|(?:[^\n,;]|[,;](?=[^\s,;\"']))+)"
 # match linear: a lazy `[\w.-]*?` prefix in front of the key word was tried from every word
 # start of a long `a.b.c.d...` run and scanned the rest of the run each time (quadratic).
 _ASSIGNMENT = re.compile(
-    r"(?P<key>" + _KEY_WORDS + r")"
+    r"(?P<key>" + _KEY_WORDS + _KEY_TAIL + r")"
     r"(?P<sep>[\"']?[ \t]*[:=][ \t]*)"
     r"(?P<value>" + _VALUE + r")",
     re.IGNORECASE,
@@ -183,6 +218,7 @@ def redact(text: str) -> str:
     text = _URL_PASSWORD.sub(_keep_prefix, text)
     text = _BEARER.sub(_keep_prefix, text)
     text = _BASIC.sub(_keep_prefix, text)
+    text = _COOKIE.sub(_keep_prefix, text)
     text = _ASSIGNMENT.sub(_keep_key, text)
     text = _SHORT_ASSIGNMENT.sub(_keep_key, text)
     text = _ASSIGNMENT_WORDY.sub(_keep_key, text)

@@ -483,6 +483,49 @@ def test_retire_proposal_to_a_fact_that_is_gone_is_refused(
     assert row(ctx, old)["superseded_by"] is None
 
 
+# ---- the store changed while the proposal waited -------------------------------------
+
+
+def test_a_proposal_whose_statement_was_retracted_meanwhile_is_refused(ctx: Context) -> None:
+    first = propose(ctx, "Ongkir ke Bandung gratis", keywords=["ongkir"])
+    second = propose(ctx, "Ongkir ke Bandung gratis", keywords=["ongkir"])
+    fact_id = proposals.approve(ctx, first)
+    facts.retract(ctx, fact_id, "tidak pernah benar", by_user=True)
+
+    with pytest.raises(ValidationError, match="retracted"):
+        proposals.approve(ctx, second)
+    assert search.recall(ctx, "ongkir Bandung").facts == []
+    status = ctx.business.execute("SELECT status FROM proposals WHERE id = ?", (second,))
+    assert status.fetchone()["status"] == "pending"
+
+
+def test_two_proposals_with_the_same_text_make_one_fact(ctx: Context) -> None:
+    first = propose(ctx, "Toko buka jam 9 pagi", keywords=["jam"])
+    second = propose(ctx, "Toko buka jam 9 pagi.", keywords=["jam"])
+    fact_id = proposals.approve(ctx, first)
+
+    with pytest.raises(ValidationError, match=f"already saved as {fact_id}"):
+        proposals.approve(ctx, second)
+    assert count(ctx.business, "facts") == 1
+
+
+def test_approve_all_skips_a_proposal_that_cannot_be_applied_and_goes_on(
+    make_ctx: MakeContext, ctx: Context
+) -> None:
+    direct = make_ctx()
+    target = facts.remember(direct, "Admin toko Budi", tier="business").fact_id
+    assert target is not None
+    blocked = facts.retract(ctx, target, "salah orang").proposal_id
+    later = propose(ctx, "Gudang tutup hari Minggu", keywords=["gudang"])
+    facts.retract(direct, target, "ditarik langsung", by_user=True)
+
+    skipped: list[tuple[str, str]] = []
+    done = proposals.approve_all(ctx, skipped=skipped)
+
+    assert [pid for pid, _fact in done] == [later]
+    assert [pid for pid, _reason in skipped] == [blocked]
+
+
 # ---- a proposal is decided once, also when two processes try -------------------------
 
 

@@ -127,3 +127,17 @@ def test_recall_command_displays_related_and_notes_in_text_and_json(
     data = json.loads(json_out.stdout)
     assert [r["id"] for r in data["related"]] == [linked.fact_id]
     assert data["notes"][0]["heading"] == "Daftar Kopi\x9b"
+
+
+def test_recall_command_says_so_when_nothing_matches(invoke: Invoke, cli_ctx: Context) -> None:
+    _fact(cli_ctx)
+    result = invoke("recall", "zzztidakadazzz")
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert "No matching facts" in result.stderr
+
+
+def test_recall_command_has_a_plain_no_related_flag(invoke: Invoke, cli_ctx: Context) -> None:
+    _fact(cli_ctx)
+    assert invoke("recall", "kopi", "--no-related").exit_code == 0
+    assert "--no-no-related" not in invoke("recall", "--help").output

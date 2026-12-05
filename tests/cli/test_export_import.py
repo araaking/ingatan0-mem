@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import Result
 
-from ingatan import facts, proposals
+from ingatan import facts, proposals, timeutil
 from ingatan.scope import Context
 
 Invoke = Callable[..., Result]
@@ -275,3 +277,52 @@ def test_export_unwritable_path_returns_clean_exit_one(
     assert res.exit_code == 1
     assert "Cannot write" in res.stderr
     assert "Traceback" not in res.output
+
+
+def test_export_import_keeps_the_review_interval(
+    invoke: Invoke, make_ctx: MakeContext, tmp_path: Path, frozen_clock: Any
+) -> None:
+    toko_a = make_ctx(business="toko-a")
+    due = timeutil.iso(timeutil.now() + timedelta(days=90))
+    saved = facts.remember(
+        toko_a, "Harga kopi susu Rp 9.000", tier="business", review_after=due
+    ).fact_id
+    assert saved is not None
+    frozen_clock.advance(days=88)  # two days before it is due
+    out = tmp_path / "snapshot.jsonl"
+    assert (
+        invoke("export", str(out), "--business", "toko-a", "--agent", "claude-code").exit_code == 0
+    )
+    assert json.loads(out.read_text(encoding="utf-8"))["review_interval_days"] == 90
+
+    imported = invoke("import", str(out), "--business", "toko-b", "--agent", "claude-code")
+    assert imported.exit_code == 0, imported.output
+    toko_b = make_ctx(business="toko-b")
+    row = toko_b.business.execute("SELECT review_interval_days FROM facts").fetchone()
+    assert row["review_interval_days"] == 90
+
+
+def test_export_dash_writes_to_stdout_and_the_count_to_stderr(
+    invoke: Invoke, cli_ctx: Context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facts.remember(cli_ctx, "Harga kopi susu Rp 9.000", tier="business", keywords=["harga"])
+    monkeypatch.chdir(tmp_path)
+    result = invoke("export", "-", "--business", "tokoku")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout.strip())["text"] == "Harga kopi susu Rp 9.000"
+    assert "1 fact(s) exported" in result.stderr
+    assert not (tmp_path / "-").exists()
+
+
+def test_export_does_not_replace_a_file_without_force(
+    invoke: Invoke, cli_ctx: Context, tmp_path: Path
+) -> None:
+    facts.remember(cli_ctx, "Harga kopi susu Rp 9.000", tier="business", keywords=["harga"])
+    out = tmp_path / "snapshot.jsonl"
+    out.write_text("isi lama\n", encoding="utf-8")
+    refused = invoke("export", str(out), "--business", "tokoku")
+    assert refused.exit_code == 1 and "--force" in refused.stderr
+    assert out.read_text(encoding="utf-8") == "isi lama\n"
+    replaced = invoke("export", str(out), "--business", "tokoku", "--force")
+    assert replaced.exit_code == 0, replaced.output
+    assert "Harga kopi" in out.read_text(encoding="utf-8")

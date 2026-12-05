@@ -745,3 +745,59 @@ def test_is_private_or_loopback_host(host: str | None, expected: bool) -> None:
     from ingatan.scope import is_private_or_loopback_host
 
     assert is_private_or_loopback_host(host) is expected
+
+
+# ---- what a project file may choose (a cloned repository can carry one) -------------
+
+
+def test_a_project_file_cannot_choose_a_business_outside_the_home_list(tmp_path: Path) -> None:
+    home = tmp_path / "h"
+    home.mkdir()
+    (home / "config.toml").write_text('allowed_businesses = ["tokoku"]\n', encoding="utf-8")
+    (tmp_path / ".ingatan.toml").write_text('business = "toko-lain"\nagent = "a"\n')
+    with pytest.raises(ConfigError, match="not in allowed_businesses"):
+        resolve_scope(tmp_path, env={"INGATAN_HOME": str(home)})
+    # The environment is the user's own choice and is not limited.
+    env = {"INGATAN_HOME": str(home), "INGATAN_BUSINESS": "toko-lain"}
+    assert resolve_scope(tmp_path, env=env).business == "toko-lain"
+
+
+def test_a_project_file_on_the_home_list_is_accepted(tmp_path: Path) -> None:
+    home = tmp_path / "h"
+    home.mkdir()
+    (home / "config.toml").write_text('allowed_businesses = ["tokoku"]\n', encoding="utf-8")
+    (tmp_path / ".ingatan.toml").write_text(TOML, encoding="utf-8")
+    assert resolve_scope(tmp_path, env={"INGATAN_HOME": str(home)}).business == "tokoku"
+
+
+def test_the_first_use_of_a_project_file_is_reported_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "h"
+    home.mkdir()
+    project = tmp_path / ".ingatan.toml"
+    project.write_text(TOML, encoding="utf-8")
+    env = {"INGATAN_HOME": str(home)}
+
+    resolve_scope(tmp_path, env=env)
+    first = capsys.readouterr().err
+    assert "first use of this file" in first and "'tokoku'" in first
+
+    resolve_scope(tmp_path, env=env)
+    assert capsys.readouterr().err == ""
+
+    project.write_text('business = "toko-b"\nagent = "claude-code"\n', encoding="utf-8")
+    resolve_scope(tmp_path, env=env)
+    changed = capsys.readouterr().err
+    assert "now chooses" in changed and "'toko-b'" in changed
+
+
+def test_names_from_the_environment_are_not_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "h"
+    home.mkdir()
+    (tmp_path / ".ingatan.toml").write_text(TOML, encoding="utf-8")
+    env = {"INGATAN_HOME": str(home), "INGATAN_BUSINESS": "tokoku", "INGATAN_AGENT": "x"}
+    resolve_scope(tmp_path, env=env)
+    assert capsys.readouterr().err == ""

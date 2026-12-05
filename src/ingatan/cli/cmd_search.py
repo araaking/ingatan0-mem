@@ -63,7 +63,7 @@ def recall_command(
     category: Annotated[
         str | None, typer.Option(help="Optional filter: fact, rule, procedure, or preference.")
     ] = None,
-    no_related: Annotated[bool, typer.Option(help="Hide related facts.")] = False,
+    no_related: Annotated[bool, typer.Option("--no-related", help="Hide related facts.")] = False,
     explain: Annotated[
         bool, typer.Option(help="Show each hit's per-signal score breakdown.")
     ] = False,
@@ -154,6 +154,10 @@ def recall_command(
                 typer.echo("")
                 typer.echo(f"--- {safe(note.path)} > {safe(note.heading)}")
                 typer.echo(safe(excerpt, keep_newlines=True))
+            printed = True
+        if not printed:
+            # Without this an empty answer looks the same as a command that did nothing.
+            typer.echo("No matching facts or document excerpts.", err=True)
 
 
 __all__ = ["recall_command"]

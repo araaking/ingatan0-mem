@@ -128,7 +128,11 @@ def capture(
     """Record a turn without ever raising. Returns False (and logs) on any failure."""
     home: Path | None = None
     try:
-        scope = scope_or_none if scope_or_none is not None else resolve_scope()
+        scope = (
+            scope_or_none
+            if scope_or_none is not None
+            else resolve_scope(report_project_choice=False)
+        )
         home = scope.home
         ctx = open_context(scope)
         try:

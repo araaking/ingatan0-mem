@@ -4,7 +4,7 @@ One Ingatan server on a machine you control (a VPS or a home server) serves the 
 to every device and harness you work on. A laptop connects with a URL and a token; it does
 not need the `ingatan` package.
 
-The design is in [HTTP_MODE.md](HTTP_MODE.md) (FR-58). Stdio mode stays the default and is
+The design is in [HTTP_MODE.md](HTTP_MODE.md). Stdio mode stays the default and is
 unchanged: `ingatan serve` with no flag still starts the stdio server.
 
 Marks used below follow the other setup guides: **verified** means a test in this repository
@@ -49,6 +49,12 @@ ingatan serve --http --forwarded-allow-ips 10.0.0.0/8   # trust X-Forwarded-For 
 
 - The MCP endpoint is `/mcp`. `GET /healthz` answers `200 {"status": "ok"}` without a token
   and says nothing else.
+- `/mcp` answers `POST` only (stateless JSON mode). Any other method with a valid token gets
+  `405` with `Allow: POST`; without a token every method gets `401` first.
+- At most 200 connections are served at once, and an idle keep-alive connection is closed
+  after 5 seconds. A reverse proxy in front should also time out slow request headers.
+- A remote client sees a document excerpt's folder and file name (`docs/a.md`), not the full
+  path on the server.
 - The server refuses to start when no token exists. The message names `ingatan token add`.
 - A bind host other than a loopback address prints one warning line to stderr: the traffic is
   not encrypted unless a reverse proxy or a private network is in front.
