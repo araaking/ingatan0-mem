@@ -17,7 +17,13 @@ from typing import Any
 
 from ingatan import db
 from ingatan.errors import ConfigError, ValidationError
-from ingatan.scope._net import is_loopback_host, is_private_or_loopback_host
+from ingatan.scope._net import (
+    Deadline,
+    RedirectRefused,
+    build_opener,
+    is_loopback_host,
+    is_private_or_loopback_host,
+)
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -40,9 +46,12 @@ __all__ = [
     "VISIBLE_SQL_GLOBAL",
     "WINDOWS_DEVICE_NAMES",
     "Context",
+    "Deadline",
     "EmbeddingConfig",
     "LlmConfig",
+    "RedirectRefused",
     "Scope",
+    "build_opener",
     "data_home",
     "db_path",
     "find_config",

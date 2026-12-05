@@ -39,7 +39,15 @@ from ingatan import timeutil
 from ingatan.db import transaction
 from ingatan.errors import IngatanError
 from ingatan.redact import redact
-from ingatan.scope import Context, EmbeddingConfig, is_private_or_loopback_host, validate_api_base
+from ingatan.scope import (
+    Context,
+    Deadline,
+    EmbeddingConfig,
+    RedirectRefused,
+    build_opener,
+    is_private_or_loopback_host,
+    validate_api_base,
+)
 from ingatan.search import local, shared
 
 __all__ = [
@@ -362,46 +370,15 @@ def _validate_remote_url(url: str) -> None:
     )
 
 
-class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
-    """A redirect is an error, never followed.
-
-    urllib would follow it with the same headers, API key included, to an address that
-    `_validate_remote_url` never saw (plain http to a public host, say).
-    """
-
-    # Python 3.10 has no 308 handler: refuse a 308 the same way on every version.
-    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        raise urllib.error.HTTPError(
-            req.full_url,
-            code,
-            f"the embedding endpoint answered with a redirect (HTTP {code}); "
-            "redirects are not followed",
-            headers,
-            fp,
-        )
-
-
-def _open(request: urllib.request.Request, timeout: float) -> Any:
-    """Send `request` without following redirects.
+def _open(request: urllib.request.Request, deadline: Deadline) -> Any:
+    """Send `request` without following redirects, timed by `deadline`.
 
     A loopback or private address (a local Ollama, say) is reached directly: the proxy
     settings of the environment would otherwise send the text to the proxy first.
     """
-    handlers: list[urllib.request.BaseHandler] = [_RefuseRedirects()]
     host = urllib.parse.urlparse(request.full_url).hostname or ""
-    if is_private_or_loopback_host(host):
-        handlers.append(urllib.request.ProxyHandler({}))
-    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
+    opener = build_opener(request.full_url, deadline, skip_proxy=is_private_or_loopback_host(host))
+    return opener.open(request)
 
 
 def _validate_model_name(model_name: str) -> str:
@@ -421,14 +398,17 @@ def _http_post_json(
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
-    with _open(req, timeout=timeout) as resp:
+    with Deadline(timeout) as deadline, _open(req, deadline) as resp:
         try:
             raw = resp.read(_MAX_REMOTE_RESPONSE_BYTES + 1)
         except TypeError:  # test doubles that accept no length argument
             raw = resp.read()
         if len(raw) > _MAX_REMOTE_RESPONSE_BYTES:
             raise IngatanError("Remote embedding endpoint returned an oversized response.")
-    parsed = json.loads(raw.decode("utf-8"))
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except RecursionError as exc:
+        raise ValueError("Remote embedding response is nested too deeply to parse.") from exc
     return parsed if isinstance(parsed, dict) else {}
 
 
@@ -562,6 +542,7 @@ _EMBED_ERRORS = (
     ImportError,
     OSError,
     ValueError,
+    RedirectRefused,
     urllib.error.URLError,
     http.client.HTTPException,
     RuntimeError,

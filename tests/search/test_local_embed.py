@@ -502,3 +502,82 @@ def test_cli_pull_downloads_once_and_says_how_to_switch_it_on(
     unknown = runner.invoke(app, ["embeddings", "pull", "--model", "no/such-model"])
     assert unknown.exit_code == 1
     assert "Unknown local embedding model" in unknown.output
+
+
+def _serve_embed(respond: Any) -> Any:
+    """A loopback HTTP server for a remote embedding endpoint."""
+    from http.server import BaseHTTPRequestHandler
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return None
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            respond(self)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def test_remote_embed_cuts_off_trickle_response_at_total_timeout(
+    make_ctx: Any, insert_fact: Any
+) -> None:
+    def trickle(handler: Any) -> None:
+        handler.send_response(200)
+        handler.send_header("Content-Length", "100000")
+        handler.end_headers()
+        import contextlib
+
+        with contextlib.suppress(OSError):
+            for _ in range(200):
+                handler.wfile.write(b" ")
+                handler.wfile.flush()
+                time.sleep(0.05)
+
+    server, thread = _serve_embed(trickle)
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        cfg = EmbeddingConfig(provider="ollama", model="m", api_base=base, timeout=0.3)
+        started = time.monotonic()
+        vec = embed.embed_text(cfg, "teks uji", is_query=False)
+        assert vec is None
+        assert time.monotonic() - started < 2.0
+        assert embed.last_embed_error() != ""
+        ctx = make_ctx(embeddings=cfg)
+        insert_fact(ctx.business, text="Harga kopi susu Rp 9.000", entities=["kopi susu"])
+        result = embed.embed_text(cfg, "kopi susu", is_query=True)
+        assert result is None
+        from ingatan.search import recall
+
+        assert [h.id for h in recall(ctx, "kopi susu", touch=False).facts] != []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_remote_embed_deeply_nested_json_falls_back_gracefully() -> None:
+    def nested(handler: Any) -> None:
+        body = b"[" * 200_000
+        handler.send_response(200)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    server, thread = _serve_embed(nested)
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        cfg = EmbeddingConfig(provider="ollama", model="m", api_base=base, timeout=5.0)
+        assert embed.embed_text(cfg, "teks uji", is_query=False) is None
+        assert "RecursionError" not in embed.last_embed_error()
+        assert embed.last_embed_error() != ""
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
