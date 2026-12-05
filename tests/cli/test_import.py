@@ -167,3 +167,19 @@ def test_an_import_of_a_retracted_statement_is_counted_as_refused(
     assert done.exit_code == 0, done.output
     assert "Imported 1 fact(s) into tokoku." in done.stdout
     assert "1 refused: retracted before" in done.stdout
+
+
+def test_import_dry_run_counts_retracted_text_with_other_entities_as_withdrawn(
+    cli_ctx: Context, invoke: Invoke, tmp_path: Path
+) -> None:
+    wrong = facts.remember(
+        cli_ctx, "Harga kopi susu Rp 9.000", tier="business", entities=["kopi susu"]
+    )
+    assert wrong.fact_id is not None
+    facts.retract(cli_ctx, wrong.fact_id, "Salah ketik dari daftar harga lama", by_user=True)
+    record = {"text": "Harga kopi susu Rp 9.000", "entities": ["kopi susu", "botol"]}
+    path = write_jsonl(tmp_path / "r.jsonl", [record])
+    preview = invoke("import", str(path), "--dry-run")
+    assert preview.exit_code == 0, preview.output
+    assert "0 new" in preview.stdout
+    assert "1 retracted before (would be refused" in preview.stdout

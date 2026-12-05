@@ -608,6 +608,13 @@ def test_a_part_of_target_must_exist(ctx: Context) -> None:
 # ---- a repeated remember is logged in full, links included -------------------------
 
 
+def test_same_text_with_different_entities_is_not_a_repeat(ctx: Context) -> None:
+    first = facts.remember(ctx, "Diskon 10%", tier="business", entities=["produk-a"])
+    second = facts.remember(ctx, "Diskon 10%", tier="business", entities=["produk-b"])
+    assert first.fact_id is not None and second.fact_id is not None
+    assert first.fact_id != second.fact_id
+
+
 def test_a_repeat_logs_what_it_changed_and_undo_puts_it_back(ctx: Context) -> None:
     fid = facts.remember(ctx, "Ongkir ke Bandung Rp 15.000", tier="business", keywords=["ongkir"])
     assert fid.fact_id is not None

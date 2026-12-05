@@ -239,6 +239,12 @@ def _find_duplicate(
     `state` picks open facts (the default), retracted ones or superseded ones; among
     several matches the most recently written one is returned. The caller's visibility
     applies in every case: another agent's private fact is never found.
+
+    `open` and `superseded` match text + entities + tier + category, so a short generic
+    statement tagged to two different products is not deduplicated into one. `retracted`
+    matches text + tier + category regardless of entities: entity tags are indexing
+    metadata, not truth conditions, and an extracted fact with omitted or extra tags must
+    not resurrect a retracted statement.
     """
     norm_new = normalize_fact_text(clean_text)
     ent_set = {e.casefold() for e in entities}
@@ -259,9 +265,13 @@ def _find_duplicate(
     # below is the real test; the key only narrows it to the rows that can pass.
     rows = conn.execute(f"SELECT * FROM facts WHERE {where} ORDER BY seq DESC", params)
     for row in rows.fetchall():
-        row_ents = {e.casefold() for e in loads_list(str(row["entities"]))}
-        if normalize_fact_text(str(row["text"])) == norm_new and row_ents == ent_set:
-            return row
+        if normalize_fact_text(str(row["text"])) != norm_new:
+            continue
+        if state != "retracted":
+            row_ents = {e.casefold() for e in loads_list(str(row["entities"]))}
+            if row_ents != ent_set:
+                continue
+        return row
     return None
 
 
@@ -276,7 +286,9 @@ def withdrawn_statement(
     """The id of the retracted fact `remember(text, ...)` would be refused for, else None.
 
     For a caller that wants to know before it writes (the dry run of `ingatan import`): the
-    same cleaning of the text, the same match and the same visibility as `remember`.
+    same cleaning of the text, the same match and the same visibility as `remember`. A
+    retracted statement matches on text + tier + category regardless of `entities`,
+    mirroring `remember`'s refusal rule.
     """
     clean_text = _clean_text(text or "")
     if not clean_text:
@@ -368,18 +380,15 @@ def _refresh_duplicate(
                 timeutil.now() + timedelta(days=int(existing["review_interval_days"]))
             )
         old_kw = loads_list(str(existing["keywords"]))
-        old_ent = loads_list(str(existing["entities"]))
         merged_kw = clean_list([*old_kw, *keywords])
-        merged_ent = clean_list([*old_ent, *entities])
         new_pinned = bool(pinned or existing["pinned"])
         conn.execute(
-            "UPDATE facts SET review_after = ?, last_used = ?, keywords = ?, entities = ?, "
+            "UPDATE facts SET review_after = ?, last_used = ?, keywords = ?, "
             "pinned = ? WHERE id = ?",
             (
                 new_review,
                 now,
                 json.dumps(merged_kw, ensure_ascii=False),
-                json.dumps(merged_ent, ensure_ascii=False),
                 1 if new_pinned else 0,
                 fact_id,
             ),
@@ -395,14 +404,12 @@ def _refresh_duplicate(
                 "review_after": existing["review_after"],
                 "pending_proposal": existing["pending_proposal"],
                 "keywords": old_kw,
-                "entities": old_ent,
                 "pinned": bool(existing["pinned"]),
             },
             after={
                 "review_after": new_review,
                 "pending_proposal": existing["pending_proposal"],
                 "keywords": merged_kw,
-                "entities": merged_ent,
                 "pinned": new_pinned,
                 "reason": "dedup: the same text was remembered again",
                 "resolved_conflicts": [],
@@ -447,11 +454,13 @@ def remember(
     saved is linked at once; a proposal carries the links and they are made when it is
     approved, for every target that is still an open fact then.
 
-    A statement that was retracted (the same text, entities, tier and category, in a fact
-    the caller can see) is not saved, as a fact or as a proposal: the result has neither
-    id, names the retracted fact in `similar` and says when and why it was withdrawn. Only
-    the user brings it back, by undoing the retraction. A statement that was superseded is
-    saved as before; the message adds when it was replaced and by which fact.
+    A statement that was retracted (the same text, tier and category, in a fact the caller
+    can see; entity tags do not matter) is not saved, as a fact or as a proposal: the result
+    has neither id, names the retracted fact in `similar` and says when and why it was
+    withdrawn. Only the user brings it back, by undoing the retraction. A statement that
+    was superseded is saved as before; the message adds when it was replaced and by which
+    fact. An open fact that says the same text with the same entities is refreshed, not
+    duplicated: remembered again with different entities it is saved as a new fact.
     """
     if tier not in TIERS:
         raise ValidationError(f"Unknown tier '{tier}'. Use agent, business or global.")
