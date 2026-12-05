@@ -20,7 +20,7 @@ from ingatan.facts.forget import purge_freed_bytes
 from ingatan.facts.retract import apply_retraction
 from ingatan.scope import Context, find_fact
 from ingatan.search import embed as embed_store
-from ingatan.search import similar_facts
+from ingatan.search import similar_facts, similar_facts_after_seq
 
 __all__ = [
     "Proposal",
@@ -140,6 +140,10 @@ def approve(ctx: Context, proposal_id: str) -> str:
 
     # Re-evaluate similar facts against the live store (merging with stored ids),
     # excluding the fact this proposal intentionally supersedes.
+    max_seqs = {
+        c: int(c.execute("SELECT coalesce(max(seq), 0) FROM facts").fetchone()[0])
+        for c in ctx.connections()
+    }
     fresh_similar = [
         h.id
         for h in similar_facts(
@@ -174,6 +178,28 @@ def approve(ctx: Context, proposal_id: str) -> str:
 
     with transaction(ctx.business), transaction(conn):
         _claim(conn, proposal_id)
+        # Rows another process committed between the watermark and this lock: pair them
+        # now, without a model call (the stored vector is reused). A model-suggested
+        # link to one of them is skipped the same way as below.
+        delta = [
+            h.id
+            for h in similar_facts_after_seq(
+                ctx,
+                text,
+                list(proposal.payload.get("entities") or []),
+                list(proposal.payload.get("keywords") or []),
+                min_seq_by_conn=max_seqs,
+                query_vec=vector or [],
+                kind=str(proposal.payload.get("kind") or "volatile"),
+            )
+            if h.id != proposal.supersedes
+        ]
+        if delta:
+            merged_similar = list(dict.fromkeys([*delta, *merged_similar]))
+            if extracted:
+                keep = [(t, r) for t, r in wanted_links if t not in delta]
+                skipped_links.extend(t for t, _r in wanted_links if t in delta)
+                wanted_links = keep
         fields: dict[str, Any] = dict(proposal.payload)
         fields.pop("origin_fact", None)
         fields.pop("links", None)

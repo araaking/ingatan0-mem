@@ -434,12 +434,13 @@ def test_remember_reads_fact_rows_only_through_an_index(ingatan_home: Path) -> N
         assert "refreshed" in dup.message  # found through the text_key index
         assert new.similar  # and the facts that share its entity through the word index
         # Every statement that returns fact rows is driven by an index: an id, the text key,
-        # or the FTS table (whose statements select from facts_fts, not from facts).
+        # the rowid (`f.seq`, the under-lock delta check), or the FTS table (whose statements
+        # select from facts_fts, not from facts).
         # Counting (count(*), GROUP BY) is done inside SQLite and returns no rows of text.
         for sql in seen:
             flat = re.sub(r"\s+", " ", sql)
             if re.match(r"SELECT (f\.)?\* FROM facts\b", flat):
-                assert re.search(r"\bid = |\bid IN \(|\btext_key = ", flat), flat
+                assert re.search(r"\bid = |\bid IN \(|\btext_key = |\bf\.seq >", flat), flat
     finally:
         ctx.close()
 

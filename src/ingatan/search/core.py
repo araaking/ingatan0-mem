@@ -37,6 +37,7 @@ __all__ = [
     "open_conflict_ids",
     "recall",
     "similar_facts",
+    "similar_facts_after_seq",
     "status_of",
 ]
 
@@ -1289,7 +1290,119 @@ def similar_facts(
         if vec and candidates
         else {}
     )
+    return _score_similar_candidates(
+        ctx,
+        text=text,
+        wanted=wanted,
+        generic=generic,
+        generic_words=generic_words,
+        new_tokens=new_tokens,
+        new_res_ids=new_res_ids,
+        candidates=candidates,
+        sem_map=sem_map,
+        profile=profile,
+        skip_linked=skip_linked,
+        exclude_id=exclude_id,
+        kind=kind,
+        limit=limit,
+    )
 
+
+def similar_facts_after_seq(
+    ctx: Context,
+    text: str,
+    entities: Sequence[str],
+    keywords: Sequence[str],
+    *,
+    min_seq_by_conn: Mapping[sqlite3.Connection, int],
+    exclude_id: str | None = None,
+    linked_ids: Sequence[str] = (),
+    query_vec: Sequence[float] | None = None,
+    kind: str = "volatile",
+    limit: int = 3,
+) -> list[FactHit]:
+    """Like `similar_facts`, but restricted to facts written since a snapshot watermark.
+
+    For the concurrency race between `similar_facts` and `create_fact`: a caller captures
+    `SELECT coalesce(max(seq), 0)` per connection before its first check, then runs this
+    under the write lock to catch rows a concurrent process committed in between. It only
+    reads rows with `seq` above the watermark (typically zero), scores them with the exact
+    same predicate as `similar_facts`, and never calls the embedding model: a semantic
+    score, if any, comes from the already-stored vector of the candidate compared against
+    the caller-supplied `query_vec`.
+    """
+    wanted = {e.casefold().strip() for e in entities if e.strip()}
+    cfg = ctx.scope.embeddings
+    profile = embed.similarity_profile(cfg)
+    sem_enabled = embed.is_enabled(cfg)
+    if limit <= 0 or (not wanted and not (sem_enabled and profile.conflict_strict is not None)):
+        return []
+    vec = list(query_vec) if query_vec else []
+
+    now = _now()
+    total = _valid_fact_count(ctx)
+    if total == 0:
+        return []
+    skip_linked = set(linked_ids) | _linked_neighbors(ctx, exclude_id)
+    generic = _generic_entities(ctx, total, now)
+    generic_words = frozenset(w.casefold() for g in generic for w in _WORD.findall(g))
+    new_tokens = extract_content_tokens(text, " ".join(keywords), exclude=generic_words)
+    new_res_ids = extract_resource_ids(text)
+
+    candidates: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
+    for conn in ctx.connections():
+        min_seq = min_seq_by_conn.get(conn, 0)
+        for row in conn.execute(
+            f"SELECT * FROM facts f WHERE f.seq > :min_seq AND {is_valid_sql('f')} "
+            f"AND {ctx.visible_sql(conn, alias='f')}",
+            {"min_seq": min_seq, "now": now, **ctx.params},
+        ):
+            candidates.setdefault(str(row["id"]), (conn, row))
+    sem_map = (
+        embed.fact_similarities(ctx, ((conn, fid) for fid, (conn, _row) in candidates.items()), vec)
+        if vec and candidates
+        else {}
+    )
+    return _score_similar_candidates(
+        ctx,
+        text=text,
+        wanted=wanted,
+        generic=generic,
+        generic_words=generic_words,
+        new_tokens=new_tokens,
+        new_res_ids=new_res_ids,
+        candidates=candidates,
+        sem_map=sem_map,
+        profile=profile,
+        skip_linked=skip_linked,
+        exclude_id=exclude_id,
+        kind=kind,
+        limit=limit,
+    )
+
+
+def _score_similar_candidates(
+    ctx: Context,
+    *,
+    text: str,
+    wanted: set[str],
+    generic: set[str],
+    generic_words: frozenset[str],
+    new_tokens: set[str],
+    new_res_ids: set[str],
+    candidates: dict[str, tuple[sqlite3.Connection, sqlite3.Row]],
+    sem_map: dict[str, float],
+    profile: embed.SimilarityProfile,
+    skip_linked: set[str],
+    exclude_id: str | None,
+    kind: str,
+    limit: int,
+) -> list[FactHit]:
+    """The filtering/scoring predicate shared by `similar_facts` and the delta check.
+
+    Scores each candidate against the new statement, applies the same guards (generic
+    entities, resource ids, dated snapshots) and returns the top `limit` as `FactHit`.
+    """
     scored: list[tuple[float, float, int, int, str, sqlite3.Connection, sqlite3.Row]] = []
     for fid, (conn, row) in candidates.items():
         if fid == exclude_id or fid in skip_linked:

@@ -682,6 +682,89 @@ def test_a_repeat_saved_meanwhile_by_another_process_is_refreshed_not_duplicated
     assert stored.fetchone()[0] == 1
 
 
+def test_conflicting_fact_saved_meanwhile_by_another_process_is_paired_under_lock(
+    make_ctx: MakeContext, ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.facts import create
+
+    other = make_ctx()  # its own connections, like a second process
+    real_similar = create.similar_facts
+    raced: list[bool] = []
+    other_id: list[str] = []
+
+    def similar_then_race(*args: Any, **kwargs: Any) -> Any:
+        # The conflict check runs, then the second process saves its fact before
+        # this process takes the write lock.
+        seen = real_similar(*args, **kwargs)
+        if not raced:
+            raced.append(True)
+            saved = facts.remember(
+                other,
+                "Supplier Budi kirim Selasa",
+                keywords=["supplier"],
+                entities=["Budi"],
+            )
+            assert saved.fact_id is not None
+            other_id.append(saved.fact_id)
+        return seen
+
+    monkeypatch.setattr(create, "similar_facts", similar_then_race)
+    result = facts.remember(
+        ctx, "Supplier Budi kirim Senin", keywords=["supplier"], entities=["Budi"]
+    )
+    assert raced and other_id
+    assert [s["id"] for s in result.similar] == other_id
+    pair = ctx.business.execute("SELECT * FROM conflicts").fetchall()
+    assert len(pair) == 1
+    assert {pair[0]["fact_a"], pair[0]["fact_b"]} == {result.fact_id, other_id[0]}
+
+
+def test_under_lock_delta_conflict_check_never_calls_embedding_model(
+    make_ctx: MakeContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.facts import create
+
+    local = EmbeddingConfig(provider="local")
+    ctx = make_ctx(embeddings=local)
+    other = make_ctx(embeddings=local)  # its own connections, like a second process
+    calls: list[str] = []
+
+    def fake(cfg: EmbeddingConfig, text: str, *, is_query: bool) -> list[float]:
+        # The invariant: no model call inside any SQLite transaction.
+        assert not ctx.business.in_transaction and not ctx.glob.in_transaction
+        assert not other.business.in_transaction and not other.glob.in_transaction
+        calls.append(text)
+        return [1.0, 0.0, 0.0]
+
+    monkeypatch.setattr(embed_store, "_embed_raw", fake)
+    real_similar = create.similar_facts
+    raced: list[bool] = []
+    other_id: list[str] = []
+
+    def similar_then_race(*args: Any, **kwargs: Any) -> Any:
+        seen = real_similar(*args, **kwargs)
+        if not raced:
+            raced.append(True)
+            saved = facts.remember(
+                other,
+                "Supplier Budi kirim Selasa",
+                keywords=["supplier"],
+                entities=["Budi"],
+            )
+            assert saved.fact_id is not None
+            other_id.append(saved.fact_id)
+        return seen
+
+    monkeypatch.setattr(create, "similar_facts", similar_then_race)
+    result = facts.remember(
+        ctx, "Supplier Budi kirim Senin", keywords=["supplier"], entities=["Budi"]
+    )
+    assert raced and other_id
+    assert [s["id"] for s in result.similar] == other_id
+    # Outside the lock only: one vector for each process's fact.
+    assert len(calls) == 2
+
+
 def test_links_made_by_remember_are_named_in_its_entry_and_removed_by_undo(
     ctx: Context,
 ) -> None:
