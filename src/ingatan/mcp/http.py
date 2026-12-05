@@ -160,6 +160,7 @@ class HTTPApp:
         self._last_seen_sig: tuple[int, int, int] | None = None
         self._last_evict_at = 0.0
         self._sweep_wake: asyncio.Event | None = None
+        self._sweep_stopping = False
 
     # ---- lifecycle ---------------------------------------------------------------------
 
@@ -168,12 +169,15 @@ class HTTPApp:
         """Allow scope servers to start; on exit stop them all and close their contexts."""
         self._lock = asyncio.Lock()
         self._sweep_wake = asyncio.Event()
+        self._sweep_stopping = False
         # Fills the vectors of facts saved with `[embeddings] defer`, off the event loop.
         backfill.start_worker()
         sweep = asyncio.create_task(self._sweep_loop())
         try:
             yield
         finally:
+            self._sweep_stopping = True
+            self._sweep_wake.set()
             sweep.cancel()
             await asyncio.gather(sweep, return_exceptions=True)
             backfill.stop_worker()
@@ -458,11 +462,17 @@ class HTTPApp:
         or the process restarts, holding its SQLite handles, WAL locks and memory.
         """
         wake = self._sweep_wake
-        while True:
+        # The loop ends on `_sweep_stopping`, not on cancellation alone: on Python 3.10 a
+        # `wait_for` whose event is set at the moment the task is cancelled returns (or
+        # raises TimeoutError) instead of passing the cancellation on, and the loop would
+        # never end, so `lifespan()` would never exit.
+        while not self._sweep_stopping:
             if wake is not None:
                 with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
                     await asyncio.wait_for(wake.wait(), timeout=self.EVICT_INTERVAL_SECONDS)
                 wake.clear()
+                if self._sweep_stopping:
+                    break
             else:  # pragma: no cover - lifespan always creates the event
                 await asyncio.sleep(self.EVICT_INTERVAL_SECONDS)
             try:
