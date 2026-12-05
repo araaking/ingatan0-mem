@@ -8,8 +8,9 @@ import re
 import sqlite3
 import sys
 import threading
+import time
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -61,6 +62,7 @@ __all__ = [
     "load_embeddings",
     "load_home_config",
     "open_context",
+    "open_context_with_retry",
     "parse_bool",
     "parse_embeddings",
     "parse_episode_share",
@@ -947,6 +949,29 @@ def open_context(scope: Scope) -> Context:
         business.close()
         raise
     return Context(scope, business, glob)
+
+
+def open_context_with_retry(
+    scope: Scope,
+    *,
+    attempts: int = 40,
+    delay: float = 0.25,
+    opener: Callable[[Scope], Context] | None = None,
+) -> Context:
+    """`open_context`, retried while another process is creating the same database files.
+
+    `db.connect` retries the WAL pragma itself, so this is a second line of defence for any
+    other "locked" error while another server is creating the same database files.
+    """
+    open_it = opener or open_context
+    for attempt in range(attempts):
+        try:
+            return open_it(scope)
+        except sqlite3.OperationalError as exc:
+            if attempt == attempts - 1 or not any(w in str(exc) for w in ("locked", "busy")):
+                raise
+            time.sleep(delay)
+    raise AssertionError("unreachable")
 
 
 def find_fact(ctx: Context, fact_id: str) -> tuple[sqlite3.Connection, sqlite3.Row] | None:
