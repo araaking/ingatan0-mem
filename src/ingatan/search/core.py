@@ -525,13 +525,18 @@ def _row_blob(row: sqlite3.Row) -> str:
 
 
 def _term_coverage(
-    blob: str, terms: Sequence[str], extra: Sequence[str]
+    blob: str,
+    terms: Sequence[str],
+    extra: Sequence[str],
+    *,
+    words: set[str] | None = None,
 ) -> tuple[int, int, set[int]]:
     """Return `(exact_hits, root_only_hits, matched_indices)` for `terms` against `blob`.
 
     `blob` is folded with `_fold`; so is each term here, as the word index folds both.
     """
-    words = {w.casefold() for w in _WORD.findall(blob)}
+    if words is None:
+        words = {w.casefold() for w in _WORD.findall(blob)}
     exact_hits = 0
     root_hits = 0
     matched: set[int] = set()
@@ -554,9 +559,15 @@ def _term_coverage(
     return exact_hits, root_hits, matched
 
 
-def _matched_term_count(blob: str, terms: Sequence[str], extra: Sequence[str]) -> int:
+def _matched_term_count(
+    blob: str,
+    terms: Sequence[str],
+    extra: Sequence[str],
+    *,
+    words: set[str] | None = None,
+) -> int:
     """Count distinct query tokens matched in `blob` (exact word or trigram/root substring)."""
-    exact_hits, root_hits, _ = _term_coverage(blob, terms, extra)
+    exact_hits, root_hits, _ = _term_coverage(blob, terms, extra, words=words)
     return exact_hits + root_hits
 
 
@@ -778,12 +789,15 @@ def recall(
     # Precompute query-term coverage against every candidate once (used for ranking & noise gate).
     target_terms = non_noise or tokens
     blobs: dict[str, str] = {}
+    word_sets: dict[str, set[str]] = {}
     specific_counts: dict[str, int] = {}
     matched_indices_by_fact: dict[str, set[int]] = {}
     for fact_id, cand in pool.items():
         blob = _row_blob(cand.row)
         blobs[fact_id] = blob
-        exact_spec, root_spec, matched_idx = _term_coverage(blob, target_terms, extra)
+        words = {w.casefold() for w in _WORD.findall(blob)}
+        word_sets[fact_id] = words
+        exact_spec, root_spec, matched_idx = _term_coverage(blob, target_terms, extra, words=words)
         specific_counts[fact_id] = exact_spec + root_spec
         matched_indices_by_fact[fact_id] = matched_idx
         if target_terms:
@@ -791,19 +805,23 @@ def recall(
             scores[fact_id] += COVERAGE_WEIGHT * cov / (RRF_K + 1)
 
     # Filter out noise-only hits on multi-term queries (preserving semantic & alias hits).
+    # This check is lazy: a fact a strong signal already keeps is never re-tokenized.
     if pool and len(tokens) >= 3 and non_noise:
         kept: dict[str, _Candidate] = {}
+        # The (maybe narrower) noise-free term list, shared with the precompute pass.
+        same_terms = len(target_terms) == len(tokens)
         for fact_id, cand in pool.items():
-            specific_hits = specific_counts[fact_id]
-            all_hits = _matched_term_count(blobs[fact_id], tokens, extra)
             if (
-                specific_hits >= 1
-                or all_hits >= 2
+                specific_counts[fact_id] >= 1
                 or fact_id in entity_counts
                 or fact_id in phrase_bm
                 or fact_id in sem_scores
                 or fact_id in alias_word_bm
                 or fact_id in alias_tri_bm
+            ) or (
+                not same_terms
+                and _matched_term_count(blobs[fact_id], tokens, extra, words=word_sets[fact_id])
+                >= 2
             ):
                 kept[fact_id] = cand
         pool = kept

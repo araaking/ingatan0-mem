@@ -434,3 +434,35 @@ def test_a_local_endpoint_is_reached_directly_not_through_a_proxy(
     assert embed.embed_text(cfg, "harga kopi") is not None
     assert len(endpoint_seen) == 1
     assert proxy_seen == []
+
+
+def test_noise_gate_does_not_recompute_coverage_when_specific_hit_exists(
+    ctx: Context, insert_fact: InsertFact, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.search import core
+
+    insert_fact(ctx.business, text="Harga kopi susu Rp 9.000 per botol.")
+    insert_fact(ctx.business, text="Harga kopi susu Rp 8.500 per botol.")
+    insert_fact(ctx.business, text="Kopi susu diskon 10 persen.")
+    calls: list[str] = []
+    real = core._term_coverage
+
+    def spy(blob: str, terms: Any, extra: Any, **kw: Any) -> Any:
+        calls.append(blob)
+        return real(blob, terms, extra, **kw)
+
+    monkeypatch.setattr(core, "_term_coverage", spy)
+    hits = search.recall(ctx, "harga kopi susu", notes_limit=0, touch=False).facts
+    assert len(hits) == 3
+    # One coverage pass per candidate (precompute), not a second one in the noise gate.
+    assert len(calls) == 3
+
+
+def test_noise_gate_with_a_noise_token_keeps_specific_hits(
+    ctx: Context, insert_fact: InsertFact
+) -> None:
+    insert_fact(ctx.business, text="Harga kopi susu Rp 9.000 per botol.")
+    insert_fact(ctx.business, text="Catatan rapat umum tiap Jumat.")
+    hits = search.recall(ctx, "kopi susu data", notes_limit=0, touch=False).facts
+    assert [h.id for h in hits] == [hits[0].id]
+    assert hits[0].text.startswith("Harga kopi susu")
