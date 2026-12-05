@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import sqlite3
@@ -207,6 +208,32 @@ def _mark_episode(ctx: Context, episode: int | None) -> None:
 
 def _similar_view(hits: Sequence[FactHit]) -> list[dict[str, str]]:
     return [{"id": h.id, "text": h.text, "status": h.status} for h in hits]
+
+
+def _find_withdrawn(
+    ctx: Context,
+    conn: sqlite3.Connection,
+    *,
+    tier: str,
+    category: str,
+    clean_text: str,
+    entities: list[str],
+) -> sqlite3.Row | None:
+    """The retracted tombstone `remember` would be refused for, else None.
+
+    Pure lookup: it takes no lock and marks no episode, so a caller holding only the
+    `global.db` lock never nests the `business.db` lock inside it. Match is text + tier
+    + category regardless of entities (see `_find_duplicate`).
+    """
+    return _find_duplicate(
+        ctx,
+        conn,
+        tier=tier,
+        category=category,
+        clean_text=clean_text,
+        entities=entities,
+        state="retracted",
+    )
 
 
 # Which rows `_find_duplicate` looks among. `open` is the repeat check of `remember`;
@@ -525,14 +552,13 @@ def remember(
     check_repeat = dedup and not needs_approval and resolved_valid_from is None
 
     def withdrawn() -> RememberResult | None:
-        tombstone = _find_duplicate(
+        tombstone = _find_withdrawn(
             ctx,
             conn,
             tier=tier,
             category=category,
             clean_text=clean_text,
             entities=entity_list,
-            state="retracted",
         )
         if tombstone is None:
             return None
@@ -721,31 +747,53 @@ def remember(
                 )
         return RememberResult(fact_id, None, _similar_view(similar), f"Saved as {fact_id}." + note)
 
-    with transaction(ctx.business), transaction(conn):
-        refused = withdrawn()
-        if refused is not None:
-            return refused
-        proposal_id = insert_proposal(
-            conn, ctx, tier=tier, payload=content, similar=similar_ids, supersedes=None
-        )
-        audit.write(
+    refused: RememberResult | None = None
+    proposal_id = ""
+    with contextlib.ExitStack() as stack:
+        # Only the proposal's own file is locked. A `global` proposal writes to `global.db`
+        # alone, so `business.db` is not locked for it; the business lock is taken only
+        # when the target file is the business file itself.
+        if conn is ctx.business:
+            stack.enter_context(transaction(ctx.business))
+        stack.enter_context(transaction(conn))
+        tombstone = _find_withdrawn(
+            ctx,
             conn,
-            agent=ctx.scope.agent,
-            op="propose",
-            fact_id=proposal_id,
             tier=tier,
-            owner=ctx.scope.agent,
-            before=None,
-            after={
-                "id": proposal_id,
-                "status": "pending",
-                "supersedes": None,
-                "similar": similar_ids,
-                "payload": content,
-            },
+            category=category,
+            clean_text=clean_text,
+            entities=entity_list,
         )
-        if mark_episode and conn is ctx.business:
+        if tombstone is not None:
+            if conn is ctx.business and mark_episode:
+                _mark_episode(ctx, episode)
+            refused = _withdrawn_result(tombstone)
+        else:
+            proposal_id = insert_proposal(
+                conn, ctx, tier=tier, payload=content, similar=similar_ids, supersedes=None
+            )
+            audit.write(
+                conn,
+                agent=ctx.scope.agent,
+                op="propose",
+                fact_id=proposal_id,
+                tier=tier,
+                owner=ctx.scope.agent,
+                before=None,
+                after={
+                    "id": proposal_id,
+                    "status": "pending",
+                    "supersedes": None,
+                    "similar": similar_ids,
+                    "payload": content,
+                },
+            )
+            if conn is ctx.business and mark_episode:
+                _mark_episode(ctx, episode)
+    if refused is not None:
+        if conn is not ctx.business and mark_episode:
             _mark_episode(ctx, episode)
+        return refused
     if mark_episode and conn is not ctx.business:
         _mark_episode(ctx, episode)
     return RememberResult(

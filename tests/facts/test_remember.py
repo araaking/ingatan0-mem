@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Callable
 from typing import Any
 
@@ -9,7 +10,7 @@ import pytest
 from ingatan import audit, episodes, facts, proposals, search
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.redact import MARKER
-from ingatan.scope import Context, EmbeddingConfig
+from ingatan.scope import Context, EmbeddingConfig, db_path
 from ingatan.search import embed as embed_store
 
 MakeContext = Callable[..., Context]
@@ -832,3 +833,33 @@ def test_a_proposal_payload_holds_the_cleaned_text(approval_ctx: Context) -> Non
     pending = proposals.pending(approval_ctx)[0]
     assert pending.text == "Diskon[8m rahasia 10%"
     assert pending.payload["keywords"] == ["diskon"]
+
+
+def test_global_proposal_does_not_lock_business_db(ctx: Context) -> None:
+    other = sqlite3.connect(str(db_path(ctx.scope.home, ctx.scope.business)))
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        result = facts.remember(ctx, "Aturan global baru", tier="global", as_proposal=True)
+    finally:
+        other.close()
+    assert result.proposal_id is not None
+    assert count(ctx.glob, "proposals") == 1
+
+
+def test_global_proposal_retracted_marks_episode_cleanly(ctx: Context) -> None:
+    saved = facts.remember(ctx, "Harga grosir kopi susu literan Rp 85.000 per botol", tier="global")
+    assert saved.fact_id is not None
+    facts.retract(ctx, saved.fact_id, "Pemilik bilang daftar harga PDF bulan lalu salah cetak")
+    episode = episodes.record(
+        ctx, "Harga grosir kopi susu literan Rp 85.000 per botol.", "Dicatat."
+    )
+    result = facts.remember(
+        ctx,
+        "Harga grosir kopi susu literan Rp 85.000 per botol",
+        tier="global",
+        as_proposal=True,
+        episode=episode,
+    )
+    assert result.proposal_id is None
+    row = ctx.business.execute("SELECT status FROM episodes WHERE id = ?", (episode,)).fetchone()
+    assert row["status"] == "processed"
