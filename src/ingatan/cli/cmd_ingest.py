@@ -1,0 +1,624 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+
+from ingatan import extract as extraction
+from ingatan import facts, search, timeutil
+from ingatan import ingest as ingest_store
+from ingatan.cli._shared import (
+    AgentOption,
+    BusinessOption,
+    app,
+    cli_command,
+)
+from ingatan.cli.conflicts import (
+    scan_conflicts,
+)
+from ingatan.cli.render import one_line, shorten
+from ingatan.db import fact_text_key, normalize_fact_text
+from ingatan.errors import IngatanError, NotFoundError, ValidationError
+from ingatan.facts._util import clean_list, fact_dict, is_closed, loads_list, now_iso
+from ingatan.facts.create import (
+    KINDS,
+    MAX_FACT_CHARS,
+    MAX_FIELD_CHARS,
+    MAX_FIELDS_PER_CALL,
+    TIERS,
+)
+from ingatan.redact import redact
+from ingatan.scope import (
+    Context,
+    Scope,
+    find_fact,
+    open_context,
+    validate_business,
+)
+
+
+def _open(agent: str | None = None, business: str | None = None) -> Any:  # pyright: ignore[reportMissingParameterType]
+    from ingatan.cli import commands
+
+    return commands._open(agent, business)
+
+
+def _is_interactive() -> bool:
+    from ingatan.cli import commands
+
+    return commands._is_interactive()
+
+
+# ---- ingest, import, move, conflicts, hook -------------------------------------------
+
+
+# ---- extract --------------------------------------------------------------------------
+
+
+@app.command()
+@cli_command
+def extract(
+    limit: Annotated[
+        int, typer.Option("--limit", min=1, help="How many pending episodes to read.")
+    ] = 10,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Show what would be proposed and write nothing."),
+    ] = False,
+    documents: Annotated[
+        bool,
+        typer.Option(
+            "--documents", help="Read ingested notes that were not read yet, not episodes."
+        ),
+    ] = False,
+    retry_failed: Annotated[
+        bool,
+        typer.Option(
+            "--retry-failed",
+            help="Also read the texts that were left out after repeated failed readings.",
+        ),
+    ] = False,
+    agent: AgentOption = None,
+    business: BusinessOption = None,
+) -> None:
+    """Let the configured model read captured conversations and propose facts (optional).
+
+    Off by default: it needs `[llm] provider` and `model` (an Ollama model, or any
+    OpenAI-compatible endpoint). The model reads this agent's pending episodes (or, with
+    --documents, the ingested notes it has not read), and what it finds goes to the proposal
+    queue, marked with the model's name. Nothing becomes a fact until you approve it with
+    `ingatan proposals approve`.
+    """
+    with _open(agent, business) as ctx:
+        report = extraction.extract_pending(
+            ctx, limit=limit, dry_run=dry_run, documents=documents, retry_failed=retry_failed
+        )
+    verb = "would be proposed" if dry_run else "proposed"
+    read = report.notes_read if documents else report.episodes_read
+    what = "note(s)" if documents else "episode(s)"
+    typer.echo(
+        f"Read {read} {what} with {report.model}: "
+        f"{report.proposed} fact(s) {verb}, {report.rejected} dropped, "
+        f"{report.known} already known, {report.errors} failed."
+    )
+    if report.withdrawn:
+        typer.echo(f"{report.withdrawn} retracted before (skipped)")
+    for text in report.texts:
+        typer.echo(f"  {'would propose' if dry_run else 'proposed'}: {shorten(text, 100)}")
+    if report.errors:
+        typer.echo(f"ingatan: the model failed on a text: {one_line(report.last_error)}", err=True)
+    if report.proposed and not dry_run:
+        typer.echo(
+            "Nothing is a fact yet. Review with `ingatan proposals list`, then "
+            "`ingatan proposals approve <id>` or `reject <id>`."
+        )
+    if report.left_out:
+        again = "ingatan extract --documents" if documents else "ingatan extract"
+        typer.echo(
+            f"{report.left_out} {what} left out after {extraction.MAX_READ_FAILURES} failed "
+            f"readings. `{again} --retry-failed` reads them again."
+        )
+    if report.unreachable:
+        typer.echo(
+            f"ingatan: stopped after {extraction.MAX_UNREACHABLE} calls in a row without an "
+            "answer. A call that timed out counts as a failed reading of its text; a model "
+            "that could not be reached is held against no text. Run it again when it answers.",
+            err=True,
+        )
+    if report.unreachable or (report.errors and report.errors == read):
+        raise typer.Exit(1)
+
+
+@app.command()
+@cli_command
+def ingest(
+    path: Annotated[Path, typer.Argument(help="A Markdown file or a folder.")],
+    business: BusinessOption = None,
+    agent: AgentOption = None,
+) -> None:
+    """Read Markdown documents into searchable notes.
+
+    Links to files outside the folder are not followed. One run writes at most
+    1,000 changed files; run it again to go on with the rest.
+    """
+    if not path.exists():
+        raise NotFoundError(f"No such file or folder: {path}")
+    with _open(agent, business) as ctx:
+        report = ingest_store.ingest_path(ctx, path)
+    typer.echo(
+        f"Files: {report.files}  created: {report.created}  "
+        f"replaced: {report.replaced}  skipped: {len(report.skipped)}"
+    )
+    for item in report.skipped:
+        typer.echo(f"  skipped: {one_line(str(item))}")
+    if report.not_read:
+        typer.echo(
+            f"ingatan: {report.not_read} file(s) were not read: one run writes at most "
+            f"{ingest_store.MAX_INGEST_FILES} files. Run the same command again to go on.",
+            err=True,
+        )
+
+
+def _load_import_records(path: Path) -> list[dict[str, Any]]:
+    try:
+        raw = path.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValidationError(f"Cannot read {path}: {exc}") from exc
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise ValidationError(f"{path} is not valid JSON: {exc}") from exc
+        if not isinstance(data, list):
+            raise ValidationError(f"{path} must contain a JSON array or JSONL lines.")
+        out: list[dict[str, Any]] = []
+        for idx, item in enumerate(data, start=1):  # pyright: ignore[reportUnknownVariableType]
+            if not isinstance(item, dict):
+                raise ValidationError(f"{path} item #{idx} must be a JSON object.")
+            out.append(item)  # pyright: ignore[reportUnknownArgumentType]
+        return out
+    records: list[dict[str, Any]] = []
+    for line_no, line in enumerate(raw.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped)
+        except ValueError as exc:
+            raise ValidationError(f"{path}:{line_no} is not valid JSON: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise ValidationError(f"{path}:{line_no} must be a JSON object.")
+        records.append(obj)  # pyright: ignore[reportUnknownArgumentType]
+    return records
+
+
+@dataclass(frozen=True)
+class _ImportRecord:
+    """One record of an import file, checked, in the form `facts.remember` takes it."""
+
+    index: int
+    text: str
+    clean_text: str
+    tier: str
+    kind: str | None
+    category: str
+    pinned: bool
+    dedup: bool
+    keywords: list[str]
+    entities: list[str]
+    review_after: str | None
+    valid_from: str | None
+    source: dict[str, Any]
+    related_to: list[str]
+    part_of: list[str]
+
+
+def _record_flag(rec: dict[str, Any], name: str, default: bool, idx: int) -> bool:
+    value = rec.get(name)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    raise ValidationError(f"Record #{idx}: `{name}` must be true or false.")
+
+
+def _record_list(rec: dict[str, Any], label: str, idx: int) -> list[str]:
+    value = rec.get(label)
+    if value is None:
+        return []
+    if not isinstance(value, (str, list, tuple)):
+        raise ValidationError(f"Record #{idx}: `{label}` must be a string or list.")
+    items: list[Any] = [value] if isinstance(value, str) else list(value)  # pyright: ignore[reportUnknownArgumentType]
+    if len(items) > MAX_FIELDS_PER_CALL:
+        raise ValidationError(f"Record #{idx}: too many {label} (max {MAX_FIELDS_PER_CALL}).")
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, bool) or not isinstance(item, (str, int, float)):
+            raise ValidationError(f"Record #{idx}: `{label}` entries must be text.")
+        if len(str(item)) > MAX_FIELD_CHARS:
+            raise ValidationError(
+                f"Record #{idx}: a {label} entry exceeds {MAX_FIELD_CHARS} characters."
+            )
+        out.append(str(item))
+    return out
+
+
+def _record_date(value: Any, name: str, idx: int) -> str | None:
+    """A date or ISO timestamp in the stored form, or None when the field is empty."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str):
+        raise ValidationError(
+            f"Record #{idx}: `{name}` must be a date (YYYY-MM-DD) or an ISO timestamp, as text."
+        )
+    try:
+        return timeutil.normalize(value.strip())
+    except ValidationError as exc:
+        raise ValidationError(f"Record #{idx}: `{name}`: {exc.message}") from exc
+
+
+def _validate_import_records(
+    ctx: Context, records: list[dict[str, Any]], default_tier: str
+) -> list[_ImportRecord]:
+    """Check every record before anything is written, and put each in the exact form
+    `facts.remember` takes: what passes here cannot be refused there for its fields."""
+    if default_tier not in TIERS:
+        raise ValidationError(
+            f"Unknown default tier '{default_tier}'. Use agent, business or global."
+        )
+    prepared: list[_ImportRecord] = []
+    for idx, rec in enumerate(records, start=1):
+        raw_val = rec.get("text")
+        if raw_val is not None and not isinstance(raw_val, str):
+            raise ValidationError(f"Record #{idx}: `text` must be a string.")
+        raw_text = str(raw_val or "").strip()
+        if not raw_text:
+            raise ValidationError(f"Record #{idx} has empty `text`.")
+        clean_text = redact(raw_text).strip()
+        if not clean_text:
+            raise ValidationError(f"Record #{idx} has empty `text`.")
+        if len(clean_text) > MAX_FACT_CHARS:
+            raise ValidationError(
+                f"Record #{idx}: fact text is too long ({len(clean_text)} chars; "
+                f"max {MAX_FACT_CHARS})."
+            )
+        tier = rec.get("tier") or default_tier
+        if tier not in TIERS:
+            raise ValidationError(f"Record #{idx}: unknown tier '{tier}'.")
+        kind = rec.get("kind")
+        if kind is not None and kind not in KINDS:
+            raise ValidationError(f"Record #{idx}: unknown kind '{kind}'.")
+        category = rec.get("category") or "fact"
+        if category not in search.CATEGORIES:
+            raise ValidationError(f"Record #{idx}: unknown category '{category}'.")
+        keywords = _record_list(rec, "keywords", idx)
+        entities = _record_list(rec, "entities", idx)
+        relations: dict[str, list[str]] = {}
+        for rel_label in ("related_to", "part_of"):
+            rel_val = rec.get(rel_label)
+            relations[rel_label] = []
+            if rel_val is None:
+                continue
+            if not isinstance(rel_val, (list, tuple)):
+                raise ValidationError(f"Record #{idx}: `{rel_label}` must be a list of fact ids.")
+            for target_id in rel_val:  # pyright: ignore[reportUnknownVariableType]
+                if not isinstance(target_id, str):
+                    raise ValidationError(
+                        f"Record #{idx}: `{rel_label}` entries must be fact id strings."
+                    )
+                tid = target_id.strip()
+                if not tid:
+                    continue
+                if find_fact(ctx, tid) is None:
+                    raise NotFoundError(f"Record #{idx}: no related fact {tid}.")
+                relations[rel_label].append(tid)
+        src = rec.get("source")
+        if src is not None and not isinstance(src, (dict, str)):
+            raise ValidationError(f"Record #{idx}: `source` must be a string or object.")
+        source_dict: dict[str, Any] = (
+            dict(src)  # pyright: ignore[reportUnknownArgumentType]
+            if isinstance(src, dict)
+            else ({"document": src} if isinstance(src, str) and src else {})
+        )
+        record_date = rec.get("date")
+        if record_date is not None and not isinstance(record_date, str):
+            _record_date(record_date, "date", idx)  # raises: a date is written as text
+        raw_date = record_date or source_dict.get("date")
+        date = _record_date(raw_date, "date", idx) if isinstance(raw_date, str) else None
+        if date is not None and isinstance(raw_date, str):
+            source_dict["date"] = raw_date.strip()
+        valid_from = _record_date(rec.get("valid_from"), "valid_from", idx) or date
+        prepared.append(
+            _ImportRecord(
+                index=idx,
+                text=raw_text,
+                clean_text=clean_text,
+                tier=str(tier),
+                kind=None if kind is None else str(kind),
+                category=str(category),
+                pinned=_record_flag(rec, "pinned", False, idx),
+                dedup=_record_flag(rec, "dedup", True, idx),
+                keywords=keywords,
+                entities=entities,
+                review_after=_record_date(rec.get("review_after"), "review_after", idx),
+                valid_from=valid_from,
+                source=source_dict,
+                related_to=relations["related_to"],
+                part_of=relations["part_of"],
+            )
+        )
+    return prepared
+
+
+def _same_fact_exists(ctx: Context, rec: _ImportRecord, *, dated: bool) -> bool:
+    """Whether an open fact says what `rec` says, word for word, with the same entities.
+
+    `dated`: also with the same `valid_from`, and still open whether or not that date has
+    come. A dated record is never refreshed by `remember`, so this is what keeps a second
+    run of the same file from writing it twice.
+    """
+    conn = ctx.conn_for_tier(rec.tier)
+    if dated:
+        open_sql = "valid_from = :vf AND (valid_to IS NULL OR valid_to > :now) "
+        open_sql += "AND superseded_by IS NULL"
+    else:
+        open_sql = search.is_valid_sql()
+    where = (
+        f"text_key = :key AND tier = :tier AND category = :cat AND {open_sql} "
+        f"AND {ctx.visible_sql(conn)}"
+    )
+    if rec.tier == "agent":
+        where += " AND agent = :agent"
+    ent_set = {e.casefold() for e in clean_list(rec.entities)}
+    norm = normalize_fact_text(rec.clean_text)
+    params = {
+        "key": fact_text_key(rec.clean_text),
+        "tier": rec.tier,
+        "cat": rec.category,
+        "vf": rec.valid_from,
+        "now": now_iso(),
+        **ctx.params,
+    }
+    for existing in conn.execute(f"SELECT text, entities FROM facts WHERE {where}", params):
+        existing_ents = {e.casefold() for e in loads_list(str(existing["entities"]))}
+        if normalize_fact_text(str(existing["text"])) == norm and existing_ents == ent_set:
+            return True
+    return False
+
+
+def _same_proposal_pending(ctx: Context, rec: _ImportRecord) -> bool:
+    conn = ctx.conn_for_tier(rec.tier)
+    row = conn.execute(
+        "SELECT 1 FROM proposals WHERE status = 'pending' AND tier = :tier "
+        "AND json_extract(payload, '$.text') = :text "
+        "AND coalesce(json_extract(payload, '$.valid_from'), '') = :vf LIMIT 1",
+        {"tier": rec.tier, "text": rec.clean_text, "vf": rec.valid_from or ""},
+    ).fetchone()
+    return row is not None
+
+
+def _already_imported(ctx: Context, rec: _ImportRecord) -> bool:
+    """Whether `rec` is in the store already in a form `remember` would not notice: a dated
+    fact (never refreshed) or a pending proposal (never compared). An undated repeat is
+    `remember`'s to refresh."""
+    if not rec.dedup:
+        return False
+    if rec.tier != "agent" and ctx.scope.require_approval:
+        return _same_proposal_pending(ctx, rec)
+    return rec.valid_from is not None and _same_fact_exists(ctx, rec, dated=True)
+
+
+def _import_outcome(ctx: Context, rec: _ImportRecord) -> str:
+    """What importing `rec` would do: `skip`, `withdrawn`, `propose`, `refresh` or `create`."""
+    if _already_imported(ctx, rec):
+        return "skip"
+    if (
+        facts.withdrawn_statement(
+            ctx, rec.text, tier=rec.tier, category=rec.category, entities=rec.entities
+        )
+        is not None
+    ):
+        return "withdrawn"
+    if rec.tier != "agent" and ctx.scope.require_approval:
+        return "propose"
+    if rec.dedup and rec.valid_from is None and _same_fact_exists(ctx, rec, dated=False):
+        return "refresh"
+    return "create"
+
+
+@app.command("import")
+@cli_command
+def import_facts(
+    path: Annotated[Path, typer.Argument(help="JSONL or JSON array file of facts to import.")],
+    default_tier: Annotated[
+        str, typer.Option("--tier", help="Default tier when a record omits `tier`.")
+    ] = "business",
+    scan: Annotated[
+        bool,
+        typer.Option(
+            "--scan-conflicts", help="Scan for conflicts across imported facts at the end."
+        ),
+    ] = False,
+    check_conflicts: Annotated[
+        bool,
+        typer.Option("--check-conflicts/--no-check-conflicts", help="Check conflicts per item."),
+    ] = True,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Validate records and preview counts without writing."),
+    ] = False,
+    business: BusinessOption = None,
+    agent: AgentOption = None,
+) -> None:
+    """Bulk-import facts from a JSONL or JSON file, preserving original dates.
+
+    Every record is checked before anything is written. A record that is already in the
+    store (the same text, entities and date, or the same pending proposal) is not written
+    again, so a run that stopped part way can simply be repeated.
+    """
+    if not path.is_file():
+        raise NotFoundError(f"No such file: {path}")
+    records = _load_import_records(path)
+    if not records:
+        typer.echo("No records to import.")
+        return
+    with _open(agent, business) as ctx:
+        prepared = _validate_import_records(ctx, records, default_tier)
+        if dry_run:
+            outcomes = [_import_outcome(ctx, rec) for rec in prepared]
+            summary = (
+                f"Dry run ({ctx.scope.business}): {len(records)} record(s) valid — "
+                f"{outcomes.count('create')} new, "
+                f"{outcomes.count('refresh')} exact duplicate(s) to refresh, "
+                f"{outcomes.count('propose')} proposal(s)"
+            )
+            if outcomes.count("skip"):
+                summary += f", {outcomes.count('skip')} already imported (skipped)"
+            if outcomes.count("withdrawn"):
+                summary += (
+                    f", {outcomes.count('withdrawn')} retracted before (would be refused, "
+                    "see `ingatan history`)"
+                )
+            typer.echo(summary + ".")
+            return
+
+        imported = refreshed = proposed = skipped = withdrawn = 0
+
+        def details() -> str:
+            parts = [
+                f"{count} {label}"
+                for count, label in (
+                    (refreshed, "refreshed"),
+                    (proposed, "queued as proposal(s)"),
+                    (skipped, "already imported (skipped)"),
+                    (withdrawn, "refused: retracted before, see `ingatan history`"),
+                )
+                if count
+            ]
+            return f" ({', '.join(parts)})" if parts else ""
+
+        for rec in prepared:
+            try:
+                if _already_imported(ctx, rec):
+                    skipped += 1
+                    continue
+                res = facts.remember(
+                    ctx,
+                    rec.text,
+                    keywords=rec.keywords,
+                    entities=rec.entities,
+                    tier=rec.tier,
+                    kind=rec.kind,
+                    category=rec.category,
+                    pinned=rec.pinned,
+                    review_after=rec.review_after,
+                    source=rec.source or None,
+                    valid_from=rec.valid_from,
+                    check_conflicts=check_conflicts and not scan,
+                    related_to=rec.related_to,
+                    part_of=rec.part_of,
+                    dedup=rec.dedup,
+                )
+            except Exception as exc:
+                message = exc.message if isinstance(exc, IngatanError) else f"{exc}"
+                written = imported + refreshed + proposed
+                typer.echo(
+                    f"ingatan: record #{rec.index} was not imported: {one_line(message)}", err=True
+                )
+                typer.echo(
+                    f"ingatan: {written} record(s) before it were written and stay in "
+                    f"{ctx.scope.business}{details()}. Fix the record and run the same import "
+                    "again: a record that is already there is not written twice "
+                    '(unless it says "dedup": false).',
+                    err=True,
+                )
+                raise typer.Exit(1) from exc
+            if res.proposal_id is not None:
+                proposed += 1
+            elif res.fact_id is None:
+                # Not saved: the statement was retracted before (`remember` said so).
+                withdrawn += 1
+            elif "(refreshed)" in res.message:
+                refreshed += 1
+            else:
+                imported += 1
+        total = imported + refreshed + proposed
+        typer.echo(f"Imported {total} fact(s) into {ctx.scope.business}.{details()}")
+        if scan:
+            res_scan = scan_conflicts(ctx)
+            typer.echo(
+                f"Conflict scan: scanned {res_scan.facts_scanned} fact(s), "
+                f"recorded {res_scan.pairs_recorded} new conflict pair(s)."
+            )
+
+
+@app.command()
+@cli_command
+def move(
+    fact_id: Annotated[str, typer.Argument(help="Fact id to move.")],
+    to_business: Annotated[str, typer.Option("--to", help="Destination business name.")],
+    tier: Annotated[
+        str | None, typer.Option("--tier", help="Destination tier (default: keep original tier).")
+    ] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
+    business: BusinessOption = None,
+    agent: AgentOption = None,
+) -> None:
+    """Move a misplaced fact from one business database to another."""
+    dest_name = validate_business(to_business)
+    with _open(agent, business) as src_ctx:
+        if dest_name == src_ctx.scope.business:
+            raise ValidationError(f"Source and destination business are both '{dest_name}'.")
+        found = find_fact(src_ctx, fact_id)
+        if found is None:
+            raise NotFoundError(f"No fact {fact_id}.")
+        row = found[1]
+        if row["tier"] == "global":
+            raise ValidationError("Global facts are already shared across all businesses.")
+        if is_closed(row):
+            raise ValidationError(
+                f"Fact {fact_id} is closed (superseded or expired) and cannot be moved."
+            )
+        data = fact_dict(row)
+        dest_tier = tier or str(data["tier"])
+        if not yes:
+            typer.echo(
+                f"Move {fact_id} [{data['tier']}] from {src_ctx.scope.business} -> "
+                f"{dest_name} [{dest_tier}]:"
+            )
+            typer.echo(f"    {shorten(str(data['text']), 300)}")
+            if not typer.confirm("Copy to destination and forget from source?"):
+                typer.echo("Nothing was moved.")
+                raise typer.Exit(1)
+        dest_scope = Scope(
+            business=dest_name,
+            agent=str(data["agent"]),
+            home=src_ctx.scope.home,
+            token_budget=src_ctx.scope.token_budget,
+            require_approval=False,
+            embeddings=src_ctx.scope.embeddings,
+        )
+        with open_context(dest_scope) as dst_ctx:
+            saved = facts.remember(
+                dst_ctx,
+                str(data["text"]),
+                keywords=data["keywords"],
+                entities=data["entities"],
+                tier=dest_tier,
+                kind=str(data["kind"]),
+                category=str(data.get("category") or "fact"),
+                pinned=bool(data.get("pinned", False)),
+                review_after=data["review_after"],
+                source=data["source"],
+                valid_from=str(data["valid_from"]),
+                dedup=False,
+            )
+        facts.forget(src_ctx, fact_id, by_user=True)
+    typer.echo(f"Moved {fact_id} from {src_ctx.scope.business} to {dest_name} as {saved.fact_id}.")

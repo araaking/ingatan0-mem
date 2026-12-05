@@ -1,0 +1,169 @@
+"""Shared CLI state: app, sub-typers, and the hooks commands call through.
+
+All command bodies import from here. The seam functions `_open` and
+`_is_interactive` are re-exported by `commands` so existing monkeypatch sites
+(`ingatan.cli.commands._open`, `._is_interactive`) keep working: command bodies
+call them via `from ingatan.cli import commands` at call time.
+"""
+
+from __future__ import annotations
+
+import functools
+import importlib
+import os
+import sqlite3
+import sys
+from collections.abc import Callable
+from typing import Annotated, Any, TypeVar
+
+import typer
+
+from ingatan import __version__
+from ingatan.cli.render import safe
+from ingatan.errors import IngatanError
+from ingatan.scope import (
+    Context,
+    open_context,
+    resolve_scope,
+    validate_agent,
+    validate_business,
+)
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+app = typer.Typer(
+    name="ingatan",
+    help="Local-first shared memory for AI agents. Without a command it starts the MCP server.",
+    invoke_without_command=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+    no_args_is_help=False,
+)
+proposals_app = typer.Typer(
+    help="Review the proposals agents made for the business and global tiers.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(proposals_app, name="proposals")
+token_app = typer.Typer(
+    help="Manage the access tokens of HTTP mode. Each token is tied to one business and agent.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(token_app, name="token")
+conflicts_app = typer.Typer(
+    help="Inspect conflict resolution report, list open conflicts, or scan existing facts.",
+    invoke_without_command=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(conflicts_app, name="conflicts")
+alias_app = typer.Typer(
+    help="Manage project-scoped glossary aliases for bidirectional recall expansion.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(alias_app, name="alias")
+embeddings_app = typer.Typer(
+    help="Set up the optional local embedding model for semantic search.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(embeddings_app, name="embeddings")
+
+
+AgentOption = Annotated[
+    str | None,
+    typer.Option(
+        "--agent",
+        metavar="NAME",
+        help="Open the context as this agent, to see its private (agent tier) entries.",
+    ),
+]
+BusinessOption = Annotated[
+    str | None,
+    typer.Option(
+        "--business",
+        "-b",
+        metavar="NAME",
+        help="Target business name (overrides .ingatan.toml and INGATAN_BUSINESS).",
+    ),
+]
+
+
+_ROOT_BUSINESS: str | None = None
+
+
+def cli_command(func: F) -> F:
+    """Turn an `IngatanError` or `sqlite3.Error` into one line on stderr and exit code 1."""
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return func(*args, **kwargs)
+        except IngatanError as exc:
+            typer.echo(f"ingatan: {safe(exc.message, keep_newlines=True)}", err=True)
+            raise typer.Exit(1) from exc
+        except sqlite3.Error as exc:
+            typer.echo(f"ingatan: database error: {safe(str(exc))}", err=True)
+            raise typer.Exit(1) from exc
+
+    return wrapper  # type: ignore[return-value]
+
+
+def _pick_business(business: str | None) -> str | None:
+    return business if business is not None else _ROOT_BUSINESS
+
+
+def _open(agent: str | None = None, business: str | None = None) -> Context:
+    env = dict(os.environ)
+    resolved_business = _pick_business(business)
+    if resolved_business is not None:
+        env["INGATAN_BUSINESS"] = validate_business(resolved_business)
+    if agent is not None:
+        env["INGATAN_AGENT"] = validate_agent(agent)
+    return open_context(resolve_scope(env=env))
+
+
+def _import(module: str, name: str) -> Any:
+    """Import a collaborator lazily, so the CLI works while that module is unfinished."""
+    try:
+        return getattr(importlib.import_module(module), name)
+    except (ImportError, AttributeError) as exc:
+        raise IngatanError(f"{module}.{name} is not available in this installation.") from exc
+
+
+def _is_interactive() -> bool:
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"ingatan {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def root(
+    context: typer.Context,
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version", callback=_version_callback, is_eager=True, help="Show the version."
+        ),
+    ] = False,
+    business: BusinessOption = None,
+) -> None:
+    global _ROOT_BUSINESS
+    _ROOT_BUSINESS = business
+    if context.invoked_subcommand is None:
+        _serve()
+
+
+@cli_command
+def _serve() -> None:
+    _import("ingatan.mcp.server", "run")()
