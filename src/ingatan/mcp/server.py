@@ -826,6 +826,7 @@ def run() -> None:
         finally:
             for ctx in opened.values():
                 ctx.close()
+            search.clear_caches()
             search.unload_local_models()
         return
 
@@ -841,6 +842,7 @@ def run() -> None:
         pass
     finally:
         ctx.close()
+        search.clear_caches()
         search.unload_local_models()
 
 
