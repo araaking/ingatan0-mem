@@ -377,8 +377,8 @@ def _open(request: urllib.request.Request, deadline: Deadline) -> Any:
     settings of the environment would otherwise send the text to the proxy first.
     """
     host = urllib.parse.urlparse(request.full_url).hostname or ""
-    opener = build_opener(request.full_url, deadline, skip_proxy=is_private_or_loopback_host(host))
-    return opener.open(request)
+    opener = build_opener(deadline, skip_proxy=is_private_or_loopback_host(host))
+    return opener.open(request, timeout=deadline.seconds)
 
 
 def _validate_model_name(model_name: str) -> str:
@@ -398,13 +398,21 @@ def _http_post_json(
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
-    with Deadline(timeout) as deadline, _open(req, deadline) as resp:
+    with Deadline(timeout) as deadline:
         try:
-            raw = resp.read(_MAX_REMOTE_RESPONSE_BYTES + 1)
-        except TypeError:  # test doubles that accept no length argument
-            raw = resp.read()
-        if len(raw) > _MAX_REMOTE_RESPONSE_BYTES:
-            raise IngatanError("Remote embedding endpoint returned an oversized response.")
+            with _open(req, deadline) as resp:
+                try:
+                    raw = resp.read(_MAX_REMOTE_RESPONSE_BYTES + 1)
+                except TypeError:  # test doubles that accept no length argument
+                    raw = resp.read()
+        except (OSError, http.client.HTTPException) as exc:
+            if deadline.expired and not isinstance(exc, urllib.error.URLError):
+                raise TimeoutError(f"no complete answer within {timeout:g} s") from exc
+            raise
+        if deadline.expired:
+            raise TimeoutError(f"no complete answer within {timeout:g} s")
+    if len(raw) > _MAX_REMOTE_RESPONSE_BYTES:
+        raise IngatanError("Remote embedding endpoint returned an oversized response.")
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except RecursionError as exc:

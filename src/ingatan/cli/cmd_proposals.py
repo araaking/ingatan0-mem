@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 import typer
 
@@ -9,6 +9,7 @@ from ingatan.cli._shared import (
     AgentOption,
     BusinessOption,
     cli_command,
+    open_ctx,
     proposals_app,
 )
 from ingatan.cli.render import one_line, safe, shorten
@@ -17,19 +18,6 @@ from ingatan.scope import (
     Context,
     find_fact,
 )
-
-
-def _open(agent: str | None = None, business: str | None = None) -> Any:  # pyright: ignore[reportMissingParameterType]
-    from ingatan.cli import commands
-
-    return commands._open(agent, business)
-
-
-def _is_interactive() -> bool:
-    from ingatan.cli import commands
-
-    return commands._is_interactive()
-
 
 # ---- proposals, forget ---------------------------------------------------------------
 
@@ -46,7 +34,7 @@ def _replaced_text(ctx: Context, fact_id: str) -> str | None:
 @cli_command
 def proposals_list(business: BusinessOption = None, agent: AgentOption = None) -> None:
     """List pending proposals from every agent of this business and of the global tier."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         pending = proposals.pending(ctx)
         if not pending:
             typer.echo("No pending proposals.")
@@ -96,7 +84,7 @@ def proposals_approve(
         raise ValidationError("Pass either proposal ids or --all, not both.")
     if not approve_all_flag and not ids:
         raise ValidationError("Pass at least one proposal id, or use --all.")
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         if approve_all_flag:
             pending_items = proposals.pending(ctx)
             if not pending_items:
@@ -132,7 +120,7 @@ def proposals_reject(
         raise ValidationError("Pass either proposal ids or --all, not both.")
     if not reject_all_flag and not ids:
         raise ValidationError("Pass at least one proposal id, or use --all.")
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         if reject_all_flag:
             pending_items = proposals.pending(ctx)
             if not pending_items:
@@ -176,7 +164,7 @@ def proposals_purge(
     ):
         typer.echo("Nothing was purged.")
         raise typer.Exit(1)
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         if purge_all_flag:
             done = proposals.purge_rejected(ctx)
             if not done:

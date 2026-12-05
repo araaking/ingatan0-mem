@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 import typer
 
@@ -13,19 +13,6 @@ from ingatan.cli.render import safe
 from ingatan.scope import (
     data_home,
 )
-
-
-def _open(agent: str | None = None, business: str | None = None) -> Any:  # pyright: ignore[reportMissingParameterType]
-    from ingatan.cli import commands
-
-    return commands._open(agent, business)
-
-
-def _is_interactive() -> bool:
-    from ingatan.cli import commands
-
-    return commands._is_interactive()
-
 
 # ---- token ---------------------------------------------------------------------------
 

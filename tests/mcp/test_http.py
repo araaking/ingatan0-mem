@@ -735,6 +735,10 @@ def test_revoked_scope_evicted_on_subsequent_valid_request(ingatan_home: Path) -
                 assert ("toko-a", "claude-mac") in app._servers  # pyright: ignore[reportPrivateUsage]
                 tokens.revoke(ingatan_home, rec_a.id)
                 assert (await rpc(client, raw_b, "tools/list")).status_code == 200
+                for _ in range(100):
+                    if ("toko-a", "claude-mac") not in app._servers:  # pyright: ignore[reportPrivateUsage]
+                        break
+                    await asyncio.sleep(0.01)
                 assert ("toko-a", "claude-mac") not in app._servers  # pyright: ignore[reportPrivateUsage]
 
     run_async(go())
@@ -776,6 +780,7 @@ def test_scope_start_retries_transient_lock_and_succeeds(
 
     raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
     app = build_app(ingatan_home)
+    app.OPEN_DELAY_SECONDS = 0.0
     calls: list[int] = []
 
     def flaky_open(scope: Any) -> Any:
@@ -795,3 +800,209 @@ def test_scope_start_retries_transient_lock_and_succeeds(
 
     assert run_async(go()) == 200
     assert len(calls) == 3
+
+
+def test_scope_start_retry_exhaustion_returns_503_json(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
+    app = build_app(ingatan_home)
+    app.OPEN_ATTEMPTS = 3
+    app.OPEN_DELAY_SECONDS = 0.0
+    calls: list[int] = []
+
+    def always_locked(_scope: Any) -> Any:
+        calls.append(1)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr("ingatan.mcp.http.open_context", always_locked)
+
+    async def go() -> tuple[int, dict[str, str]]:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                resp = await rpc(client, raw, "tools/list")
+                return resp.status_code, resp.json()
+
+    status, body = run_async(go())
+    assert len(calls) == 3
+    assert status == 503
+    assert body == {"error": "service unavailable"}
+
+
+def test_valid_request_does_not_block_on_revoked_scope_drain(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Revoking one scope must never stall an unrelated caller behind its drain wait."""
+    raw_a, rec_a = tokens.add(ingatan_home, "toko-a", "claude-mac")
+    raw_b, _ = tokens.add(ingatan_home, "toko-b", "claude-mac")
+    app = build_app(ingatan_home)
+    app.DRAIN_TIMEOUT_SECONDS = 5.0
+
+    async def go() -> None:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                assert (await rpc(client, raw_a, "tools/list")).status_code == 200
+                srv_a = app._servers[("toko-a", "claude-mac")]  # pyright: ignore[reportPrivateUsage]
+                entered = asyncio.Event()
+                release = asyncio.Event()
+                orig_handle = srv_a.manager.handle_request
+
+                async def gated_handle(
+                    scope: MutableMapping[str, Any], receive: Any, send: Any
+                ) -> None:
+                    entered.set()
+                    await release.wait()
+                    await orig_handle(scope, receive, send)
+
+                monkeypatch.setattr(srv_a.manager, "handle_request", gated_handle)
+                req_a = asyncio.create_task(rpc(client, raw_a, "tools/list"))
+                await entered.wait()
+
+                tokens.revoke(ingatan_home, rec_a.id)
+                loop = asyncio.get_running_loop()
+                started = loop.time()
+                resp_b = await rpc(client, raw_b, "tools/list")
+                elapsed = loop.time() - started
+                assert resp_b.status_code == 200
+                assert elapsed < 1.0
+                assert not srv_a.stop.is_set()
+
+                release.set()
+                assert (await req_a).status_code == 200
+                for _ in range(100):
+                    if ("toko-a", "claude-mac") not in app._servers:  # pyright: ignore[reportPrivateUsage]
+                        break
+                    await asyncio.sleep(0.01)
+                assert ("toko-a", "claude-mac") not in app._servers  # pyright: ignore[reportPrivateUsage]
+
+    run_async(go())
+
+
+def test_cancelled_eviction_still_closes_popped_servers(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    raw_a, rec_a = tokens.add(ingatan_home, "toko-a", "claude-mac")
+    raw_b, rec_b = tokens.add(ingatan_home, "toko-b", "claude-mac")
+    app = build_app(ingatan_home)
+    app.DRAIN_TIMEOUT_SECONDS = 5.0
+
+    async def go() -> None:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                assert (await rpc(client, raw_a, "tools/list")).status_code == 200
+                assert (await rpc(client, raw_b, "tools/list")).status_code == 200
+                srv_a = app._servers[("toko-a", "claude-mac")]  # pyright: ignore[reportPrivateUsage]
+                srv_b = app._servers[("toko-b", "claude-mac")]  # pyright: ignore[reportPrivateUsage]
+                entered = asyncio.Event()
+                release = asyncio.Event()
+                orig_handle = srv_a.manager.handle_request
+
+                async def gated_handle(
+                    scope: MutableMapping[str, Any], receive: Any, send: Any
+                ) -> None:
+                    entered.set()
+                    await release.wait()
+                    await orig_handle(scope, receive, send)
+
+                monkeypatch.setattr(srv_a.manager, "handle_request", gated_handle)
+                req_a = asyncio.create_task(rpc(client, raw_a, "tools/list"))
+                await entered.wait()
+
+                tokens.revoke(ingatan_home, rec_a.id)
+                tokens.revoke(ingatan_home, rec_b.id)
+                evict_task = asyncio.create_task(
+                    app._evict_revoked_scopes()  # pyright: ignore[reportPrivateUsage]
+                )
+                for _ in range(50):
+                    if not app._servers:  # pyright: ignore[reportPrivateUsage]
+                        break
+                    await asyncio.sleep(0.01)
+                assert not app._servers  # pyright: ignore[reportPrivateUsage]
+
+                loop = asyncio.get_running_loop()
+                started = loop.time()
+                evict_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await evict_task
+                assert loop.time() - started < 1.5
+                assert srv_a.stop.is_set() and srv_a.task.done()
+                assert srv_b.stop.is_set() and srv_b.task.done()
+                for srv in (srv_a, srv_b):
+                    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                        srv.context.business.execute("SELECT 1")
+                assert not app._closing  # pyright: ignore[reportPrivateUsage]
+
+                release.set()
+                await asyncio.gather(req_a, return_exceptions=True)
+
+    run_async(go())
+
+
+def test_sweep_loop_survives_transient_error(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.mcp.http import HTTPApp
+
+    raw_a, rec_a = tokens.add(ingatan_home, "toko-a", "claude-mac")
+    monkeypatch.setattr(HTTPApp, "EVICT_INTERVAL_SECONDS", 0.02)
+    app = build_app(ingatan_home)
+
+    async def go() -> None:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                assert (await rpc(client, raw_a, "tools/list")).status_code == 200
+                orig_active = app.tokens.active_scopes
+                calls = 0
+
+                def flaky_active() -> set[tuple[str, str]]:
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1:
+                        raise OSError("transient read error")
+                    return orig_active()
+
+                monkeypatch.setattr(app.tokens, "active_scopes", flaky_active)
+                tokens.revoke(ingatan_home, rec_a.id)
+                for _ in range(100):
+                    if ("toko-a", "claude-mac") not in app._servers:  # pyright: ignore[reportPrivateUsage]
+                        break
+                    await asyncio.sleep(0.02)
+                assert calls >= 2
+                assert ("toko-a", "claude-mac") not in app._servers  # pyright: ignore[reportPrivateUsage]
+
+    run_async(go())
+
+
+def test_evict_reads_active_scopes_under_lock(ingatan_home: Path) -> None:
+    raw_a, _ = tokens.add(ingatan_home, "toko-a", "claude-mac")
+    app = build_app(ingatan_home)
+
+    async def go() -> None:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                assert (await rpc(client, raw_a, "tools/list")).status_code == 200
+            lock = app._lock  # pyright: ignore[reportPrivateUsage]
+            assert lock is not None
+            async with lock:
+                evict_task = asyncio.create_task(
+                    app._evict_revoked_scopes()  # pyright: ignore[reportPrivateUsage]
+                )
+                await asyncio.sleep(0)
+                raw_b, _ = tokens.add(ingatan_home, "toko-b", "claude-mac")
+                scope_b = app.tokens.lookup(raw_b)
+                assert scope_b is not None
+                srv_b = await app._start(scope_b)  # pyright: ignore[reportPrivateUsage]
+                app._servers[("toko-b", "claude-mac")] = srv_b  # pyright: ignore[reportPrivateUsage]
+            await evict_task
+            assert ("toko-b", "claude-mac") in app._servers  # pyright: ignore[reportPrivateUsage]
+
+    run_async(go())

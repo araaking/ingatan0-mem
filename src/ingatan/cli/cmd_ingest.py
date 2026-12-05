@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -15,21 +16,33 @@ from ingatan.cli._shared import (
     BusinessOption,
     app,
     cli_command,
+    open_ctx,
 )
 from ingatan.cli.conflicts import (
     scan_conflicts,
 )
 from ingatan.cli.render import one_line, shorten
-from ingatan.db import fact_text_key, normalize_fact_text
+from ingatan.db import fact_text_key, normalize_fact_text, transaction
 from ingatan.errors import IngatanError, NotFoundError, ValidationError
-from ingatan.facts._util import clean_list, fact_dict, is_closed, loads_list, now_iso
+from ingatan.facts._util import (
+    DEFAULT_REVIEW_DAYS,
+    clean_list,
+    fact_dict,
+    is_closed,
+    loads_list,
+    now_iso,
+)
+from ingatan.facts._util import clean_text as clean_fact_text
+from ingatan.facts.change import MAX_REASON_CHARS
 from ingatan.facts.create import (
     KINDS,
     MAX_FACT_CHARS,
     MAX_FIELD_CHARS,
     MAX_FIELDS_PER_CALL,
     TIERS,
+    create_fact,
 )
+from ingatan.facts.retract import apply_retraction
 from ingatan.redact import redact
 from ingatan.scope import (
     Context,
@@ -38,19 +51,7 @@ from ingatan.scope import (
     open_context,
     validate_business,
 )
-
-
-def _open(agent: str | None = None, business: str | None = None) -> Any:  # pyright: ignore[reportMissingParameterType]
-    from ingatan.cli import commands
-
-    return commands._open(agent, business)
-
-
-def _is_interactive() -> bool:
-    from ingatan.cli import commands
-
-    return commands._is_interactive()
-
+from ingatan.search.stopwords import extract_auto_keywords
 
 # ---- ingest, import, move, conflicts, hook -------------------------------------------
 
@@ -92,7 +93,7 @@ def extract(
     queue, marked with the model's name. Nothing becomes a fact until you approve it with
     `ingatan proposals approve`.
     """
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         report = extraction.extract_pending(
             ctx, limit=limit, dry_run=dry_run, documents=documents, retry_failed=retry_failed
         )
@@ -146,7 +147,7 @@ def ingest(
     """
     if not path.exists():
         raise NotFoundError(f"No such file or folder: {path}")
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         report = ingest_store.ingest_path(ctx, path)
     typer.echo(
         f"Files: {report.files}  created: {report.created}  "
@@ -216,8 +217,19 @@ class _ImportRecord:
     source: dict[str, Any]
     retracted_at: str | None
     retract_reason: str | None
+    status: str | None
+    export_id: str | None
+    closed_non_retracted: bool
     related_to: list[str]
     part_of: list[str]
+
+    @property
+    def is_retracted(self) -> bool:
+        return (
+            self.status == "retracted"
+            or self.retracted_at is not None
+            or self.retract_reason is not None
+        )
 
 
 def _record_flag(rec: dict[str, Any], name: str, default: bool, idx: int) -> bool:
@@ -275,6 +287,16 @@ def _validate_import_records(
         raise ValidationError(
             f"Unknown default tier '{default_tier}'. Use agent, business or global."
         )
+    # Exported ids are the source business's ids; they never exist in this business.
+    # Records may link to them only through the same file (remapped at import time).
+    declared_ids: set[str] = set()
+    for idx, rec in enumerate(records, start=1):
+        raw_id = rec.get("id")
+        if raw_id is not None and not isinstance(raw_id, str):
+            raise ValidationError(f"Record #{idx}: `id` must be a string.")
+        if isinstance(raw_id, str) and raw_id.strip():
+            declared_ids.add(raw_id.strip())
+    now = now_iso()
     prepared: list[_ImportRecord] = []
     for idx, rec in enumerate(records, start=1):
         raw_val = rec.get("text")
@@ -302,6 +324,7 @@ def _validate_import_records(
             raise ValidationError(f"Record #{idx}: unknown category '{category}'.")
         keywords = _record_list(rec, "keywords", idx)
         entities = _record_list(rec, "entities", idx)
+        has_export_id = isinstance(rec.get("id"), str) and bool(str(rec.get("id")).strip())
         relations: dict[str, list[str]] = {}
         for rel_label in ("related_to", "part_of"):
             rel_val = rec.get(rel_label)
@@ -318,7 +341,7 @@ def _validate_import_records(
                 tid = target_id.strip()
                 if not tid:
                     continue
-                if find_fact(ctx, tid) is None:
+                if not has_export_id and tid not in declared_ids and find_fact(ctx, tid) is None:
                     raise NotFoundError(f"Record #{idx}: no related fact {tid}.")
                 relations[rel_label].append(tid)
         src = rec.get("source")
@@ -338,12 +361,51 @@ def _validate_import_records(
             source_dict["date"] = raw_date.strip()
         valid_from = _record_date(rec.get("valid_from"), "valid_from", idx) or date
         retracted_at = _record_date(rec.get("retracted_at"), "retracted_at", idx)
+        if retracted_at is not None and retracted_at > now:
+            raise ValidationError(f"Record #{idx}: `retracted_at` cannot be in the future.")
         raw_reason = rec.get("retract_reason")
         if raw_reason is not None and not isinstance(raw_reason, str):
             raise ValidationError(f"Record #{idx}: `retract_reason` must be a string.")
-        retract_reason = str(raw_reason or "").strip() or None
-        if retract_reason is not None and len(retract_reason) > 2000:
-            raise ValidationError(f"Record #{idx}: `retract_reason` is too long (max 2000).")
+        retract_reason: str | None = None
+        if isinstance(raw_reason, str):
+            if len(raw_reason) > MAX_REASON_CHARS:
+                raise ValidationError(
+                    f"Record #{idx}: `retract_reason` is too long ({len(raw_reason)} chars; "
+                    f"max {MAX_REASON_CHARS})."
+                )
+            cleaned_reason = clean_fact_text(raw_reason)
+            if not cleaned_reason:
+                raise ValidationError(
+                    f"Record #{idx}: `retract_reason` cannot be blank or control characters only."
+                )
+            retract_reason = cleaned_reason
+        raw_status = rec.get("status")
+        if raw_status is not None and not isinstance(raw_status, str):
+            raise ValidationError(f"Record #{idx}: `status` must be a string.")
+        status = raw_status.strip().lower() or None if isinstance(raw_status, str) else None
+        if status is not None and status not in (
+            "open",
+            "scheduled",
+            "retracted",
+            "superseded",
+            "expired",
+        ):
+            raise ValidationError(f"Record #{idx}: unknown `status` '{raw_status}'.")
+        valid_to = _record_date(rec.get("valid_to"), "valid_to", idx)
+        raw_superseded = rec.get("superseded_by")
+        if raw_superseded is not None and not isinstance(raw_superseded, str):
+            raise ValidationError(f"Record #{idx}: `superseded_by` must be a string.")
+        superseded_by = raw_superseded.strip() or None if isinstance(raw_superseded, str) else None
+        is_retracted = (
+            status == "retracted" or retracted_at is not None or retract_reason is not None
+        )
+        closed_non_retracted = not is_retracted and (
+            status in ("superseded", "expired")
+            or superseded_by is not None
+            or (valid_to is not None and valid_to <= now)
+        )
+        raw_id = rec.get("id")
+        export_id = str(raw_id).strip() if isinstance(raw_id, str) and raw_id.strip() else None
         prepared.append(
             _ImportRecord(
                 index=idx,
@@ -361,6 +423,9 @@ def _validate_import_records(
                 source=source_dict,
                 retracted_at=retracted_at,
                 retract_reason=retract_reason,
+                status=status,
+                export_id=export_id,
+                closed_non_retracted=closed_non_retracted,
                 related_to=relations["related_to"],
                 part_of=relations["part_of"],
             )
@@ -368,8 +433,8 @@ def _validate_import_records(
     return prepared
 
 
-def _same_fact_exists(ctx: Context, rec: _ImportRecord, *, dated: bool) -> bool:
-    """Whether an open fact says what `rec` says, word for word, with the same entities.
+def _same_fact_id(ctx: Context, rec: _ImportRecord, *, dated: bool) -> str | None:
+    """Id of an open fact saying what `rec` says, word for word, with the same entities.
 
     `dated`: also with the same `valid_from`, and still open whether or not that date has
     come. A dated record is never refreshed by `remember`, so this is what keeps a second
@@ -378,7 +443,7 @@ def _same_fact_exists(ctx: Context, rec: _ImportRecord, *, dated: bool) -> bool:
     conn = ctx.conn_for_tier(rec.tier)
     if dated:
         open_sql = "valid_from = :vf AND (valid_to IS NULL OR valid_to > :now) "
-        open_sql += "AND superseded_by IS NULL"
+        open_sql += "AND superseded_by IS NULL AND retracted_at IS NULL"
     else:
         open_sql = search.is_valid_sql()
     where = (
@@ -397,11 +462,17 @@ def _same_fact_exists(ctx: Context, rec: _ImportRecord, *, dated: bool) -> bool:
         "now": now_iso(),
         **ctx.params,
     }
-    for existing in conn.execute(f"SELECT text, entities FROM facts WHERE {where}", params):
+    for existing in conn.execute(
+        f"SELECT id, text, entities FROM facts WHERE {where} ORDER BY seq DESC", params
+    ):
         existing_ents = {e.casefold() for e in loads_list(str(existing["entities"]))}
         if normalize_fact_text(str(existing["text"])) == norm and existing_ents == ent_set:
-            return True
-    return False
+            return str(existing["id"])
+    return None
+
+
+def _same_fact_exists(ctx: Context, rec: _ImportRecord, *, dated: bool) -> bool:
+    return _same_fact_id(ctx, rec, dated=dated) is not None
 
 
 def _same_proposal_pending(ctx: Context, rec: _ImportRecord) -> bool:
@@ -426,8 +497,22 @@ def _already_imported(ctx: Context, rec: _ImportRecord) -> bool:
     return rec.valid_from is not None and _same_fact_exists(ctx, rec, dated=True)
 
 
-def _import_outcome(ctx: Context, rec: _ImportRecord) -> str:
-    """What importing `rec` would do: `skip`, `withdrawn`, `propose`, `refresh` or `create`."""
+def _import_outcome(ctx: Context, rec: _ImportRecord, *, import_retracted: bool = False) -> str:
+    """What importing `rec` would do: `skip_closed`, `skip_retracted`, `restore`, `skip`,
+    `withdrawn`, `propose`, `refresh` or `create`."""
+    if rec.closed_non_retracted:
+        return "skip_closed"
+    if rec.is_retracted:
+        if not import_retracted:
+            return "skip_retracted"
+        if (
+            facts.withdrawn_statement(
+                ctx, rec.text, tier=rec.tier, category=rec.category, entities=rec.entities
+            )
+            is not None
+        ):
+            return "skip"
+        return "restore"
     if _already_imported(ctx, rec):
         return "skip"
     if (
@@ -442,6 +527,75 @@ def _import_outcome(ctx: Context, rec: _ImportRecord) -> str:
     if rec.dedup and rec.valid_from is None and _same_fact_exists(ctx, rec, dated=False):
         return "refresh"
     return "create"
+
+
+def _retracted_fact_fields(ctx: Context, rec: _ImportRecord) -> dict[str, Any]:
+    kind = rec.kind or "volatile"
+    entities = clean_list(rec.entities)
+    keywords = clean_list(rec.keywords)
+    if not keywords:
+        keywords = clean_list(extract_auto_keywords(rec.clean_text, entities))
+    interval: int | None = None
+    if kind == "volatile":
+        interval = DEFAULT_REVIEW_DAYS
+        if rec.review_after is not None:
+            seconds = (timeutil.parse(rec.review_after) - timeutil.now()).total_seconds()
+            interval = max(1, math.ceil(seconds / 86400)) if seconds > 0 else DEFAULT_REVIEW_DAYS
+    source_extra = dict(rec.source)
+    raw_date = source_extra.get("date")
+    date_value = (
+        timeutil.iso(timeutil.parse(raw_date))[:10]
+        if isinstance(raw_date, str) and raw_date.strip()
+        else (rec.valid_from or now_iso())[:10]
+    )
+    source: dict[str, Any] = {"agent": ctx.scope.agent, "date": date_value}
+    for key in ("session", "document", "extracted_by"):
+        value = source_extra.get(key)
+        if value:
+            cleaned = clean_fact_text(str(value))
+            if cleaned:
+                source[key] = cleaned
+    fields: dict[str, Any] = {
+        "text": rec.clean_text,
+        "entities": entities,
+        "keywords": keywords,
+        "tier": rec.tier,
+        "agent": ctx.scope.agent,
+        "kind": kind,
+        "category": rec.category,
+        "pinned": rec.pinned,
+        "review_after": rec.review_after if kind == "volatile" else None,
+        "review_interval_days": interval,
+        "source": source,
+        "similar": [],
+    }
+    if rec.valid_from is not None:
+        fields["valid_from"] = rec.valid_from
+    return fields
+
+
+def _restore_retracted_fact(ctx: Context, rec: _ImportRecord) -> tuple[bool, str | None]:
+    """Atomically create and retract a tombstone record (bypassing approval queue/embeddings)."""
+    conn = ctx.conn_for_tier(rec.tier)
+    with transaction(ctx.business), transaction(conn):
+        existing_id = facts.withdrawn_statement(
+            ctx,
+            rec.text,
+            tier=rec.tier,
+            category=rec.category,
+            entities=rec.entities,
+        )
+        if existing_id is not None:
+            return False, existing_id
+        fact_id = create_fact(conn, ctx, _retracted_fact_fields(ctx, rec), _write_audit=True)
+        apply_retraction(
+            ctx,
+            conn,
+            fact_id,
+            rec.retract_reason or "restored by export import",
+            retracted_at=rec.retracted_at,
+        )
+        return True, fact_id
 
 
 @app.command()
@@ -492,7 +646,7 @@ def export(
                 raise ValidationError(f"Unknown category '{name}'.")
     if format not in ("jsonl", "json"):
         raise ValidationError(f"Unknown format '{format}'. Use jsonl or json.")
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         records = facts.export_facts(
             ctx,
             tiers=tier,
@@ -505,7 +659,10 @@ def export(
         text = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
     else:
         text = "".join(json.dumps(rec, ensure_ascii=False) + "\n" for rec in records)
-    path.write_text(text, encoding="utf-8")
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise ValidationError(f"Cannot write {path}: {exc}") from exc
     typer.echo(f"{len(records)} fact(s) exported to {path}.")
 
 
@@ -552,18 +709,29 @@ def import_facts(
     if not records:
         typer.echo("No records to import.")
         return
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         prepared = _validate_import_records(ctx, records, default_tier)
         if dry_run:
-            outcomes = [_import_outcome(ctx, rec) for rec in prepared]
+            outcomes = [
+                _import_outcome(ctx, rec, import_retracted=import_retracted) for rec in prepared
+            ]
             summary = (
                 f"Dry run ({ctx.scope.business}): {len(records)} record(s) valid — "
                 f"{outcomes.count('create')} new, "
                 f"{outcomes.count('refresh')} exact duplicate(s) to refresh, "
                 f"{outcomes.count('propose')} proposal(s)"
             )
+            if outcomes.count("restore"):
+                summary += f", {outcomes.count('restore')} retracted tombstone(s) to restore"
             if outcomes.count("skip"):
                 summary += f", {outcomes.count('skip')} already imported (skipped)"
+            if outcomes.count("skip_retracted"):
+                summary += (
+                    f", {outcomes.count('skip_retracted')} retracted in snapshot "
+                    "(skipped; pass --import-retracted to restore)"
+                )
+            if outcomes.count("skip_closed"):
+                summary += f", {outcomes.count('skip_closed')} closed (skipped)"
             if outcomes.count("withdrawn"):
                 summary += (
                     f", {outcomes.count('withdrawn')} retracted before (would be refused, "
@@ -572,7 +740,8 @@ def import_facts(
             typer.echo(summary + ".")
             return
 
-        imported = refreshed = proposed = skipped = withdrawn = 0
+        imported = refreshed = proposed = restored = 0
+        skipped = skipped_retracted = skipped_closed = withdrawn = skipped_links = 0
 
         def details() -> str:
             parts = [
@@ -580,34 +749,63 @@ def import_facts(
                 for count, label in (
                     (refreshed, "refreshed"),
                     (proposed, "queued as proposal(s)"),
+                    (restored, "retracted tombstone(s) restored"),
                     (skipped, "already imported (skipped)"),
+                    (skipped_retracted, "retracted in snapshot (skipped)"),
+                    (skipped_closed, "closed (skipped)"),
                     (withdrawn, "refused: retracted before, see `ingatan history`"),
+                    (skipped_links, "unresolved link(s) skipped"),
                 )
                 if count
             ]
             return f" ({', '.join(parts)})" if parts else ""
 
+        declared_ids = {rec.export_id for rec in prepared if rec.export_id is not None}
+        new_ids: dict[str, str] = {}
+        pending_links: list[tuple[str, str, str]] = []
         for rec in prepared:
             try:
+                if rec.closed_non_retracted:
+                    skipped_closed += 1
+                    continue
+                if rec.is_retracted:
+                    if not import_retracted:
+                        skipped_retracted += 1
+                        continue
+                    did_restore, fact_id = _restore_retracted_fact(ctx, rec)
+                    if did_restore:
+                        restored += 1
+                    else:
+                        skipped += 1
+                    if fact_id is not None and rec.export_id is not None:
+                        new_ids[rec.export_id] = fact_id
+                    continue
                 if _already_imported(ctx, rec):
                     skipped += 1
+                    if rec.export_id is not None and rec.valid_from is not None:
+                        existing_id = _same_fact_id(ctx, rec, dated=True)
+                        if existing_id is not None:
+                            new_ids[rec.export_id] = existing_id
                     continue
-                if (
-                    import_retracted
-                    and (rec.retracted_at is not None or rec.retract_reason is not None)
-                    and (
-                        facts.withdrawn_statement(
-                            ctx,
-                            rec.text,
-                            tier=rec.tier,
-                            category=rec.category,
-                            entities=rec.entities,
-                        )
-                        is not None
-                    )
-                ):
-                    withdrawn += 1
-                    continue
+                immediate_links: dict[str, list[str]] = {"related_to": [], "part_of": []}
+                deferred_rec_links: list[tuple[str, str]] = []
+                for relation, tids in (("related_to", rec.related_to), ("part_of", rec.part_of)):
+                    for tid in tids:
+                        mapped = new_ids.get(tid)
+                        if mapped is not None:
+                            found = find_fact(ctx, mapped)
+                            if found is not None and not is_closed(found[1]):
+                                immediate_links[relation].append(mapped)
+                            else:
+                                deferred_rec_links.append((relation, tid))
+                        elif tid in declared_ids:
+                            deferred_rec_links.append((relation, tid))
+                        else:
+                            found = find_fact(ctx, tid)
+                            if found is not None and not is_closed(found[1]):
+                                immediate_links[relation].append(tid)
+                            else:
+                                deferred_rec_links.append((relation, tid))
                 res = facts.remember(
                     ctx,
                     rec.text,
@@ -621,13 +819,13 @@ def import_facts(
                     source=rec.source or None,
                     valid_from=rec.valid_from,
                     check_conflicts=check_conflicts and not scan,
-                    related_to=rec.related_to,
-                    part_of=rec.part_of,
+                    related_to=immediate_links["related_to"],
+                    part_of=immediate_links["part_of"],
                     dedup=rec.dedup,
                 )
             except Exception as exc:
                 message = exc.message if isinstance(exc, IngatanError) else f"{exc}"
-                written = imported + refreshed + proposed
+                written = imported + refreshed + proposed + restored
                 typer.echo(
                     f"ingatan: record #{rec.index} was not imported: {one_line(message)}", err=True
                 )
@@ -639,29 +837,36 @@ def import_facts(
                     err=True,
                 )
                 raise typer.Exit(1) from exc
-            if (
-                import_retracted
-                and (rec.retracted_at is not None or rec.retract_reason is not None)
-                and res.fact_id is not None
-            ):
-                facts.retract(
-                    ctx,
-                    res.fact_id,
-                    rec.retract_reason or "restored by export import",
-                    by_user=True,
-                    retracted_at=rec.retracted_at,
-                )
-                withdrawn += 1
+            if res.fact_id is not None:
+                if rec.export_id is not None:
+                    new_ids[rec.export_id] = res.fact_id
+                for relation, tid in deferred_rec_links:
+                    pending_links.append((res.fact_id, relation, tid))
+                if "(refreshed)" in res.message:
+                    refreshed += 1
+                else:
+                    imported += 1
             elif res.proposal_id is not None:
+                skipped_links += len(deferred_rec_links)
                 proposed += 1
-            elif res.fact_id is None:
+            else:
                 # Not saved: the statement was retracted before (`remember` said so).
                 withdrawn += 1
-            elif "(refreshed)" in res.message:
-                refreshed += 1
-            else:
-                imported += 1
-        total = imported + refreshed + proposed
+        for src_fact_id, relation, tid in pending_links:
+            dst = new_ids.get(tid)
+            if dst is None and tid not in declared_ids:
+                found_ext = find_fact(ctx, tid)
+                if found_ext is not None:
+                    dst = tid
+            if dst is None or dst == src_fact_id:
+                skipped_links += 1
+                continue
+            found_dst = find_fact(ctx, dst)
+            if found_dst is None or is_closed(found_dst[1]):
+                skipped_links += 1
+                continue
+            facts.link_facts(ctx, src_fact_id, dst, relation=relation)
+        total = imported + refreshed + proposed + restored
         typer.echo(f"Imported {total} fact(s) into {ctx.scope.business}.{details()}")
         if scan:
             res_scan = scan_conflicts(ctx)
@@ -685,7 +890,7 @@ def move(
 ) -> None:
     """Move a misplaced fact from one business database to another."""
     dest_name = validate_business(to_business)
-    with _open(agent, business) as src_ctx:
+    with open_ctx(business=business, agent=agent) as src_ctx:
         if dest_name == src_ctx.scope.business:
             raise ValidationError(f"Source and destination business are both '{dest_name}'.")
         found = find_fact(src_ctx, fact_id)

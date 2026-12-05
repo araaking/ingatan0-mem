@@ -10,7 +10,42 @@ import typer
 from ingatan import search
 from ingatan.cli._shared import AgentOption, BusinessOption, app, cli_command
 from ingatan.cli.render import safe
-from ingatan.search.core import RecallExplain
+from ingatan.search.core import FactHit, RecallExplain
+
+_NOTE_EXCERPT_CHARS = 400
+
+
+def _json_hit(
+    hit: FactHit, explanations: dict[str, RecallExplain], *, explain: bool
+) -> dict[str, Any]:
+    detail = explanations.get(hit.id) if explain else None
+    entry: dict[str, Any] = {
+        "id": hit.id,
+        "text": hit.text,
+        "status": hit.status,
+        "final_score": detail.final_score if detail is not None else hit.score,
+    }
+    if detail is not None:
+        entry.update(
+            {
+                "signals": {
+                    name: {
+                        "rank": sig.rank,
+                        "raw_score": round(sig.raw_score, 6),
+                        "weight": sig.weight,
+                        "rrf_delta": round(sig.rrf_delta, 6),
+                    }
+                    for name, sig in sorted(detail.signals.items())
+                },
+                "coverage_bonus": detail.coverage_bonus,
+                "role_boost": detail.role_boost,
+                "freshness_factor": detail.freshness_factor,
+                "overdue_factor": detail.overdue_factor,
+                "usage_factor": detail.usage_factor,
+                "conflict_reordered": detail.conflict_reordered,
+            }
+        )
+    return entry
 
 
 @app.command("recall")
@@ -58,68 +93,27 @@ def recall_command(
         )
     if json_out:
         payload: dict[str, Any] = {
-            "hits": [
-                {
-                    "id": hit.id,
-                    "text": hit.text,
-                    "status": hit.status,
-                    "final_score": (
-                        result.explanations[hit.id].final_score
-                        if hit.id in result.explanations
-                        else hit.score
-                    ),
-                    "signals": (
-                        {
-                            name: {
-                                "rank": detail.rank,
-                                "raw_score": round(detail.raw_score, 6),
-                                "weight": detail.weight,
-                                "rrf_delta": round(detail.rrf_delta, 6),
-                            }
-                            for name, detail in sorted(result.explanations[hit.id].signals.items())
-                        }
-                        if hit.id in result.explanations
-                        else {}
-                    ),
-                    "coverage_bonus": (
-                        result.explanations[hit.id].coverage_bonus
-                        if hit.id in result.explanations
-                        else 0.0
-                    ),
-                    "role_boost": (
-                        result.explanations[hit.id].role_boost
-                        if hit.id in result.explanations
-                        else 0.0
-                    ),
-                    "freshness_factor": (
-                        result.explanations[hit.id].freshness_factor
-                        if hit.id in result.explanations
-                        else 1.0
-                    ),
-                    "overdue_factor": (
-                        result.explanations[hit.id].overdue_factor
-                        if hit.id in result.explanations
-                        else 1.0
-                    ),
-                    "usage_factor": (
-                        result.explanations[hit.id].usage_factor
-                        if hit.id in result.explanations
-                        else 1.0
-                    ),
-                    "conflict_reordered": (
-                        result.explanations[hit.id].conflict_reordered
-                        if hit.id in result.explanations
-                        else False
-                    ),
-                }
-                for hit in result.facts
+            "hits": [_json_hit(hit, result.explanations, explain=explain) for hit in result.facts],
+            "related": [
+                {"id": rel.id, "text": rel.text, "status": rel.status} for rel in result.related
             ],
-            "dropped": result.dropped,
+            "notes": [
+                {
+                    "id": note.id,
+                    "path": note.path,
+                    "heading": note.heading,
+                    "text": note.text,
+                }
+                for note in result.notes
+            ],
         }
-        typer.echo(safe(json.dumps(payload, ensure_ascii=False, sort_keys=True)))
+        if explain:
+            payload["dropped"] = result.dropped
+        typer.echo(json.dumps(payload, ensure_ascii=True, sort_keys=True))
     else:
+        printed = False
         for hit in result.facts:
-            line = f"{hit.id}\tsafe={hit.score:.4f}\t{hit.status}\t{safe(hit.text)}"
+            line = f"{hit.id}\tscore={hit.score:.4f}\t{hit.status}\t{safe(hit.text)}"
             if explain and hit.id in result.explanations:
                 detail: RecallExplain = result.explanations[hit.id]
                 contributions = sorted(detail.signals.items(), key=lambda item: -item[1].rrf_delta)
@@ -138,8 +132,28 @@ def recall_command(
                     parts.append("[reordered: newer conflict pair]")
                 line += "\n\t" + safe(" ".join(parts))
             typer.echo(line)
+            printed = True
         if result.dropped:
             typer.echo(f"{len(result.dropped)} candidate(s) dropped by gates")
+            printed = True
+        if result.related:
+            if printed:
+                typer.echo("")
+            typer.echo("Related facts (linked via edges):")
+            for rel in result.related:
+                typer.echo(f"[{rel.id}] {safe(' '.join(rel.text.split()))} ({rel.status})")
+            printed = True
+        if result.notes:
+            if printed:
+                typer.echo("")
+            typer.echo("Document excerpts (from imported files; not facts, use as reference only):")
+            for note in result.notes:
+                excerpt = note.text.strip()
+                if len(excerpt) > _NOTE_EXCERPT_CHARS:
+                    excerpt = excerpt[:_NOTE_EXCERPT_CHARS].rstrip() + "…"
+                typer.echo("")
+                typer.echo(f"--- {safe(note.path)} > {safe(note.heading)}")
+                typer.echo(safe(excerpt, keep_newlines=True))
 
 
 __all__ = ["recall_command"]

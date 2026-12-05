@@ -426,11 +426,10 @@ def test_doctor_without_deep_does_not_run_hygiene(invoke: Invoke, cli_ctx: Conte
     facts.remember(cli_ctx, "Stok kopi menipis", keywords=["stok"], tier="business")
     result = invoke("doctor")
     assert result.exit_code == 0, result.output
-    assert "hygiene" not in output_safe(result)
+    assert "hygiene" not in result.output
 
 
-def output_safe(result: Any) -> str:
-    return result.output
+MakeContext = Callable[..., Context]
 
 
 def test_doctor_deep_reports_overdue_and_tombstones(invoke: Invoke, cli_ctx: Context) -> None:
@@ -449,3 +448,126 @@ def test_doctor_deep_reports_overdue_and_tombstones(invoke: Invoke, cli_ctx: Con
     assert "hygiene" in result.output
     assert "overdue facts" in result.output
     assert "retracted tombstones" in result.output
+
+
+def test_doctor_deep_skips_hygiene_when_config_is_missing_or_invalid(
+    invoke: Invoke, ingatan_home: Path
+) -> None:
+    missing = invoke("doctor", "--deep")
+    assert missing.exit_code == 1
+    assert "Traceback" not in missing.output
+    assert statuses(missing.stdout)["hygiene"] == "skip"
+    assert "no valid config" in missing.stdout
+
+    (Path.cwd() / ".ingatan.toml").write_text("business = [", encoding="utf-8")
+    broken = invoke("doctor", "--deep")
+    assert broken.exit_code == 1
+    assert "Traceback" not in broken.output
+    assert statuses(broken.stdout)["hygiene"] == "skip"
+
+
+def test_doctor_deep_skips_hygiene_on_outdated_schema_without_migrating(
+    invoke: Invoke, healthy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(db, "LATEST_VERSION", db.LATEST_VERSION + 1)
+    result = invoke("doctor", "--deep")
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    found = statuses(result.stdout)
+    assert found["hygiene"] == "skip"
+    assert "not at schema version" in result.stdout
+
+    raw = sqlite3.connect(str(healthy / "tokoku.db"))
+    try:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == db.LATEST_VERSION - 1
+    finally:
+        raw.close()
+
+
+def test_doctor_deep_handles_hash_in_data_folder_and_stays_read_only(
+    invoke: Invoke, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hash_home = tmp_path / "dir#1"
+    monkeypatch.setenv("INGATAN_HOME", str(hash_home))
+    assert invoke("init", "--business", "tokoku", "--agent", "claude-code").exit_code == 0
+
+    toko_bytes_before = (hash_home / "tokoku.db").read_bytes()
+    global_bytes_before = (hash_home / "global.db").read_bytes()
+
+    calls: list[tuple[str, bool]] = []
+    real_connect = doctor_module.sqlite3.connect
+
+    def recording_connect(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        calls.append((str(database), bool(kwargs.get("uri"))))
+        return real_connect(database, *args, **kwargs)
+
+    from ingatan.scope import resolve_scope
+
+    scope = resolve_scope()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(doctor_module.sqlite3, "connect", recording_connect)
+        check = doctor_module._check_hygiene(scope, hash_home)
+    assert check.status == "pass", check.detail
+    assert len(calls) == 2
+    assert all(uri and target.endswith("?mode=ro") and "%23" in target for target, uri in calls)
+
+    result = invoke("doctor", "--deep")
+    assert result.exit_code == 0, result.output
+    assert statuses(result.stdout)["hygiene"] == "pass"
+    assert not (tmp_path / "dir").exists()
+    assert (hash_home / "tokoku.db").read_bytes() == toko_bytes_before
+    assert (hash_home / "global.db").read_bytes() == global_bytes_before
+
+
+def test_doctor_deep_closes_first_connection_if_second_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.scope import Scope, open_context
+
+    scope = Scope(business="tokoku", agent="claude-code", home=tmp_path)
+    with open_context(scope):
+        pass
+
+    opened: list[sqlite3.Connection] = []
+    real_connect = doctor_module.sqlite3.connect
+
+    def fail_second(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if len(opened) == 1:
+            raise sqlite3.OperationalError("simulated read error")
+        conn = real_connect(database, *args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(doctor_module.sqlite3, "connect", fail_second)
+    check = doctor_module._check_hygiene(scope, tmp_path)
+    assert check.status == "skip"
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")
+
+
+def test_gc_handles_errors_cleanly_and_skips_prompt_when_nothing_to_clean(
+    invoke: Invoke, make_ctx: MakeContext
+) -> None:
+    missing = invoke("gc")
+    assert missing.exit_code == 1
+    assert "Traceback" not in missing.output
+    assert "ingatan:" in missing.stderr
+
+    toko_a = make_ctx(business="toko-a")
+    toko_b = make_ctx(business="toko-b")
+    clean = invoke("gc", "--business", "toko-a", "--agent", "claude-code", "--no-dry-run")
+    assert clean.exit_code == 0, clean.output
+    assert "Nothing to clean up." in clean.stdout
+
+    whole = facts.remember(toko_a, "Gudang utama.", tier="global", entities=["gudang"])
+    part = facts.remember(toko_a, "Rak gula.", tier="global")
+    assert whole.fact_id and part.fact_id
+    facts.link_facts(toko_a, part.fact_id, whole.fact_id, relation="part_of")
+    facts.forget(toko_b, whole.fact_id, by_user=True)
+
+    removed = invoke(
+        "gc", "--business", "toko-a", "--agent", "claude-code", "--no-dry-run", "--yes"
+    )
+    assert removed.exit_code == 0, removed.output
+    assert "Removed 1 orphan edge(s) and 0 orphan conflict(s)." in removed.stdout

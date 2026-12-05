@@ -12,7 +12,6 @@ import json
 import sqlite3
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterable, Iterator
 from typing import Annotated, Any, Literal, TypeVar
 
@@ -23,6 +22,7 @@ from pydantic import Field
 from ingatan import audit, brief, facts, search
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.facts import backfill
+from ingatan.facts.create import MAX_FIELDS_PER_CALL
 from ingatan.scope import (
     DEFAULT_EPISODE_SHARE,
     Context,
@@ -30,6 +30,7 @@ from ingatan.scope import (
     Scope,
     load_embeddings,
     open_context,
+    open_context_with_retry,
     resolve_allowed_businesses,
     resolve_episode_share,
     resolve_scope,
@@ -381,18 +382,20 @@ CheckConflictsArg = Annotated[
     Field(description="Set false to skip conflict detection (e.g. append-only daily logs)."),
 ]
 RelatedToArg = Annotated[
-    list[str] | None,
+    list[Annotated[str, Field(max_length=MAX_ID_CHARS)]] | None,
     Field(
-        description="Optional list of complementary fact ids to link (prevents false conflicts)."
+        description="Optional list of complementary fact ids to link (prevents false conflicts).",
+        max_length=MAX_FIELDS_PER_CALL,
     ),
 ]
 PartOfArg = Annotated[
-    list[str] | None,
+    list[Annotated[str, Field(max_length=MAX_ID_CHARS)]] | None,
     Field(
         description=(
             "Optional list of parent/whole fact ids this fact is part of "
             "(prevents false conflicts)."
-        )
+        ),
+        max_length=MAX_FIELDS_PER_CALL,
     ),
 ]
 DedupArg = Annotated[
@@ -405,16 +408,26 @@ DedupArg = Annotated[
     ),
 ]
 FactIdArg = Annotated[str, Field(description="Id of the fact.", max_length=MAX_ID_CHARS)]
+ForgetFactIdArg = Annotated[
+    str, Field(description="Id of the fact to delete.", max_length=MAX_ID_CHARS)
+]
 OldFactIdArg = Annotated[
     str, Field(description="Id of the outdated fact.", max_length=MAX_ID_CHARS)
 ]
 NewFactIdArg = Annotated[
     str, Field(description="Id of the fact that replaces it.", max_length=MAX_ID_CHARS)
 ]
-ReasonArg = Annotated[
+ConfirmReasonArg = Annotated[
     str,
     Field(
         description="Why it still holds. Name the other fact id for a conflict.",
+        max_length=MAX_REASON_CHARS,
+    ),
+]
+RetractReasonArg = Annotated[
+    str,
+    Field(
+        description="Why it was never true: who said so, or which source was wrong.",
         max_length=MAX_REASON_CHARS,
     ),
 ]
@@ -596,15 +609,15 @@ def build_server(ctx: Context) -> MCPServer:
         return await _run_ctx(ctx, gate, lambda: _exec_supersede(ctx, old, new))
 
     @server.tool(name="confirm", description=CONFIRM_DOC, structured_output=False)
-    async def confirm_tool(id: FactIdArg, reason: ReasonArg) -> str:
+    async def confirm_tool(id: FactIdArg, reason: ConfirmReasonArg) -> str:
         return await _run_ctx(ctx, gate, lambda: _exec_confirm(ctx, id, reason))
 
     @server.tool(name="retract", description=RETRACT_DOC, structured_output=False)
-    async def retract_tool(id: FactIdArg, reason: ReasonArg) -> str:
+    async def retract_tool(id: FactIdArg, reason: RetractReasonArg) -> str:
         return await _run_ctx(ctx, gate, lambda: _exec_retract(ctx, id, reason))
 
     @server.tool(name="forget", description=FORGET_DOC, structured_output=False)
-    async def forget_tool(id: FactIdArg) -> str:
+    async def forget_tool(id: ForgetFactIdArg) -> str:
         return await _run_ctx(ctx, gate, lambda: _exec_forget(ctx, id))
 
     @server.tool(name="history", description=HISTORY_DOC, structured_output=False)
@@ -756,15 +769,15 @@ def build_multi_server(
         return await _run_business(business, lambda c: _exec_supersede(c, old, new))
 
     @server.tool(name="confirm", description=CONFIRM_DOC, structured_output=False)
-    async def confirm_tool(business: BusinessArg, id: FactIdArg, reason: ReasonArg) -> str:
+    async def confirm_tool(business: BusinessArg, id: FactIdArg, reason: ConfirmReasonArg) -> str:
         return await _run_business(business, lambda c: _exec_confirm(c, id, reason))
 
     @server.tool(name="retract", description=RETRACT_DOC, structured_output=False)
-    async def retract_tool(business: BusinessArg, id: FactIdArg, reason: ReasonArg) -> str:
+    async def retract_tool(business: BusinessArg, id: FactIdArg, reason: RetractReasonArg) -> str:
         return await _run_business(business, lambda c: _exec_retract(c, id, reason))
 
     @server.tool(name="forget", description=FORGET_DOC, structured_output=False)
-    async def forget_tool(business: BusinessArg, id: FactIdArg) -> str:
+    async def forget_tool(business: BusinessArg, id: ForgetFactIdArg) -> str:
         return await _run_business(business, lambda c: _exec_forget(c, id))
 
     @server.tool(name="history", description=HISTORY_DOC, structured_output=False)
@@ -793,19 +806,8 @@ def background_fill(scopes: Iterable[Scope] = ()) -> Iterator[None]:
 
 
 def _open_with_retry(scope: Scope, attempts: int = 40, delay: float = 0.25) -> Context:
-    """`open_context`, retried while another process is creating the same database files.
-
-    `db.connect` now retries the WAL pragma itself, so this is a second line of defence for
-    any other "locked" error while another server is creating the same database files.
-    """
-    for attempt in range(attempts):
-        try:
-            return open_context(scope)
-        except sqlite3.OperationalError as exc:
-            if attempt == attempts - 1 or not any(w in str(exc) for w in ("locked", "busy")):
-                raise
-            time.sleep(delay)
-    raise AssertionError("unreachable")
+    """`open_context`, retried while another process is creating the same database files."""
+    return open_context_with_retry(scope, attempts=attempts, delay=delay, opener=open_context)
 
 
 def run() -> None:

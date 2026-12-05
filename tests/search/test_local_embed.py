@@ -548,11 +548,13 @@ def test_remote_embed_cuts_off_trickle_response_at_total_timeout(
         vec = embed.embed_text(cfg, "teks uji", is_query=False)
         assert vec is None
         assert time.monotonic() - started < 2.0
-        assert embed.last_embed_error() != ""
+        err = embed.last_embed_error()
+        assert "TimeoutError" in err and "JSONDecodeError" not in err
         ctx = make_ctx(embeddings=cfg)
         insert_fact(ctx.business, text="Harga kopi susu Rp 9.000", entities=["kopi susu"])
         result = embed.embed_text(cfg, "kopi susu", is_query=True)
         assert result is None
+        assert "TimeoutError" in embed.last_embed_error()
         from ingatan.search import recall
 
         assert [h.id for h in recall(ctx, "kopi susu", touch=False).facts] != []
@@ -580,4 +582,47 @@ def test_remote_embed_deeply_nested_json_falls_back_gracefully() -> None:
     finally:
         server.shutdown()
         server.server_close()
+        thread.join(timeout=5)
+
+
+def test_remote_embed_stalled_tls_handshake_respects_timeout() -> None:
+    """TCP connect / TLS handshake must honor `timeout` before `Watched.connect` registers."""
+    import contextlib
+    import socket
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(2)
+    port = listener.getsockname()[1]
+    accepted = threading.Event()
+    stop = threading.Event()
+
+    def stall_tls() -> None:
+        with contextlib.suppress(OSError):
+            conn, _ = listener.accept()
+            accepted.set()
+            try:
+                stop.wait(timeout=5.0)
+            finally:
+                conn.close()
+
+    thread = threading.Thread(target=stall_tls, daemon=True)
+    thread.start()
+    try:
+        cfg = EmbeddingConfig(
+            provider="openai",
+            model="m",
+            api_base=f"https://127.0.0.1:{port}/v1",
+            timeout=0.2,
+        )
+        started = time.monotonic()
+        vec = embed.embed_text(cfg, "teks uji", is_query=False)
+        elapsed = time.monotonic() - started
+        assert vec is None
+        assert accepted.is_set()
+        assert elapsed < 1.5
+        assert embed.last_embed_error() != ""
+    finally:
+        stop.set()
+        listener.close()
         thread.join(timeout=5)

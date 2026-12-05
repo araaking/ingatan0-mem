@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
 import sqlite3
@@ -510,7 +509,12 @@ def remember(
             f"The fact text is too long ({len(clean_text)} characters). "
             f"Maximum is {MAX_FACT_CHARS}; split it into separate facts."
         )
-    for label, fields in (("keywords", keywords), ("entities", entities)):
+    for label, fields in (
+        ("keywords", keywords),
+        ("entities", entities),
+        ("related_to", related_to),
+        ("part_of", part_of),
+    ):
         items = [fields] if isinstance(fields, str) else list(fields or [])
         if len(items) > MAX_FIELDS_PER_CALL:
             raise ValidationError(f"Too many {label}: maximum is {MAX_FIELDS_PER_CALL}.")
@@ -749,13 +753,11 @@ def remember(
 
     refused: RememberResult | None = None
     proposal_id = ""
-    with contextlib.ExitStack() as stack:
-        # Only the proposal's own file is locked. A `global` proposal writes to `global.db`
-        # alone, so `business.db` is not locked for it; the business lock is taken only
-        # when the target file is the business file itself.
-        if conn is ctx.business:
-            stack.enter_context(transaction(ctx.business))
-        stack.enter_context(transaction(conn))
+    # Only the proposal's own file is locked. A `global` proposal writes to `global.db`
+    # alone, so `business.db` is not locked for it; the business lock is taken only
+    # when the target file is the business file itself (and `transaction(conn)` already
+    # locks it).
+    with transaction(conn):
         tombstone = _find_withdrawn(
             ctx,
             conn,

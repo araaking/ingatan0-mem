@@ -21,6 +21,8 @@ from ingatan.cli._shared import (
     _serve,
     app,
     cli_command,
+    is_interactive,
+    open_ctx,
 )
 from ingatan.cli.render import safe
 from ingatan.errors import ConfigError, IngatanError
@@ -33,18 +35,6 @@ from ingatan.scope import (
     validate_agent,
     validate_business,
 )
-
-
-def _open(agent: str | None = None, business: str | None = None):  # pyright: ignore[reportMissingParameterType]
-    from ingatan.cli import commands  # late import: commands re-exports the patchable seam
-
-    return commands._open(agent, business)
-
-
-def _is_interactive() -> bool:
-    from ingatan.cli import commands
-
-    return commands._is_interactive()
 
 
 @app.command()
@@ -103,7 +93,7 @@ def _ask(
 ) -> str:
     value = (flag or os.environ.get(env_name) or "").strip()
     if not value:
-        if not _is_interactive():
+        if not is_interactive():
             raise ConfigError(
                 f"{command} needs a {label} name. Pass --{label} NAME or set {env_name} "
                 "(there is no terminal to ask on)."
@@ -226,7 +216,7 @@ def setup(
     Every question has an option, so a script can run this without a terminal. Safe to run
     twice: what is already set up is left as it is.
     """
-    interactive = _is_interactive()
+    interactive = is_interactive()
     if client is not None and client.strip().casefold() not in SETUP_CLIENTS:
         raise ConfigError(f"Unknown client {client!r}. Use one of: {', '.join(SETUP_CLIENTS)}.")
     if not interactive:
@@ -317,6 +307,7 @@ def doctor(
 
 
 @app.command()
+@cli_command
 def gc(
     dry_run: Annotated[
         bool,
@@ -334,10 +325,11 @@ def gc(
     Only rows whose fact is gone from both files are deleted. Facts, log entries and
     proposals are never touched; with `--dry-run` nothing is deleted at all.
     """
-    from ingatan.cli import commands
-
-    with commands._open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         preview = facts.collect_garbage(ctx, dry_run=True)
+        if preview.removed_edges == 0 and preview.removed_conflicts == 0:
+            typer.echo("Nothing to clean up.")
+            return
         typer.echo(
             f"Would remove {preview.removed_edges} orphan edge(s) and "
             f"{preview.removed_conflicts} orphan conflict(s)."

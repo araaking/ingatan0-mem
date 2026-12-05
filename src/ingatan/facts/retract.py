@@ -19,7 +19,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
-from ingatan import audit
+from ingatan import audit, timeutil
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts._util import clean_text, is_closed, now_iso, reload_open, resolve_conflicts
@@ -53,6 +53,16 @@ def _clean_reason(reason: str) -> str:
     return cleaned
 
 
+def _resolve_retracted_at(retracted_at: str | None, *, now: str | None = None) -> str:
+    current = now or now_iso()
+    if retracted_at is None:
+        return current
+    ts = timeutil.normalize(retracted_at)
+    if ts > current:
+        raise ValidationError("retracted_at cannot be in the future.")
+    return ts
+
+
 def retract(
     ctx: Context,
     fact_id: str,
@@ -71,6 +81,7 @@ def retract(
     if found is None:
         raise NotFoundError(f"No fact {fact_id}.")
     clean_reason = _clean_reason(reason)
+    resolved_at = _resolve_retracted_at(retracted_at) if retracted_at is not None else None
     conn, row = found
     if is_closed(row):
         raise ValidationError(
@@ -79,7 +90,7 @@ def retract(
     if row["tier"] != "agent" and ctx.scope.require_approval and not by_user:
         return _queue_retraction(ctx, conn, fact_id, clean_reason)
     with transaction(ctx.business), transaction(conn):
-        apply_retraction(ctx, conn, fact_id, clean_reason, retracted_at=retracted_at)
+        apply_retraction(ctx, conn, fact_id, clean_reason, retracted_at=resolved_at)
     return RetractResult(
         fact_id,
         True,
@@ -106,19 +117,20 @@ def apply_retraction(
     the id of the log entry.
     """
     row = reload_open(conn, fact_id)
-    now = retracted_at or now_iso()
+    now = now_iso()
+    ts = _resolve_retracted_at(retracted_at, now=now)
     # The mark of the retraction's own proposal goes; any other mark stays as it is.
     mark = row["pending_proposal"]
     new_mark = None if proposal_id is not None and mark == proposal_id else mark
     conn.execute(
         "UPDATE facts SET valid_to = ?, retracted_at = ?, retract_reason = ?, "
         "pending_proposal = ? WHERE id = ?",
-        (now, now, reason, new_mark, fact_id),
+        (ts, ts, reason, new_mark, fact_id),
     )
     resolved = resolve_conflicts(ctx, fact_id, "retract")
     after: dict[str, Any] = {
-        "valid_to": now,
-        "retracted_at": now,
+        "valid_to": ts,
+        "retracted_at": ts,
         "retract_reason": reason,
         "pending_proposal": new_mark,
         "resolved_conflicts": resolved,

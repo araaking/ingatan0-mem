@@ -137,17 +137,18 @@ class HTTPApp:
     # this is a brake, not the lock. A valid token is never throttled: otherwise anyone who
     # shares the client's IP (a web page posting to 127.0.0.1, every client behind one
     # proxy) could lock that client out.
-    MAX_FAILED_AUTH_PER_MINUTE = 30
-    DRAIN_TIMEOUT_SECONDS = 10.0
-    EVICT_INTERVAL_SECONDS = 30.0
-    IDLE_TTL_SECONDS = 1800.0
-    OPEN_ATTEMPTS = 40
-    OPEN_DELAY_SECONDS = 0.25
+    MAX_FAILED_AUTH_PER_MINUTE: int = 30
+    DRAIN_TIMEOUT_SECONDS: float = 10.0
+    EVICT_INTERVAL_SECONDS: float = 30.0
+    IDLE_TTL_SECONDS: float = 1800.0
+    OPEN_ATTEMPTS: int = 40
+    OPEN_DELAY_SECONDS: float = 0.25
 
     def __init__(self, home: Path) -> None:
         self.home = home
         self.tokens = TokenStore(home)
         self._servers: dict[tuple[str, str], _ScopeServer] = {}
+        self._closing: dict[int, _ScopeServer] = {}
         self._lock: asyncio.Lock | None = None
         self._failed_auth: dict[str, list[float]] = {}
         self._last_config_error: str | None = None
@@ -171,15 +172,18 @@ class HTTPApp:
             sweep.cancel()
             await asyncio.gather(sweep, return_exceptions=True)
             backfill.stop_worker()
-            clear_caches()
             self._lock = None
-            servers = list(self._servers.values())
+            servers = list(
+                {id(s): s for s in (*self._servers.values(), *self._closing.values())}.values()
+            )
             self._servers.clear()
+            self._closing.clear()
             for server in servers:
                 server.stop.set()
             await asyncio.gather(*(s.task for s in servers), return_exceptions=True)
             for server in servers:
                 await asyncio.to_thread(server.context.close)
+            clear_caches()
             unload_local_models()
 
     async def _lifespan_protocol(self, receive: Receive, send: Send) -> None:
@@ -195,18 +199,27 @@ class HTTPApp:
         await stack.aclose()
         await send({"type": "lifespan.shutdown.complete"})
 
-    async def _close_server(self, server: _ScopeServer) -> None:
-        # Wait for in-flight requests on this scope server to finish before closing its DBs.
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(server.idle.wait(), timeout=self.DRAIN_TIMEOUT_SECONDS)
-        server.stop.set()
-        await asyncio.gather(server.task, return_exceptions=True)
-        # `close` waits for the context lock, which a tool call still running in a worker
-        # thread holds (a slow remote embedding, say). Off the event loop, so that wait does
-        # not stop every other request of every scope.
-        await asyncio.to_thread(server.context.close)
-        drop_connection_caches(server.context.business)
-        drop_connection_caches(server.context.glob)
+    async def _close_server(self, server: _ScopeServer, *, drain: bool = True) -> None:
+        self._closing[id(server)] = server
+        try:
+            if drain:
+                # Wait for in-flight requests on this scope server to finish before closing its DBs.
+                with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
+                    await asyncio.wait_for(server.idle.wait(), timeout=self.DRAIN_TIMEOUT_SECONDS)
+            server.stop.set()
+            await asyncio.gather(server.task, return_exceptions=True)
+            # `close` waits for the context lock, which a tool call still running in a worker
+            # thread holds (a slow remote embedding, say). Off the event loop, so that wait does
+            # not stop every other request of every scope.
+            await asyncio.to_thread(server.context.close)
+            drop_connection_caches(server.context.business)
+            drop_connection_caches(server.context.glob)
+            self._closing.pop(id(server), None)
+        except BaseException:
+            # Ensure `stop` is signalled if cancelled mid-drain; `self._closing` keeps the server
+            # tracked so caller cleanup or `lifespan` shutdown still closes it.
+            server.stop.set()
+            raise
 
     async def _get_or_start(self, scope: Scope, *, acquire: bool) -> _ScopeServer:
         key = (scope.business, scope.agent)
@@ -235,9 +248,15 @@ class HTTPApp:
             if acquire:
                 found.active_requests += 1
                 found.idle.clear()
+            if stale is not None:
+                self._closing[id(stale)] = stale
             self._servers[key] = found
         if stale is not None:
-            await self._close_server(stale)
+            try:
+                await self._close_server(stale)
+            except asyncio.CancelledError:
+                await self._close_server(stale, drain=False)
+                raise
         return found
 
     async def _server_for(self, scope: Scope) -> _ScopeServer:
@@ -371,7 +390,9 @@ class HTTPApp:
             return
         self._last_config_error = None
         if self.tokens.signature != self._last_seen_sig:
-            await self._maybe_evict_scopes()
+            self._last_seen_sig = self.tokens.signature
+            if self._sweep_wake is not None:
+                self._sweep_wake.set()
         try:
             server = await self._acquire_server(who)
         except (IngatanError, sqlite3.Error):
@@ -397,12 +418,15 @@ class HTTPApp:
         wake = self._sweep_wake
         while True:
             if wake is not None:
-                with contextlib.suppress(TimeoutError):
+                with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
                     await asyncio.wait_for(wake.wait(), timeout=self.EVICT_INTERVAL_SECONDS)
                 wake.clear()
             else:  # pragma: no cover - lifespan always creates the event
                 await asyncio.sleep(self.EVICT_INTERVAL_SECONDS)
-            await self._evict_stale_scopes(include_idle=True)
+            try:
+                await self._evict_stale_scopes(include_idle=True)
+            except Exception as exc:
+                print(f"ingatan: scope sweep error: {exc}", file=sys.stderr)
 
     async def _maybe_evict_scopes(self) -> None:
         """Evict stale scopes, but not on every request: only when `tokens.json`
@@ -424,10 +448,14 @@ class HTTPApp:
     async def _evict_stale_scopes(self, *, include_idle: bool) -> None:
         if not self._servers or self._lock is None:
             return
-        active = self.tokens.active_scopes()
-        now = time.monotonic()
         evicted: list[_ScopeServer] = []
         async with self._lock:
+            if not self._servers:
+                return
+            active = self.tokens.active_scopes()
+            now = time.monotonic()
+            self._last_seen_sig = self.tokens.signature
+            self._last_evict_at = now
             for key in list(self._servers):
                 server = self._servers[key]
                 if key not in active or (
@@ -435,9 +463,24 @@ class HTTPApp:
                     and server.active_requests == 0
                     and (now - server.last_used) >= self.IDLE_TTL_SECONDS
                 ):
-                    evicted.append(self._servers.pop(key))
-        for server in evicted:
-            await self._close_server(server)
+                    popped = self._servers.pop(key)
+                    self._closing[id(popped)] = popped
+                    evicted.append(popped)
+        first_exc: Exception | None = None
+        try:
+            for server in evicted:
+                try:
+                    await self._close_server(server)
+                except Exception as exc:
+                    if first_exc is None:
+                        first_exc = exc
+        except asyncio.CancelledError:
+            for server in evicted:
+                if id(server) in self._closing:
+                    await self._close_server(server, drain=False)
+            raise
+        if first_exc is not None:
+            raise first_exc
 
 
 def build_app(home: Path) -> HTTPApp:

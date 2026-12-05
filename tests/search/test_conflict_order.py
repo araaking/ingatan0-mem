@@ -92,7 +92,7 @@ def test_the_newer_fact_just_beyond_limit_five_is_promoted(
 ) -> None:
     old, new = _pair(ctx, insert_fact)
     _conflict(ctx, old, new)
-    for n in range(4):
+    for n in range(1, 5):
         insert_fact(
             ctx.business,
             text=(

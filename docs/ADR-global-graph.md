@@ -1,7 +1,7 @@
 # ADR: Global-to-global `edges`/`conflicts` graph placement
 
 Status: accepted (documents the shipped behaviour; options evaluated for the record).
-Date: 2026-12-05. Related: `docs/AUDIT.md` V2/R7/F4, `tests/facts/test_remember.py`.
+Date: 2026-12-05. Related: [AUDIT.md](AUDIT.md) (V2/R7/F4), [ARCHITECTURE.md](ARCHITECTURE.md), [tests/facts/test_remember.py](../tests/facts/test_remember.py).
 
 ## Context
 
