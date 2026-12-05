@@ -289,6 +289,221 @@ def _history_text(target: str, entries: list[audit.LogEntry]) -> str:
     return "\n".join(lines)
 
 
+_BUSINESS_FIELD_DESC = "Target business name (must be in this server's allowlist)."
+
+BusinessArg = Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)]
+QueryArg = Annotated[
+    str,
+    Field(
+        description="Search words. Include synonyms, root words and both languages.",
+        max_length=1000,
+    ),
+]
+LimitArg = Annotated[int, Field(description="Maximum number of facts.", ge=1, le=50)]
+NotesArg = Annotated[
+    int | None,
+    Field(
+        description=(
+            "Maximum document excerpts to include (0 disables excerpts; defaults to 0 "
+            "when compact=true, else 2)."
+        ),
+        ge=0,
+        le=10,
+    ),
+]
+CompactArg = Annotated[
+    bool, Field(description="If true, return one compact line per fact (id, text, status).")
+]
+IncludeClosedArg = Annotated[bool, Field(description="Also return superseded and expired facts.")]
+AsOfArg = Annotated[
+    str | None,
+    Field(
+        description="Optional point-in-time date (YYYY-MM-DD or ISO) for time-travel recall.",
+        max_length=MAX_DATE_CHARS,
+    ),
+]
+CategoryFilterArg = Annotated[
+    Literal["fact", "rule", "procedure", "preference"] | None,
+    Field(description="Optional filter: fact, rule, procedure, or preference."),
+]
+IncludeRelatedArg = Annotated[
+    bool,
+    Field(description="Include related facts, up to two links away."),
+]
+TextArg = Annotated[
+    str, Field(description="The fact: one self-contained statement.", max_length=8000)
+]
+KeywordsArg = Annotated[
+    list[str] | None,
+    Field(
+        description=(
+            "Optional but recommended. Search words: synonyms, aliases, root words, "
+            "Indonesian inflections. Auto-extracted from text if omitted."
+        )
+    ),
+]
+EntitiesArg = Annotated[
+    list[str] | None, Field(description="People, products or places the fact is about.")
+]
+TierArg = Annotated[
+    Literal["agent", "business", "global"],
+    Field(description="agent: private. business: shared in project. global: all projects."),
+]
+KindArg = Annotated[
+    Literal["stable", "volatile"] | None,
+    Field(description="stable or volatile. Default volatile."),
+]
+CategoryArg = Annotated[
+    Literal["fact", "rule", "procedure", "preference"],
+    Field(description="Role of memory: fact (default), rule, procedure, or preference."),
+]
+PinnedArg = Annotated[
+    bool, Field(description="Pin this fact so it stays prioritized in brief and recall.")
+]
+ReviewAfterArg = Annotated[
+    str | None,
+    Field(
+        description="Date (YYYY-MM-DD) after which the fact needs checking.",
+        max_length=MAX_DATE_CHARS,
+    ),
+]
+EpisodeArg = Annotated[
+    int | None,
+    Field(
+        description="Id of the offered episode this fact digests.",
+        ge=1,
+        le=MAX_EPISODE_ID,
+    ),
+]
+CheckConflictsArg = Annotated[
+    bool,
+    Field(description="Set false to skip conflict detection (e.g. append-only daily logs)."),
+]
+RelatedToArg = Annotated[
+    list[str] | None,
+    Field(
+        description="Optional list of complementary fact ids to link (prevents false conflicts)."
+    ),
+]
+DedupArg = Annotated[
+    bool,
+    Field(
+        description=(
+            "If true (default), a text that repeats a stored fact word for word refreshes "
+            "that fact instead of adding a second one."
+        )
+    ),
+]
+FactIdArg = Annotated[str, Field(description="Id of the fact.", max_length=MAX_ID_CHARS)]
+OldFactIdArg = Annotated[
+    str, Field(description="Id of the outdated fact.", max_length=MAX_ID_CHARS)
+]
+NewFactIdArg = Annotated[
+    str, Field(description="Id of the fact that replaces it.", max_length=MAX_ID_CHARS)
+]
+ReasonArg = Annotated[
+    str,
+    Field(
+        description="Why it still holds. Name the other fact id for a conflict.",
+        max_length=MAX_REASON_CHARS,
+    ),
+]
+HistoryTargetArg = Annotated[
+    str,
+    Field(
+        description="A fact id (f_...) or an entity name.",
+        max_length=MAX_ID_OR_ENTITY_CHARS,
+    ),
+]
+
+
+# ---- shared tool bodies: one implementation per tool, run in either server ----------
+
+
+def _exec_brief(ctx: Context) -> str:
+    return brief.build(ctx)
+
+
+def _exec_recall(
+    ctx: Context,
+    query: str,
+    limit: int,
+    notes: int | None,
+    compact: bool,
+    include_closed: bool,
+    as_of: str | None,
+    category: str | None,
+    include_related: bool,
+) -> str:
+    effective_notes = notes if notes is not None else (0 if compact else 2)
+    result = search.recall(
+        ctx,
+        query,
+        limit=limit,
+        notes_limit=effective_notes,
+        include_closed=include_closed,
+        as_of=as_of,
+        category=category,
+        include_related=include_related,
+    )
+    return _recall_text(query, result, include_closed, compact=compact)
+
+
+def _exec_remember(
+    ctx: Context,
+    text: str,
+    keywords: list[str] | None,
+    entities: list[str] | None,
+    tier: str,
+    kind: str | None,
+    category: str,
+    pinned: bool,
+    review_after: str | None,
+    episode: int | None,
+    check_conflicts: bool,
+    related_to: list[str] | None,
+    dedup: bool,
+) -> str:
+    return _remember_text(
+        facts.remember(
+            ctx,
+            text,
+            keywords=keywords,
+            entities=entities,
+            tier=tier,
+            kind=kind,
+            category=category,
+            pinned=pinned,
+            review_after=review_after,
+            episode=episode,
+            check_conflicts=check_conflicts,
+            related_to=related_to,
+            dedup=dedup,
+        )
+    )
+
+
+def _exec_supersede(ctx: Context, old: str, new: str) -> str:
+    return facts.supersede(ctx, old, new).message
+
+
+def _exec_confirm(ctx: Context, id: str, reason: str) -> str:
+    return facts.confirm(ctx, id, reason).message
+
+
+def _exec_retract(ctx: Context, id: str, reason: str) -> str:
+    return facts.retract(ctx, id, reason).message
+
+
+def _exec_forget(ctx: Context, id: str) -> str:
+    facts.forget(ctx, id)
+    return f"Forgot {id}. Its text is deleted for good; a log entry without content remains."
+
+
+def _exec_history(ctx: Context, id_or_entity: str) -> str:
+    return _history_text(id_or_entity, facts.history(ctx, id_or_entity))
+
+
 def build_server(ctx: Context) -> MCPServer:
     """Build the server for an open context. Exactly eight tools, no scope parameters."""
     server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS)
@@ -298,224 +513,91 @@ def build_server(ctx: Context) -> MCPServer:
     # and SQLite queries never stall the event loop while keeping connection access serial.
     @server.tool(name="brief", description=BRIEF_DOC, structured_output=False)
     async def brief_tool() -> str:
-        return await _run_ctx(ctx, gate, lambda: brief.build(ctx))
+        return await _run_ctx(ctx, gate, lambda: _exec_brief(ctx))
 
     @server.tool(name="recall", description=RECALL_DOC, structured_output=False)
     async def recall_tool(
-        query: Annotated[
-            str,
-            Field(
-                description="Search words. Include synonyms, root words and both languages.",
-                max_length=1000,
-            ),
-        ],
-        limit: Annotated[int, Field(description="Maximum number of facts.", ge=1, le=50)] = 5,
-        notes: Annotated[
-            int | None,
-            Field(
-                description=(
-                    "Maximum document excerpts to include (0 disables excerpts; defaults to 0 "
-                    "when compact=true, else 2)."
-                ),
-                ge=0,
-                le=10,
-            ),
-        ] = None,
-        compact: Annotated[
-            bool,
-            Field(description="If true, return one compact line per fact (id, text, status)."),
-        ] = False,
-        include_closed: Annotated[
-            bool, Field(description="Also return superseded and expired facts.")
-        ] = False,
-        as_of: Annotated[
-            str | None,
-            Field(
-                description=(
-                    "Optional point-in-time date (YYYY-MM-DD or ISO) for time-travel recall."
-                ),
-                max_length=MAX_DATE_CHARS,
-            ),
-        ] = None,
-        category: Annotated[
-            Literal["fact", "rule", "procedure", "preference"] | None,
-            Field(description="Optional filter: fact, rule, procedure, or preference."),
-        ] = None,
-        include_related: Annotated[
-            bool,
-            Field(description="Include related facts, up to two links away."),
-        ] = True,
+        query: QueryArg,
+        limit: LimitArg = 5,
+        notes: NotesArg = None,
+        compact: CompactArg = False,
+        include_closed: IncludeClosedArg = False,
+        as_of: AsOfArg = None,
+        category: CategoryFilterArg = None,
+        include_related: IncludeRelatedArg = True,
     ) -> str:
-        effective_notes = notes if notes is not None else (0 if compact else 2)
-        result = await _run_ctx(
+        return await _run_ctx(
             ctx,
             gate,
-            lambda: search.recall(
+            lambda: _exec_recall(
                 ctx,
                 query,
-                limit=limit,
-                notes_limit=effective_notes,
-                include_closed=include_closed,
-                as_of=as_of,
-                category=category,
-                include_related=include_related,
+                limit,
+                notes,
+                compact,
+                include_closed,
+                as_of,
+                category,
+                include_related,
             ),
         )
-        return _recall_text(query, result, include_closed, compact=compact)
 
     @server.tool(name="remember", description=REMEMBER_DOC, structured_output=False)
     async def remember_tool(
-        text: Annotated[
-            str, Field(description="The fact: one self-contained statement.", max_length=8000)
-        ],
-        keywords: Annotated[
-            list[str] | None,
-            Field(
-                description=(
-                    "Optional but recommended. Search words: synonyms, aliases, root words, "
-                    "Indonesian inflections. Auto-extracted from text if omitted."
-                )
-            ),
-        ] = None,
-        entities: Annotated[
-            list[str] | None,
-            Field(description="People, products or places the fact is about."),
-        ] = None,
-        tier: Annotated[
-            Literal["agent", "business", "global"],
-            Field(description="agent: private. business: shared in project. global: all projects."),
-        ] = "agent",
-        kind: Annotated[
-            Literal["stable", "volatile"] | None,
-            Field(description="stable or volatile. Default volatile."),
-        ] = None,
-        category: Annotated[
-            Literal["fact", "rule", "procedure", "preference"],
-            Field(description="Role of memory: fact (default), rule, procedure, or preference."),
-        ] = "fact",
-        pinned: Annotated[
-            bool,
-            Field(description="Pin this fact so it stays prioritized in brief and recall."),
-        ] = False,
-        review_after: Annotated[
-            str | None,
-            Field(
-                description="Date (YYYY-MM-DD) after which the fact needs checking.",
-                max_length=MAX_DATE_CHARS,
-            ),
-        ] = None,
-        episode: Annotated[
-            int | None,
-            Field(
-                description="Id of the offered episode this fact digests.",
-                ge=1,
-                le=MAX_EPISODE_ID,
-            ),
-        ] = None,
-        check_conflicts: Annotated[
-            bool,
-            Field(
-                description="Set false to skip conflict detection (e.g. append-only daily logs)."
-            ),
-        ] = True,
-        related_to: Annotated[
-            list[str] | None,
-            Field(
-                description=(
-                    "Optional list of complementary fact ids to link (prevents false conflicts)."
-                )
-            ),
-        ] = None,
-        dedup: Annotated[
-            bool,
-            Field(
-                description=(
-                    "If true (default), a text that repeats a stored fact word for word refreshes "
-                    "that fact instead of adding a second one."
-                )
-            ),
-        ] = True,
+        text: TextArg,
+        keywords: KeywordsArg = None,
+        entities: EntitiesArg = None,
+        tier: TierArg = "agent",
+        kind: KindArg = None,
+        category: CategoryArg = "fact",
+        pinned: PinnedArg = False,
+        review_after: ReviewAfterArg = None,
+        episode: EpisodeArg = None,
+        check_conflicts: CheckConflictsArg = True,
+        related_to: RelatedToArg = None,
+        dedup: DedupArg = True,
     ) -> str:
-        result = await _run_ctx(
+        return await _run_ctx(
             ctx,
             gate,
-            lambda: facts.remember(
+            lambda: _exec_remember(
                 ctx,
                 text,
-                keywords=keywords,
-                entities=entities,
-                tier=tier,
-                kind=kind,
-                category=category,
-                pinned=pinned,
-                review_after=review_after,
-                episode=episode,
-                check_conflicts=check_conflicts,
-                related_to=related_to,
-                dedup=dedup,
+                keywords,
+                entities,
+                tier,
+                kind,
+                category,
+                pinned,
+                review_after,
+                episode,
+                check_conflicts,
+                related_to,
+                dedup,
             ),
         )
-        return _remember_text(result)
 
     @server.tool(name="supersede", description=SUPERSEDE_DOC, structured_output=False)
-    async def supersede_tool(
-        old: Annotated[str, Field(description="Id of the outdated fact.", max_length=MAX_ID_CHARS)],
-        new: Annotated[
-            str, Field(description="Id of the fact that replaces it.", max_length=MAX_ID_CHARS)
-        ],
-    ) -> str:
-        return await _run_ctx(ctx, gate, lambda: facts.supersede(ctx, old, new).message)
+    async def supersede_tool(old: OldFactIdArg, new: NewFactIdArg) -> str:
+        return await _run_ctx(ctx, gate, lambda: _exec_supersede(ctx, old, new))
 
     @server.tool(name="confirm", description=CONFIRM_DOC, structured_output=False)
-    async def confirm_tool(
-        id: Annotated[str, Field(description="Id of the fact.", max_length=MAX_ID_CHARS)],
-        reason: Annotated[
-            str,
-            Field(
-                description="Why it still holds. Name the other fact id for a conflict.",
-                max_length=MAX_REASON_CHARS,
-            ),
-        ],
-    ) -> str:
-        return await _run_ctx(ctx, gate, lambda: facts.confirm(ctx, id, reason).message)
+    async def confirm_tool(id: FactIdArg, reason: ReasonArg) -> str:
+        return await _run_ctx(ctx, gate, lambda: _exec_confirm(ctx, id, reason))
 
     @server.tool(name="retract", description=RETRACT_DOC, structured_output=False)
-    async def retract_tool(
-        id: Annotated[str, Field(description="Id of the fact.", max_length=MAX_ID_CHARS)],
-        reason: Annotated[
-            str,
-            Field(
-                description="Why it was never true: who said so, or which source was wrong.",
-                max_length=MAX_REASON_CHARS,
-            ),
-        ],
-    ) -> str:
-        return await _run_ctx(ctx, gate, lambda: facts.retract(ctx, id, reason).message)
+    async def retract_tool(id: FactIdArg, reason: ReasonArg) -> str:
+        return await _run_ctx(ctx, gate, lambda: _exec_retract(ctx, id, reason))
 
     @server.tool(name="forget", description=FORGET_DOC, structured_output=False)
-    async def forget_tool(
-        id: Annotated[str, Field(description="Id of the fact to delete.", max_length=MAX_ID_CHARS)],
-    ) -> str:
-        await _run_ctx(ctx, gate, lambda: facts.forget(ctx, id))
-        return f"Forgot {id}. Its text is deleted for good; a log entry without content remains."
+    async def forget_tool(id: FactIdArg) -> str:
+        return await _run_ctx(ctx, gate, lambda: _exec_forget(ctx, id))
 
     @server.tool(name="history", description=HISTORY_DOC, structured_output=False)
-    async def history_tool(
-        id_or_entity: Annotated[
-            str,
-            Field(
-                description="A fact id (f_...) or an entity name.",
-                max_length=MAX_ID_OR_ENTITY_CHARS,
-            ),
-        ],
-    ) -> str:
-        entries = await _run_ctx(ctx, gate, lambda: facts.history(ctx, id_or_entity))
-        return _history_text(id_or_entity, entries)
+    async def history_tool(id_or_entity: HistoryTargetArg) -> str:
+        return await _run_ctx(ctx, gate, lambda: _exec_history(ctx, id_or_entity))
 
     return server
-
-
-_BUSINESS_FIELD_DESC = "Target business name (must be in this server's allowlist)."
 
 
 def build_multi_server(
@@ -588,227 +670,90 @@ def build_multi_server(
     )
 
     @server.tool(name="brief", description=BRIEF_DOC, structured_output=False)
-    async def brief_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
-    ) -> str:
-        return await _run_business(business, brief.build)
+    async def brief_tool(business: BusinessArg) -> str:
+        return await _run_business(business, _exec_brief)
 
     @server.tool(name="recall", description=RECALL_DOC, structured_output=False)
     async def recall_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
-        query: Annotated[
-            str,
-            Field(
-                description="Search words. Include synonyms, root words and both languages.",
-                max_length=1000,
-            ),
-        ],
-        limit: Annotated[int, Field(description="Maximum number of facts.", ge=1, le=50)] = 5,
-        notes: Annotated[
-            int | None,
-            Field(
-                description=(
-                    "Maximum document excerpts to include (0 disables excerpts; defaults to 0 "
-                    "when compact=true, else 2)."
-                ),
-                ge=0,
-                le=10,
-            ),
-        ] = None,
-        compact: Annotated[
-            bool,
-            Field(description="If true, return one compact line per fact (id, text, status)."),
-        ] = False,
-        include_closed: Annotated[
-            bool, Field(description="Also return superseded and expired facts.")
-        ] = False,
-        as_of: Annotated[
-            str | None,
-            Field(
-                description=(
-                    "Optional point-in-time date (YYYY-MM-DD or ISO) for time-travel recall."
-                ),
-                max_length=MAX_DATE_CHARS,
-            ),
-        ] = None,
-        category: Annotated[
-            Literal["fact", "rule", "procedure", "preference"] | None,
-            Field(description="Optional filter: fact, rule, procedure, or preference."),
-        ] = None,
-        include_related: Annotated[
-            bool,
-            Field(description="Include related facts, up to two links away."),
-        ] = True,
+        business: BusinessArg,
+        query: QueryArg,
+        limit: LimitArg = 5,
+        notes: NotesArg = None,
+        compact: CompactArg = False,
+        include_closed: IncludeClosedArg = False,
+        as_of: AsOfArg = None,
+        category: CategoryFilterArg = None,
+        include_related: IncludeRelatedArg = True,
     ) -> str:
-        effective_notes = notes if notes is not None else (0 if compact else 2)
-        result = await _run_business(
+        return await _run_business(
             business,
-            lambda c: search.recall(
+            lambda c: _exec_recall(
                 c,
                 query,
-                limit=limit,
-                notes_limit=effective_notes,
-                include_closed=include_closed,
-                as_of=as_of,
-                category=category,
-                include_related=include_related,
+                limit,
+                notes,
+                compact,
+                include_closed,
+                as_of,
+                category,
+                include_related,
             ),
         )
-        return _recall_text(query, result, include_closed, compact=compact)
 
     @server.tool(name="remember", description=REMEMBER_DOC, structured_output=False)
     async def remember_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
-        text: Annotated[
-            str, Field(description="The fact: one self-contained statement.", max_length=8000)
-        ],
-        keywords: Annotated[
-            list[str] | None,
-            Field(
-                description=(
-                    "Optional but recommended. Search words: synonyms, aliases, root words, "
-                    "Indonesian inflections. Auto-extracted from text if omitted."
-                )
-            ),
-        ] = None,
-        entities: Annotated[
-            list[str] | None,
-            Field(description="People, products or places the fact is about."),
-        ] = None,
-        tier: Annotated[
-            Literal["agent", "business", "global"],
-            Field(description="agent: private. business: shared in project. global: all projects."),
-        ] = "agent",
-        kind: Annotated[
-            Literal["stable", "volatile"] | None,
-            Field(description="stable or volatile. Default volatile."),
-        ] = None,
-        category: Annotated[
-            Literal["fact", "rule", "procedure", "preference"],
-            Field(description="Role of memory: fact (default), rule, procedure, or preference."),
-        ] = "fact",
-        pinned: Annotated[
-            bool,
-            Field(description="Pin this fact so it stays prioritized in brief and recall."),
-        ] = False,
-        review_after: Annotated[
-            str | None,
-            Field(
-                description="Date (YYYY-MM-DD) after which the fact needs checking.",
-                max_length=MAX_DATE_CHARS,
-            ),
-        ] = None,
-        episode: Annotated[
-            int | None,
-            Field(
-                description="Id of the offered episode this fact digests.",
-                ge=1,
-                le=MAX_EPISODE_ID,
-            ),
-        ] = None,
-        check_conflicts: Annotated[
-            bool,
-            Field(
-                description="Set false to skip conflict detection (e.g. append-only daily logs)."
-            ),
-        ] = True,
-        related_to: Annotated[
-            list[str] | None,
-            Field(
-                description=(
-                    "Optional list of complementary fact ids to link (prevents false conflicts)."
-                )
-            ),
-        ] = None,
-        dedup: Annotated[
-            bool,
-            Field(
-                description=(
-                    "If true (default), a text that repeats a stored fact word for word refreshes "
-                    "that fact instead of adding a second one."
-                )
-            ),
-        ] = True,
+        business: BusinessArg,
+        text: TextArg,
+        keywords: KeywordsArg = None,
+        entities: EntitiesArg = None,
+        tier: TierArg = "agent",
+        kind: KindArg = None,
+        category: CategoryArg = "fact",
+        pinned: PinnedArg = False,
+        review_after: ReviewAfterArg = None,
+        episode: EpisodeArg = None,
+        check_conflicts: CheckConflictsArg = True,
+        related_to: RelatedToArg = None,
+        dedup: DedupArg = True,
     ) -> str:
-        result = await _run_business(
+        return await _run_business(
             business,
-            lambda c: facts.remember(
+            lambda c: _exec_remember(
                 c,
                 text,
-                keywords=keywords,
-                entities=entities,
-                tier=tier,
-                kind=kind,
-                category=category,
-                pinned=pinned,
-                review_after=review_after,
-                episode=episode,
-                check_conflicts=check_conflicts,
-                related_to=related_to,
-                dedup=dedup,
+                keywords,
+                entities,
+                tier,
+                kind,
+                category,
+                pinned,
+                review_after,
+                episode,
+                check_conflicts,
+                related_to,
+                dedup,
             ),
         )
-        return _remember_text(result)
 
     @server.tool(name="supersede", description=SUPERSEDE_DOC, structured_output=False)
-    async def supersede_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
-        old: Annotated[str, Field(description="Id of the outdated fact.", max_length=MAX_ID_CHARS)],
-        new: Annotated[
-            str, Field(description="Id of the fact that replaces it.", max_length=MAX_ID_CHARS)
-        ],
-    ) -> str:
-        return await _run_business(business, lambda c: facts.supersede(c, old, new).message)
+    async def supersede_tool(business: BusinessArg, old: OldFactIdArg, new: NewFactIdArg) -> str:
+        return await _run_business(business, lambda c: _exec_supersede(c, old, new))
 
     @server.tool(name="confirm", description=CONFIRM_DOC, structured_output=False)
-    async def confirm_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
-        id: Annotated[str, Field(description="Id of the fact.", max_length=MAX_ID_CHARS)],
-        reason: Annotated[
-            str,
-            Field(
-                description="Why it still holds. Name the other fact id for a conflict.",
-                max_length=MAX_REASON_CHARS,
-            ),
-        ],
-    ) -> str:
-        return await _run_business(business, lambda c: facts.confirm(c, id, reason).message)
+    async def confirm_tool(business: BusinessArg, id: FactIdArg, reason: ReasonArg) -> str:
+        return await _run_business(business, lambda c: _exec_confirm(c, id, reason))
 
     @server.tool(name="retract", description=RETRACT_DOC, structured_output=False)
-    async def retract_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
-        id: Annotated[str, Field(description="Id of the fact.", max_length=MAX_ID_CHARS)],
-        reason: Annotated[
-            str,
-            Field(
-                description="Why it was never true: who said so, or which source was wrong.",
-                max_length=MAX_REASON_CHARS,
-            ),
-        ],
-    ) -> str:
-        return await _run_business(business, lambda c: facts.retract(c, id, reason).message)
+    async def retract_tool(business: BusinessArg, id: FactIdArg, reason: ReasonArg) -> str:
+        return await _run_business(business, lambda c: _exec_retract(c, id, reason))
 
     @server.tool(name="forget", description=FORGET_DOC, structured_output=False)
-    async def forget_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
-        id: Annotated[str, Field(description="Id of the fact to delete.", max_length=MAX_ID_CHARS)],
-    ) -> str:
-        await _run_business(business, lambda c: facts.forget(c, id))
-        return f"Forgot {id}. Its text is deleted for good; a log entry without content remains."
+    async def forget_tool(business: BusinessArg, id: FactIdArg) -> str:
+        return await _run_business(business, lambda c: _exec_forget(c, id))
 
     @server.tool(name="history", description=HISTORY_DOC, structured_output=False)
-    async def history_tool(
-        business: Annotated[str, Field(description=_BUSINESS_FIELD_DESC, max_length=MAX_ID_CHARS)],
-        id_or_entity: Annotated[
-            str,
-            Field(
-                description="A fact id (f_...) or an entity name.",
-                max_length=MAX_ID_OR_ENTITY_CHARS,
-            ),
-        ],
-    ) -> str:
-        entries = await _run_business(business, lambda c: facts.history(c, id_or_entity))
-        return _history_text(id_or_entity, entries)
+    async def history_tool(business: BusinessArg, id_or_entity: HistoryTargetArg) -> str:
+        return await _run_business(business, lambda c: _exec_history(c, id_or_entity))
 
     return server, opened
 
