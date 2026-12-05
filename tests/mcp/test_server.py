@@ -775,3 +775,61 @@ def test_single_and_multi_server_tool_schemas_match_except_business(
         }, name
         single_required = list(single_schema.get("required", []))
         assert multi_schema.get("required") == ["business", *single_required], name
+
+
+def test_remember_links_part_of_in_single_and_multi_server(ingatan_home: Path) -> None:
+    from ingatan.mcp.server import build_multi_server
+
+    with open_context(Scope(business="tokoku", agent="asisten", home=ingatan_home)) as ctx:
+        single = build_server(ctx)
+        multi, opened = build_multi_server(["toko-a"], agent="asisten", home=ingatan_home)
+
+        async def go() -> tuple[dict[str, Any], dict[str, Any]]:
+            single_now: dict[str, Any] = {}
+            async with Client(single) as client:
+                whole = await client.call_tool(
+                    "remember", {"text": "Gudang utama toko.", "entities": ["gudang"]}
+                )
+                assert not whole.is_error
+                whole_id = FACT_ID.search(text_of(whole)).group(0)  # type: ignore[union-attr]
+                part = await client.call_tool(
+                    "remember",
+                    {
+                        "text": "Rak gula ada di gudang utama.",
+                        "part_of": [whole_id],
+                    },
+                )
+                assert not part.is_error
+                bad = await client.call_tool(
+                    "remember",
+                    {"text": "Rak kopi belum jelas.", "part_of": ["f_000000000000"]},
+                )
+                assert bad.is_error
+                single_now["whole"] = whole_id
+            multi_now: dict[str, Any] = {}
+            async with Client(multi) as client:
+                whole = await client.call_tool(
+                    "remember",
+                    {"business": "toko-a", "text": "Gudang toko-a.", "entities": ["gudang"]},
+                )
+                assert not whole.is_error
+                whole_id = FACT_ID.search(text_of(whole)).group(0)  # type: ignore[union-attr]
+                part = await client.call_tool(
+                    "remember",
+                    {
+                        "business": "toko-a",
+                        "text": "Rak gula toko-a ada di gudang.",
+                        "part_of": [whole_id],
+                    },
+                )
+                assert not part.is_error
+                multi_now["whole"] = whole_id
+            return single_now, multi_now
+
+        single_now, _multi_now = run_async(go())
+        for ctx_opened in opened.values():
+            ctx_opened.close()
+        edge_single = ctx.business.execute(
+            "SELECT relation FROM edges WHERE dst_id = ?", (single_now["whole"],)
+        ).fetchone()
+        assert edge_single["relation"] == "part_of"

@@ -86,7 +86,8 @@ RECALL_DOC = (
 
 REMEMBER_DOC = (
     "Remember(text, ...): save one fact (required parameter is `text`, not `content`) so you and "
-    "future sessions can find it later. Write one self-contained statement (who, what, when). "
+    "future sessions can find it later; `part_of` links it to its parent/whole fact id. "
+    "Write one self-contained statement (who, what, when). "
     "Pass `keywords` with synonyms, aliases (including nicknames the user uses for sheets/docs), "
     "root words, and Indonesian inflections (if omitted, basic keywords are auto-extracted from "
     "the text). Pass `entities` for the people, products, or places the fact is about (consistent "
@@ -385,6 +386,15 @@ RelatedToArg = Annotated[
         description="Optional list of complementary fact ids to link (prevents false conflicts)."
     ),
 ]
+PartOfArg = Annotated[
+    list[str] | None,
+    Field(
+        description=(
+            "Optional list of parent/whole fact ids this fact is part of "
+            "(prevents false conflicts)."
+        )
+    ),
+]
 DedupArg = Annotated[
     bool,
     Field(
@@ -463,6 +473,7 @@ def _exec_remember(
     check_conflicts: bool,
     related_to: list[str] | None,
     dedup: bool,
+    part_of: list[str] | None = None,
 ) -> str:
     return _remember_text(
         facts.remember(
@@ -479,6 +490,7 @@ def _exec_remember(
             check_conflicts=check_conflicts,
             related_to=related_to,
             dedup=dedup,
+            part_of=part_of,
         )
     )
 
@@ -555,6 +567,7 @@ def build_server(ctx: Context) -> MCPServer:
         episode: EpisodeArg = None,
         check_conflicts: CheckConflictsArg = True,
         related_to: RelatedToArg = None,
+        part_of: PartOfArg = None,
         dedup: DedupArg = True,
     ) -> str:
         return await _run_ctx(
@@ -574,6 +587,7 @@ def build_server(ctx: Context) -> MCPServer:
                 check_conflicts,
                 related_to,
                 dedup,
+                part_of=part_of,
             ),
         )
 
@@ -714,6 +728,7 @@ def build_multi_server(
         episode: EpisodeArg = None,
         check_conflicts: CheckConflictsArg = True,
         related_to: RelatedToArg = None,
+        part_of: PartOfArg = None,
         dedup: DedupArg = True,
     ) -> str:
         return await _run_business(
@@ -732,6 +747,7 @@ def build_multi_server(
                 check_conflicts,
                 related_to,
                 dedup,
+                part_of=part_of,
             ),
         )
 
