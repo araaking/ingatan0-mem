@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import ipaddress
 import os
 import re
 import sqlite3
@@ -18,6 +17,7 @@ from typing import Any
 
 from ingatan import db
 from ingatan.errors import ConfigError, ValidationError
+from ingatan.scope._net import is_loopback_host, is_private_or_loopback_host
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -47,6 +47,8 @@ __all__ = [
     "db_path",
     "find_config",
     "find_fact",
+    "is_loopback_host",
+    "is_private_or_loopback_host",
     "load_embeddings",
     "load_home_config",
     "open_context",
@@ -360,7 +362,7 @@ def validate_api_base(
     except ValueError as exc:
         raise ConfigError(f"[{section}] api_base has an invalid port: {value!r}.") from exc
     host = parsed.hostname.casefold()
-    is_loopback = host in ("localhost",) or _is_loopback_or_private(host)
+    is_loopback = is_private_or_loopback_host(host)
     if parsed.scheme == "https":
         return text
     if parsed.scheme == "http" and is_loopback:
@@ -371,14 +373,6 @@ def validate_api_base(
         f"Set it in <INGATAN_HOME>/config.toml or {env_name}, "
         "not in a project .ingatan.toml."
     )
-
-
-def _is_loopback_or_private(host: str) -> bool:
-    try:
-        addr = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return bool(addr.is_loopback or (addr.is_private and not addr.is_link_local))
 
 
 _ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")

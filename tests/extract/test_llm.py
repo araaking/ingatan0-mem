@@ -320,6 +320,7 @@ def test_a_local_endpoint_is_never_reached_through_an_environment_proxy(
         ("::1", True),
         ("api.openai.com", False),
         ("8.8.8.8", False),
+        ("169.254.169.254", False),
         ("", False),
         (None, False),
     ],

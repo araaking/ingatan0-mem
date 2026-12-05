@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ipaddress
 import json
 import os
 import sqlite3
@@ -28,7 +27,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.facts import backfill
 from ingatan.mcp.server import build_server
-from ingatan.scope import Context, Scope, data_home, open_context
+from ingatan.scope import Context, Scope, data_home, is_loopback_host, open_context
 from ingatan.search import unload_local_models
 from ingatan.search.local import limit_math_threads
 from ingatan.tokens import TokenStore
@@ -58,14 +57,8 @@ Send = Callable[[Message], Awaitable[None]]
 
 
 def is_loopback(host: str) -> bool:
-    """True for `localhost` and for loopback IP addresses (127.0.0.0/8, ::1)."""
-    name = host.strip().strip("[]").lower()
-    if name == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(name).is_loopback
-    except ValueError:
-        return False
+    """True for `localhost` and for loopback IP addresses (127.x, ::1, `[::1]`)."""
+    return is_loopback_host(host)
 
 
 async def _respond(
