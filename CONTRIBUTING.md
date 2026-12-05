@@ -1,7 +1,7 @@
 # Contributing to Ingatan
 
 Read [docs/PRD.md](docs/PRD.md) for behaviour, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for
-names, signatures and storage, and [docs/PLAN.md](docs/PLAN.md) for the task list. When PRD and
+names, signatures and storage. When PRD and
 code disagree, PRD wins on behaviour and ARCHITECTURE on names. Say so in your pull request if you
 deviate.
 
@@ -126,15 +126,15 @@ Schema changes are numbered SQL files, applied in order above `PRAGMA user_versi
 
 ## Pick an issue
 
-Tasks are `T-1` to `T-31` in [docs/PLAN.md](docs/PLAN.md). Each lists what it satisfies (PRD ids),
-what it depends on, a size (S under half a day, M about a day, L about two days) and checkboxes
-that define done. Open items with no task yet, such as real incidents for the eval set, are listed
-in the README "Status" section.
+The MVP task list (`T-1` to `T-31`) was completed and removed from `docs/`; it is in the git
+history (`git log -- docs/PLAN.md`). The `T-` numbers in code comments, tests and workflows are
+its task numbers. What is still open is in [docs/ROADMAP.md](docs/ROADMAP.md) and in the README
+"Status" section, such as real incidents for the eval set.
 
 Good starting points: the remaining "not verified" items in `docs/setup-claude-code.md` and
-`docs/setup-hermes.md` (running the integration for real and reporting what happened), T-27 (real
-incident scenarios, needs the owner), T-30 (the first PyPI release, needs the owner), and T-31
-(dogfood notes). Comment on the issue before starting so two people do not do the same task.
+`docs/setup-hermes.md` (running the integration for real and reporting what happened) and real
+incident scenarios for the eval set (these need the owner). Comment on the issue before starting
+so two people do not do the same task.
 
 ## Style
 

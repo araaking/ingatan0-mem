@@ -2,8 +2,8 @@
 
 Status: planned, unless an item says otherwise. This page records what was agreed as worth
 building next, why, and the constraints each item has to respect. An item becomes a
-changelog entry when it ships and is removed from this page. The task-level plan for all of
-it is in [ROADMAP_PLAN.md](ROADMAP_PLAN.md).
+changelog entry when it ships and is removed from this page. The task-level plan that once went with it
+(`docs/ROADMAP_PLAN.md`) was completed and removed; it is in the git history.
 
 Every item is bound by the invariants in [AGENTS.md](../AGENTS.md). The ones that shape
 this roadmap most:

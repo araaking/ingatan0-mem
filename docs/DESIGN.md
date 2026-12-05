@@ -1,6 +1,6 @@
 # Ingatan design
 
-Status: agreed design, no code yet. Last updated 2026-11-11.
+Status: implemented (version 0.1.0 and later). Kept as the record of the agreed principles. Written 2026-11-11.
 
 Ingatan is a shared memory for AI agents: one SQLite file per business, facts that
 know when to be doubted, and no LLM or embedding model required on the server.
@@ -148,7 +148,7 @@ weeks are narrowed to a build the author can use every day.
 
 Detail decisions made after this document (conflict resolution, changes to
 shared facts, what ingest produces, and implementation defaults) are in
-`PRD.md` section 12. Tasks are in `PLAN.md`.
+`PRD.md` section 12. The MVP task list (`docs/PLAN.md`) was completed and removed; it is in the git history (`git log -- docs/PLAN.md`).
 
 Memory is separate per machine during the MVP. Start empty, no migration from the
 current memory server.

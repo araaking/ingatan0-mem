@@ -275,7 +275,7 @@ Long-term direction, not an MVP metric: 20 or more external contributors, or 200
 | R-9 | SQLite builds without FTS5 or the trigram tokenizer on some Python distributions. | `doctor` checks both (FR-52). CI runs on three operating systems. |
 | R-10 | Several agents write to one file at once. | WAL mode and a concurrency test (NFR-2, NFR-12). |
 | R-11 | The targets in section 9 are guesses and may be wrong. | Stated as guesses. Revisit after first data. |
-| R-12 | The plan is larger than the time first set for it. | The first two weeks are narrowed to daily use, and release work moves to weeks 3 to 4. PLAN.md has the schedule, the risk and a cut order. |
+| R-12 | The plan is larger than the time first set for it. | The first two weeks are narrowed to daily use, and release work moves to weeks 3 to 4. The MVP plan (`docs/PLAN.md`, completed and removed; see the git history) had the schedule, the risk and a cut order. |
 | R-13 | The eval set depends on ten real incidents that only the author can supply. | Ask for them in week 1. Fill the rest with pattern-based scenarios. |
 
 ## 11. Out of scope for the MVP

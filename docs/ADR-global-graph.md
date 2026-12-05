@@ -1,7 +1,7 @@
 # ADR: Global-to-global `edges`/`conflicts` graph placement
 
 Status: accepted (documents the shipped behaviour; options evaluated for the record).
-Date: 2026-12-05. Related: [AUDIT.md](AUDIT.md) (V2/R7/F4), [ARCHITECTURE.md](ARCHITECTURE.md), [tests/facts/test_remember.py](../tests/facts/test_remember.py).
+Date: 2026-12-05. Related: the finding numbers V2, R7 and F4 of an earlier audit (completed; its report `docs/AUDIT.md` was removed and is in the git history: `git log -- docs/AUDIT.md`), [ARCHITECTURE.md](ARCHITECTURE.md), [tests/facts/test_remember.py](../tests/facts/test_remember.py).
 
 ## Context
 
