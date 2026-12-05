@@ -7,7 +7,11 @@ is in the log and can be undone:
 
 - `keep_both`: `confirm` on the newer fact with a reason that names the older one (that is
   what resolves the pair), then a `related_to` link between the two, which has a `link`
-  entry of its own (undo the link first, then the confirm).
+  entry of its own (undo the link first, then the confirm). It is a full confirmation: both
+  facts are said to be true, so the review date moves out and the "check first" mark goes.
+- `dismiss`: the same confirm with `settle_only`, without the link. It settles the pair and
+  leaves `review_after` and the "check first" mark alone: "these two are unrelated" says
+  nothing about whether either fact was checked.
 - `keep_newer` / `keep_older`: `supersede` of the other fact.
 
 Forgetting one of the two is not offered here: `forget` cannot be undone and keeps its own
@@ -143,6 +147,7 @@ def resolve_pair(ctx: Context, pair: OpenConflict, action: str) -> ReviewOutcome
             ctx,
             pair.newer_id,
             f"Dismissed conflict with {pair.older_id}: unrelated facts, kept separate.",
+            settle_only=True,
         )
         return ReviewOutcome(
             f"Dismissed conflict between {pair.newer_id} and {pair.older_id} (not linked)."

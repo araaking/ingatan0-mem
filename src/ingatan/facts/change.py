@@ -5,10 +5,9 @@ from __future__ import annotations
 import re
 import sqlite3
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any
 
-from ingatan import audit, timeutil
+from ingatan import audit
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts import backfill
@@ -21,7 +20,13 @@ from ingatan.facts._util import (
     reload_open,
     resolve_conflicts,
 )
-from ingatan.facts.create import create_fact, insert_proposal
+from ingatan.facts.create import (
+    _find_withdrawn,  # pyright: ignore[reportPrivateUsage]
+    create_fact,
+    insert_proposal,
+    next_review,
+    withdrawn_detail,
+)
 from ingatan.scope import Context, find_fact
 from ingatan.search import embed as embed_store
 
@@ -164,6 +169,22 @@ def _promote_and_supersede(
         # Read again under the write lock: another process may have closed either fact.
         old_row = reload_open(old_conn, str(old_row["id"]))
         reload_open(ctx.business, str(source_row["id"]))
+        # A statement that was withdrawn in this tier does not come back through a promotion:
+        # `remember` refuses it, and so must this path (docs/RETRACTION.md). Checked before
+        # anything is written, so the fact being replaced stays open.
+        tombstone = _find_withdrawn(
+            ctx,
+            old_conn,
+            tier=str(old_row["tier"]),
+            category=str(fields["category"]),
+            clean_text=text,
+            entities=list(fields["entities"]),
+        )
+        if tombstone is not None:
+            raise ValidationError(
+                f"Not promoted: this statement was {withdrawn_detail(tombstone)}. "
+                f"{old_row['id']} is left as it is. If it is true after all, tell the user."
+            )
         promoted_id = create_fact(old_conn, ctx, fields, _write_audit=False)
         if vec:
             embed_store.store_fact_embedding(
@@ -351,11 +372,16 @@ def _queue_change(
     )
 
 
-def confirm(ctx: Context, fact_id: str, reason: str) -> ConfirmResult:
+def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = False) -> ConfirmResult:
     """Say a fact is still true: push `review_after` out and clear its doubt flags.
 
     The cheap checks come first: the fact must exist and the reason must be at most
     `MAX_REASON_CHARS` long before any work is done on its text.
+
+    `settle_only` is for a dismissal: it resolves the open pairs and writes the log entry but
+    leaves `review_after` and `pending_proposal` alone, because "these two are unrelated"
+    says nothing about whether the fact was checked. The entry has the same shape (`before`
+    and `after` hold the two keys, equal), so `undo` handles it like any confirm.
     """
     found = find_fact(ctx, fact_id)
     if found is None:
@@ -375,14 +401,16 @@ def confirm(ctx: Context, fact_id: str, reason: str) -> ConfirmResult:
         # Read again under the write lock, so the log entry holds the values replaced now.
         row = reload_open(conn, fact_id)
         new_review = row["review_after"]
-        if row["kind"] == "volatile" and row["review_interval_days"]:
-            new_review = timeutil.iso(
-                timeutil.now() + timedelta(days=int(row["review_interval_days"]))
+        new_mark = None
+        if settle_only:
+            new_mark = row["pending_proposal"]
+        else:
+            if row["kind"] == "volatile" and row["review_interval_days"]:
+                new_review = next_review(int(row["review_interval_days"]))
+            conn.execute(
+                "UPDATE facts SET review_after = ?, pending_proposal = NULL WHERE id = ?",
+                (new_review, fact_id),
             )
-        conn.execute(
-            "UPDATE facts SET review_after = ?, pending_proposal = NULL WHERE id = ?",
-            (new_review, fact_id),
-        )
         resolved = resolve_conflicts(ctx, fact_id, "confirm", only_with=named)
         audit.write(
             conn,
@@ -397,7 +425,7 @@ def confirm(ctx: Context, fact_id: str, reason: str) -> ConfirmResult:
             },
             after={
                 "review_after": new_review,
-                "pending_proposal": None,
+                "pending_proposal": new_mark,
                 "reason": clean_reason,
                 "resolved_conflicts": resolved,
             },

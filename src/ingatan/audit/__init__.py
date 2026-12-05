@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -56,6 +58,26 @@ class Diff:
     after: dict[str, Any] | None
 
 
+_ord_lock = threading.Lock()
+_last_ord = 0
+
+
+def _next_ord() -> int:
+    """The `log.ord` of a new entry: wall-clock nanoseconds, strictly increasing in this process.
+
+    `ts` counts whole seconds and ids order entries inside one file only, so this is what
+    tells which of two entries of the two files came first. `max(..., last + 1)` keeps the
+    values distinct on a clock that steps coarsely (milliseconds on older Windows Pythons)
+    or goes back a little. It uses the real clock on purpose: `timeutil.now()` is frozen in
+    tests, and the order of two writes inside one frozen second is what this value records.
+    It is a time and never content, so `scrub` leaves it alone.
+    """
+    global _last_ord
+    with _ord_lock:
+        _last_ord = max(time.time_ns(), _last_ord + 1)
+        return _last_ord
+
+
 def write(
     conn: sqlite3.Connection,
     *,
@@ -81,9 +103,9 @@ def write(
         else json.dumps({"before": before, "after": after}, ensure_ascii=False)
     )
     cursor = conn.execute(
-        "INSERT INTO log (ts, agent, op, fact_id, tier, owner, change) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (timeutil.iso(timeutil.now()), agent, op, fact_id, tier, owner, change),
+        "INSERT INTO log (ts, agent, op, fact_id, tier, owner, change, ord) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (timeutil.iso(timeutil.now()), agent, op, fact_id, tier, owner, change, _next_ord()),
     )
     assert cursor.lastrowid is not None
     return cursor.lastrowid

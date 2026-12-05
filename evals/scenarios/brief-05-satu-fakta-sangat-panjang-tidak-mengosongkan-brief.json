@@ -1,0 +1,63 @@
+{
+  "id": "brief-05-satu-fakta-sangat-panjang-tidak-mengosongkan-brief",
+  "title": "Satu fakta bisnis yang sangat panjang dan sering dipakai tidak mengosongkan brief 300 token: fakta pendek tetap tercantum",
+  "category": "brief",
+  "source": "pattern",
+  "token_budget": 300,
+  "actors": {"asisten": {"business": "tokoku", "agent": "asisten"}},
+  "steps": [
+    {
+      "op": "remember",
+      "key": "panjang",
+      "text": "Prosedur penutupan toko harian: kasir menghitung uang tunai di laci dan mencocokkannya dengan laporan penjualan, lalu memotret hasil hitungan untuk arsip. Admin gudang memeriksa semua rak, menyusun barang retur di troli khusus, dan mencatat selisih stok pada lembar stok opname harian. Prosedur penutupan toko harian: kasir menghitung uang tunai di laci dan mencocokkannya dengan laporan penjualan, lalu memotret hasil hitungan untuk arsip. Admin gudang memeriksa semua rak, menyusun barang retur di troli khusus, dan mencatat selisih stok pada lembar stok opname harian. Prosedur penutupan toko harian: kasir menghitung uang tunai di laci dan mencocokkannya dengan laporan penjualan, lalu memotret hasil hitungan untuk arsip. Admin gudang memeriksa semua rak, menyusun barang retur di troli khusus, dan mencatat selisih stok pada lembar stok opname harian. Prosedur penutupan toko harian: kasir menghitung uang tunai di laci dan mencocokkannya dengan laporan penjualan, lalu memotret hasil hitungan untuk arsip. Admin gudang memeriksa semua rak, menyusun barang retur di troli khusus, dan mencatat selisih stok pada lembar stok opname harian. Prosedur penutupan toko harian: kasir menghitung uang tunai di laci dan mencocokkannya dengan laporan penjualan, lalu memotret hasil hitungan untuk arsip. Admin gudang memeriksa semua rak, menyusun barang retur di troli khusus, dan mencatat selisih stok pada lembar stok opname harian. Prosedur penutupan toko harian: kasir menghitung uang tunai di laci dan mencocokkannya dengan laporan penjualan, lalu memotret hasil hitungan untuk arsip. Admin gudang memeriksa semua rak, menyusun barang retur di troli khusus, dan mencatat selisih stok pada lembar stok opname harian.",
+      "keywords": ["penutupan", "tutup toko", "prosedur"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "s1",
+      "text": "Jadwal posting Instagram toko adalah Senin, Rabu, dan Jumat pukul 19.00.",
+      "keywords": ["konten","media sosial"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "s2",
+      "text": "Garansi jahitan berlaku 30 hari sejak barang diterima pembeli.",
+      "keywords": ["jaminan","klaim"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "s3",
+      "text": "Kurir lokal mengantar pesanan dalam kota Bandung setiap sore.",
+      "keywords": ["antar","kurir"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "s4",
+      "text": "Biaya admin marketplace sebesar 4 persen dari nilai transaksi.",
+      "keywords": ["komisi","biaya"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "prosedur penutupan toko harian",
+      "expect_top5": ["panjang"],
+      "repeat": 10
+    },
+    {
+      "op": "brief",
+      "expect_in_section": {
+        "business": ["s1", "s2", "s3", "s4"]
+      },
+      "max_tokens": 300
+    }
+  ]
+}

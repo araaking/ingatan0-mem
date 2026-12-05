@@ -8,7 +8,7 @@ from typing import Annotated, Any
 import typer
 
 from ingatan import search
-from ingatan.cli._shared import AgentOption, BusinessOption, app, cli_command
+from ingatan.cli._shared import AgentOption, BusinessOption, app, cli_command, open_ctx
 from ingatan.cli.render import safe
 from ingatan.search.core import FactHit, RecallExplain
 
@@ -76,9 +76,7 @@ def recall_command(
     agent: AgentOption = None,
 ) -> None:
     """Search memory and show what `recall` would return (diagnostic; no use counts by default)."""
-    from ingatan.cli import commands
-
-    with commands._open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         result = search.recall(
             ctx,
             query,

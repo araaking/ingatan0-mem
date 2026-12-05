@@ -20,6 +20,7 @@ __all__ = [
     "extract_auto_keywords",
     "extract_content_tokens",
     "extract_date_markers",
+    "extract_figures",
     "extract_identifier_phrases",
     "extract_resource_ids",
 ]
@@ -89,6 +90,10 @@ _MONTH_DAY = re.compile(
     rf"\b({_MONTH_ALT})\s+(\d{{1,2}}(?:\s*[-–]\s*\d{{1,2}})?)\b(?:,?\s+(20\d{{2}}))?",
     re.IGNORECASE,
 )
+# A number as written in text: `120`, `100.000`, `15.00`, `12,5`. It may follow a letter
+# (`Rp100.000`) but not a digit or a separator, so a number is read from its first digit.
+_FIGURE = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)*")
+_THOUSANDS = re.compile(r"\d{1,3}(?:[.,]\d{3})+")
 _WEEK_MARKER = re.compile(r"\b(?:w(\d{1,2})|minggu\s+(?:ke[- ]?)?(\d{1,2}))\b", re.IGNORECASE)
 
 _SNAPSHOT_CUES: frozenset[str] = frozenset(
@@ -419,6 +424,22 @@ def extract_content_tokens(
     return out
 
 
+def extract_figures(text: str) -> set[str]:
+    """The numbers in `text`, in a form that compares equal however they are written.
+
+    `Rp 100.000`, `Rp100,000` and `100000` are one figure; `12,5` and `12.5` are one figure.
+    A group of three digits after a separator is a thousands group, anything else is a
+    decimal part. Dates, amounts, quantities and codes made of digits all come out as numbers.
+    """
+    figures: set[str] = set()
+    for found in _FIGURE.findall(text):
+        if _THOUSANDS.fullmatch(found):
+            figures.add(re.sub(r"[.,]", "", found))
+        else:
+            figures.add(found.replace(",", "."))
+    return figures
+
+
 def extract_identifier_phrases(query: str) -> list[str]:
     """Turn joined identifiers like `sync_report` or `sync_report.py` into FTS5 phrase strings."""
     phrases: list[str] = []
@@ -469,12 +490,16 @@ def extract_date_markers(text: str) -> set[str]:
         span = _norm_day_span(day_raw)
         mon = _MONTHS[mon_raw.casefold()]
         if span:
-            markers.add(f"{span}/{mon}/{year}" if year else f"{span}/{mon}")
+            markers.add(f"{span}/{mon}")  # the day without its year, as another text may write it
+            if year:
+                markers.add(f"{span}/{mon}/{year}")
     for mon_raw, day_raw, year in _MONTH_DAY.findall(text):
         span = _norm_day_span(day_raw)
         mon = _MONTHS[mon_raw.casefold()]
         if span:
-            markers.add(f"{span}/{mon}/{year}" if year else f"{span}/{mon}")
+            markers.add(f"{span}/{mon}")
+            if year:
+                markers.add(f"{span}/{mon}/{year}")
     for w1, w2 in _WEEK_MARKER.findall(text):
         num = int(w1 or w2)
         if 1 <= num <= 53:

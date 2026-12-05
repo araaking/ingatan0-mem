@@ -234,7 +234,7 @@ def shipped():
 
 
 def test_shipped_scenarios_load(shipped: list[Any]):
-    assert 36 <= len(shipped) <= 60
+    assert 36 <= len(shipped) <= 100
 
 
 def test_shipped_scenarios_cover_every_category(shipped: list[Any]):

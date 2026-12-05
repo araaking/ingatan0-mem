@@ -12,19 +12,21 @@ import pytest
 
 from ingatan import episodes, facts
 from ingatan.integrations.claude_code import hooks
-from ingatan.scope import Context
+from ingatan.scope import Context, remember_project_choice
 
 KEY = "sk-Ab12Cd34Ef56Gh78Ij90Kl12Mn34"
 SESSION = "sess-1234"
 
 
 @pytest.fixture
-def project(tmp_path: Path) -> Path:
+def project(tmp_path: Path, ingatan_home: Path) -> Path:
     folder = tmp_path / "proyek" / "sub"
     folder.mkdir(parents=True)
-    (tmp_path / "proyek" / ".ingatan.toml").write_text(
-        'business = "tokoku"\nagent = "claude-code"\n', encoding="utf-8"
-    )
+    config = tmp_path / "proyek" / ".ingatan.toml"
+    config.write_text('business = "tokoku"\nagent = "claude-code"\n', encoding="utf-8")
+    # A hook honours a project file only once it is recorded (as `ingatan init` does).
+    ingatan_home.mkdir(parents=True, exist_ok=True)
+    remember_project_choice(ingatan_home, config, business="tokoku", agent="claude-code")
     return folder
 
 
@@ -209,7 +211,11 @@ def test_transcript_fallback_reads_a_large_file_from_the_end(
     ctx: Context,
     tmp_path: Path,
 ) -> None:
-    filler = {"type": "user", "message": {"role": "user", "content": "x" * 5000}}
+    # Tool results are not prompts, so the scan does not stop at them.
+    filler = {
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "tool_result", "content": "x" * 5000}]},
+    }
     lines = [json.dumps(filler)] * 100  # about 500 KB, more than the first tail chunk
     # The only assistant text sits before the filler, beyond the first chunk.
     early = {
@@ -344,7 +350,9 @@ def test_session_id_cannot_escape_the_pending_folder(
     payload = {"session_id": "../../evil", "cwd": str(project), "prompt": "x"}
     assert call(monkeypatch, capsys, "user-prompt", payload)[0] == 0
     assert not (ingatan_home.parent / "evil.json").exists()
-    assert [p.parent.name for p in ingatan_home.rglob("*.json")] == ["pending"]
+    assert [p.parent.name for p in ingatan_home.rglob("*.json") if p.name != "projects.json"] == [
+        "pending"
+    ]
 
 
 def test_scope_comes_from_cwd_and_env_overrides_it(
@@ -451,7 +459,7 @@ def test_database_failures_return_zero_quietly_and_are_logged(
     ingatan_home: Path,
     event: str,
 ) -> None:
-    ingatan_home.mkdir(parents=True)
+    ingatan_home.mkdir(parents=True, exist_ok=True)
     (ingatan_home / "tokoku.db").write_bytes(b"this is not a sqlite database" * 100)
     monkeypatch.setattr("ingatan.brief.build", lambda c, **k: "brief", raising=False)
     # user-prompt needs no database, so give stop a stored prompt to reach capture.

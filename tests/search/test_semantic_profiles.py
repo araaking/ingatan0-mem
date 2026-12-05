@@ -509,6 +509,9 @@ def test_a_failed_embedding_is_not_retried_inside_one_call(
         assert saved.fact_id
         assert calls == 1  # not once for the conflict check and again for storage
         assert ctx.business.execute("SELECT count(*) FROM fact_embeddings").fetchone()[0] == 0
+        # The fact is not left out of the meaning-based signal for good: it is queued.
+        queued = ctx.business.execute("SELECT fact_id FROM embed_queue").fetchall()
+        assert [r["fact_id"] for r in queued] == [saved.fact_id]
     finally:
         ctx.close()
 

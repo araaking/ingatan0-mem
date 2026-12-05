@@ -339,22 +339,74 @@ def _valid_business(name: str | None) -> str | None:
         return None
 
 
-def _check_database(label: str, path: Path) -> Check:
+def _fts_tables(conn: sqlite3.Connection) -> list[str]:
+    rows = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        "AND lower(sql) LIKE 'create virtual table%using fts5%'"
+    )
+    return [str(row[0]) for row in rows]
+
+
+def _integrity_problem(conn: sqlite3.Connection, *, deep: bool) -> str | None:
+    """Why SQLite thinks the database is damaged, or None. Raises `sqlite3.Error` when the
+    check itself cannot run (a page SQLite cannot read at all).
+
+    Always `quick_check`. With `deep`, also `integrity_check` and the FTS5 `integrity-check`
+    command of every full-text table. That command is an INSERT, which a read-only
+    connection refuses, so it runs on an in-memory snapshot made through the backup API:
+    the file on disk is never written.
+    """
+    found = [str(row[0]) for row in conn.execute("PRAGMA quick_check")]
+    if found != ["ok"]:
+        return f"quick_check: {'; '.join(found[:3])}"
+    if not deep:
+        return None
+    found = [str(row[0]) for row in conn.execute("PRAGMA integrity_check")]
+    if found != ["ok"]:
+        return f"integrity_check: {'; '.join(found[:3])}"
+    snapshot = sqlite3.connect(":memory:")
+    try:
+        conn.backup(snapshot)
+        for table in _fts_tables(snapshot):
+            quoted = '"' + table.replace('"', '""') + '"'
+            try:
+                snapshot.execute(f"INSERT INTO {quoted}({quoted}) VALUES('integrity-check')")
+            except sqlite3.DatabaseError as exc:
+                return f"full-text index {table}: {exc}"
+    finally:
+        snapshot.close()
+    return None
+
+
+def _check_database(label: str, path: Path, *, deep: bool = False) -> Check:
     name = f"database {label}"
     if not path.is_file():
-        return Check(name, "FAIL", f"{path} does not exist. Run `ingatan init`.")
+        init = "ingatan init" if label == GLOBAL_NAME else f"ingatan init --business {label}"
+        return Check(name, "FAIL", f"{path} does not exist. Run `{init}`.")
     # Plain sqlite3, not `db.connect`: connecting would migrate an old file and hide it.
+    # Read-only: a check must not write to what it checks.
     try:
-        conn = sqlite3.connect(str(path))
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     except sqlite3.Error as exc:
         return Check(name, "FAIL", f"{path} cannot be opened: {exc}")
     try:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        problem = _integrity_problem(conn, deep=deep)
     except sqlite3.Error as exc:
-        return Check(name, "FAIL", f"{path} is not a usable database: {exc}")
+        return Check(
+            name,
+            "FAIL",
+            f"{path} is not a usable database: {exc}. Restore a backup with `ingatan restore`.",
+        )
     finally:
         conn.close()
+    if problem is not None:
+        return Check(
+            name,
+            "FAIL",
+            f"{path} is damaged ({problem}). Restore a backup with `ingatan restore`.",
+        )
     latest = db.LATEST_VERSION
     if version == latest:
         return Check(name, "pass", f"{path} at schema version {version}")
@@ -436,10 +488,12 @@ def run_checks(
     checks.append(_check_embeddings(scope, probe=probe_embeddings))
     home = data_home(env)
     if resolved_business is not None:
-        checks.append(_check_database(resolved_business, db_path(home, resolved_business)))
+        checks.append(
+            _check_database(resolved_business, db_path(home, resolved_business), deep=deep)
+        )
     else:
         checks.append(Check("database business", "skip", "no valid business name (see config)"))
-    checks.append(_check_database(GLOBAL_NAME, db_path(home, GLOBAL_NAME)))
+    checks.append(_check_database(GLOBAL_NAME, db_path(home, GLOBAL_NAME), deep=deep))
     if deep:
         checks.append(_check_hygiene(scope, home))
     checks.append(_check_writable(home))

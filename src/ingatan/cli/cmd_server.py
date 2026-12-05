@@ -256,7 +256,11 @@ def setup(
         )
     if semantic:
         setup_steps.enable_semantic(
-            model=None, use_home_config=False, reindex=True, echo=typer.echo
+            model=None,
+            use_home_config=False,
+            reindex=True,
+            echo=typer.echo,
+            business=scope.business,
         )
 
     answer = (

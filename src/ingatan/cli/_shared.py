@@ -14,16 +14,19 @@ import os
 import sqlite3
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Annotated, Any, TypeVar
 
 import typer
 
 from ingatan import __version__
 from ingatan.cli.render import safe
-from ingatan.errors import IngatanError
+from ingatan.errors import IngatanError, NotFoundError
 from ingatan.scope import (
     Context,
     Scope,
+    data_home,
+    db_path,
     open_context,
     resolve_scope,
     validate_agent,
@@ -107,7 +110,7 @@ _ROOT_BUSINESS: str | None = None
 
 
 def cli_command(func: F) -> F:
-    """Turn an `IngatanError` or `sqlite3.Error` into one line on stderr and exit code 1."""
+    """Turn an `IngatanError`, `sqlite3.Error` or `OSError` into one line on stderr, exit code 1."""
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -118,6 +121,11 @@ def cli_command(func: F) -> F:
             raise typer.Exit(1) from exc
         except sqlite3.Error as exc:
             typer.echo(f"ingatan: database error: {safe(str(exc))}", err=True)
+            raise typer.Exit(1) from exc
+        except OSError as exc:
+            # A file the user pointed at (an existing file as a backup folder, no permission).
+            # Only OSError: anything else is a bug and keeps its traceback.
+            typer.echo(f"ingatan: {safe(str(exc))}", err=True)
             raise typer.Exit(1) from exc
 
     return wrapper  # type: ignore[return-value]
@@ -154,10 +162,35 @@ def _is_interactive() -> bool:
     return sys.stdin is not None and sys.stdin.isatty()
 
 
-def open_ctx(business: str | None = None, agent: str | None = None) -> Context:
-    """Open the caller's context through the patchable `commands._open` seam."""
+def require_database(home: Path, name: str) -> None:
+    """Raise `NotFoundError` unless business `name` already has its database file in `home`.
+
+    A mistyped name would otherwise be created on the spot as an empty business, which a
+    read-only command then reports as an empty store.
+    """
+    if not db_path(home, name).is_file():
+        raise NotFoundError(
+            f"Business {name} has no database in {home}. Check the name, or run "
+            f"`ingatan init --business {name}` first to create it."
+        )
+
+
+def open_ctx(
+    business: str | None = None, agent: str | None = None, *, must_exist: bool = False
+) -> Context:
+    """Open the caller's context through the patchable `commands._open` seam.
+
+    `must_exist`: for a command that only reads. A business named on the command line (its
+    own `--business` or the one before the command) must already have a database file;
+    one that comes from `.ingatan.toml` or the environment is created as before, since a
+    fresh project legitimately has none yet.
+    """
     from ingatan.cli import commands
 
+    if must_exist:
+        named = _pick_business(business)
+        if named is not None:
+            require_database(data_home(), validate_business(named))
     return commands._open(agent, business)
 
 
@@ -193,4 +226,9 @@ def root(
 
 @cli_command
 def _serve() -> None:
-    _import("ingatan.mcp.server", "run")()
+    run = _import("ingatan.mcp.server", "run")
+    if _ROOT_BUSINESS is not None:
+        # `run()` resolves its scope from the environment and `.ingatan.toml` only, so the
+        # business named before the command has to travel the way `_resolve` passes it.
+        os.environ["INGATAN_BUSINESS"] = validate_business(_ROOT_BUSINESS)
+    run()

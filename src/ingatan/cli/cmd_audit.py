@@ -17,9 +17,10 @@ from ingatan.cli._shared import (
     open_ctx,
 )
 from ingatan.cli.render import log_line, one_line, render_diff, safe, shorten
-from ingatan.errors import ConfigError, NotFoundError, ValidationError
+from ingatan.errors import ConfigError, IngatanError, NotFoundError, ValidationError
 from ingatan.scope import (
     Context,
+    Scope,
     db_path,
     find_fact,
     open_context,
@@ -38,7 +39,7 @@ def log_command(
     business: BusinessOption = None,
 ) -> None:
     """List log entries, newest first."""
-    with open_ctx(business=business, agent=agent) as ctx:
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         if fact is not None and fact.startswith("f_"):
             found = list(reversed(facts.history(ctx, fact)))[:limit]
         elif fact is not None:
@@ -61,7 +62,7 @@ def diff(
     business: BusinessOption = None,
 ) -> None:
     """Show the before and after of one log entry, field by field."""
-    with open_ctx(business=business, agent=agent) as ctx:
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         entry = audit.get(ctx, log_id)
         typer.echo(render_diff(audit.diff(ctx, log_id), entry))
 
@@ -189,11 +190,34 @@ def forget(
             if not typer.confirm("Forget this fact for good? This cannot be undone."):
                 typer.echo("Nothing was forgotten.")
                 raise typer.Exit(1)
-        facts.forget(ctx, fact_id, by_user=True)
+        purge_note: str | None = None
+        same_text: tuple[str, ...] = ()
+        try:
+            same_text = facts.forget(ctx, fact_id, by_user=True).same_text_facts
+        except IngatanError as exc:
+            # `forget` raises its "database busy" note AFTER the fact is gone. The deletion
+            # of the other episode that was asked for must still happen: say the note last.
+            if find_fact(ctx, fact_id) is not None:
+                raise
+            purge_note = exc.message
         other_scope = dataclasses.replace(ctx.scope, business=target) if target else None
     typer.echo(f"Forgotten {fact_id}. Its content is gone from the database and the log.")
-    if elsewhere is None:
-        return
+    if same_text:
+        typer.echo(
+            f"The same statement is still stored as {', '.join(same_text)} (not removed): "
+            "forget those too if it must be gone."
+        )
+    if elsewhere is not None:
+        _forget_episode_elsewhere(elsewhere, other_scope, fact_text)
+    if purge_note is not None:
+        typer.echo(f"ingatan: {safe(purge_note, keep_newlines=True)}", err=True)
+        raise typer.Exit(1)
+
+
+def _forget_episode_elsewhere(
+    elsewhere: tuple[int, str], other_scope: Scope | None, fact_text: str
+) -> None:
+    """What happens to the source episode of a forgotten fact that lies in another business."""
     episode, origin = elsewhere
     if other_scope is None:
         typer.echo(

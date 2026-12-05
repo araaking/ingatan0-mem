@@ -1,0 +1,30 @@
+{
+  "id": "conflict-06-tanpa-entitas-tanpa-angka-bukan-konflik",
+  "title": "Dua pernyataan tanpa entitas dan tanpa angka yang hampir sama tidak ditandai 'possible conflict'",
+  "category": "conflict",
+  "source": "pattern",
+  "actors": {"asisten": {"business": "tokoku", "agent": "asisten"}},
+  "steps": [
+    {
+      "op": "remember",
+      "key": "sore",
+      "text": "Kurir toko mengantar pesanan lokal setiap sore hari.",
+      "keywords": ["pengantaran", "jadwal kurir", "same day"]
+    },
+    {
+      "op": "remember",
+      "key": "pagi",
+      "text": "Kurir toko mengantar pesanan lokal setiap pagi hari.",
+      "keywords": ["pengantaran", "jadwal kurir", "same day"]
+    },
+    {
+      "op": "recall",
+      "query": "kapan kurir mengantar pesanan lokal",
+      "expect_top5": ["sore", "pagi"],
+      "expect_status": {
+        "sore": "valid",
+        "pagi": "valid"
+      }
+    }
+  ]
+}

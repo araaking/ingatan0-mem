@@ -29,6 +29,27 @@ from ingatan.scope import (
     find_fact,
 )
 
+_GROUP_AGENT = "ingatan.conflicts.agent"
+_GROUP_BUSINESS = "ingatan.conflicts.business"
+
+
+def _open_conflicts_ctx(
+    context: typer.Context,
+    business: str | None,
+    agent: str | None,
+    *,
+    must_exist: bool = False,
+) -> Context:
+    """Open the context of a subcommand: its own `--business` / `--agent` win, then the ones
+    given to the group (`ingatan conflicts --business NAME list`), which the group callback
+    keeps in the click context. Dropping them would act on the project's business."""
+    meta = context.meta  # shared by the whole command chain
+    return open_ctx(
+        business=business if business is not None else meta.get(_GROUP_BUSINESS),
+        agent=agent if agent is not None else meta.get(_GROUP_AGENT),
+        must_exist=must_exist,
+    )
+
 
 @conflicts_app.callback()
 @cli_command
@@ -39,17 +60,21 @@ def conflicts_main(
 ) -> None:
     """Report how many conflict candidates were resolved (NFR-9), from the audit log."""
     if context.invoked_subcommand is not None:
+        context.meta[_GROUP_AGENT] = agent
+        context.meta[_GROUP_BUSINESS] = business
         return
-    with open_ctx(business=business, agent=agent) as ctx:
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         report = compute_report(audit.entries(ctx))
     typer.echo(render_report(report))
 
 
 @conflicts_app.command("list")
 @cli_command
-def conflicts_list(agent: AgentOption = None, business: BusinessOption = None) -> None:
+def conflicts_list(
+    context: typer.Context, agent: AgentOption = None, business: BusinessOption = None
+) -> None:
     """List currently open conflict pairs between valid facts."""
-    with open_ctx(business=business, agent=agent) as ctx:
+    with _open_conflicts_ctx(context, business, agent, must_exist=True) as ctx:
         items = open_conflicts(ctx)
         if not items:
             typer.echo("No open conflicts.")
@@ -63,6 +88,7 @@ def conflicts_list(agent: AgentOption = None, business: BusinessOption = None) -
 @conflicts_app.command("scan")
 @cli_command
 def conflicts_scan(
+    context: typer.Context,
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Report matching pairs without writing them.")
     ] = False,
@@ -70,7 +96,7 @@ def conflicts_scan(
     business: BusinessOption = None,
 ) -> None:
     """Scan existing valid facts for unflagged conflicts (e.g. after bulk import)."""
-    with open_ctx(business=business, agent=agent) as ctx:
+    with _open_conflicts_ctx(context, business, agent) as ctx:
         res = scan_conflicts(ctx, dry_run=dry_run)
         if dry_run:
             typer.echo(
@@ -89,6 +115,7 @@ def conflicts_scan(
 @conflicts_app.command("prune")
 @cli_command
 def conflicts_prune(
+    context: typer.Context,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Report legacy false positives without closing them."),
@@ -97,7 +124,7 @@ def conflicts_prune(
     business: BusinessOption = None,
 ) -> None:
     """Re-evaluate open conflicts with current rules and dismiss false positives without linking."""
-    with open_ctx(business=business, agent=agent) as ctx:
+    with _open_conflicts_ctx(context, business, agent) as ctx:
         res = prune_conflicts(ctx, dry_run=dry_run)
     remaining = res.pairs_checked - res.false_positives
     if dry_run:
@@ -130,8 +157,13 @@ def _review_forget(ctx: Context, pair: review_logic.OpenConflict) -> None:
     if not typer.confirm("Forget this fact for good? This cannot be undone."):
         typer.echo("  Nothing was forgotten.")
         return
-    facts.forget(ctx, fact_id, by_user=True)
+    result = facts.forget(ctx, fact_id, by_user=True)
     typer.echo(f"  Forgotten {fact_id}. Its content is gone from the database and the log.")
+    if result.same_text_facts:
+        typer.echo(
+            f"  The same statement is still stored as {', '.join(result.same_text_facts)} "
+            "(not removed): forget those too if it must be gone."
+        )
 
 
 def _review_answer() -> review_ui.Answer:
@@ -149,6 +181,7 @@ def _review_answer() -> review_ui.Answer:
 @conflicts_app.command("review")
 @cli_command
 def conflicts_review(
+    context: typer.Context,
     apply: Annotated[
         str | None,
         typer.Option(
@@ -176,7 +209,7 @@ def conflicts_review(
         )
     if every_pair and apply is None:
         raise ConfigError("--all goes with --apply ACTION: it says which answer to give.")
-    with open_ctx(business=business, agent=agent) as ctx:
+    with _open_conflicts_ctx(context, business, agent) as ctx:
         pairs = review_logic.open_pairs(ctx)
         if not pairs:
             typer.echo("No open conflicts.")

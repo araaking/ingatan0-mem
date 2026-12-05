@@ -1,0 +1,84 @@
+{
+  "id": "inflection-09-dikirim-dalam-kalimat-panjang",
+  "title": "Fakta yang hanya cocok lewat akar 'kirim' (teks 'Pengiriman') masuk 5 teratas untuk pertanyaan empat kata di antara sembilan fakta lain",
+  "category": "inflection",
+  "source": "pattern",
+  "actors": {"asisten": {"business": "tokoku", "agent": "asisten"}},
+  "steps": [
+    {
+      "op": "remember",
+      "key": "target",
+      "text": "Pengiriman luar pulau memakai JNE Reguler dan tiba tiga sampai lima hari.",
+      "keywords": ["ekspedisi", "jne", "lama tiba"],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "p1",
+      "text": "Pesanan grosir di atas 50 pcs mendapat harga khusus dari pemilik toko.",
+      "keywords": ["reseller","harga khusus"],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "p2",
+      "text": "Kurir lokal Pak Jaya menjemput barang setiap sore dari gudang.",
+      "keywords": ["antar jemput","pengambilan"],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "p3",
+      "text": "Garansi jahitan berlaku 30 hari sejak barang diterima pembeli.",
+      "keywords": ["jaminan","klaim"],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "p4",
+      "text": "Foto produk diambil setiap Kamis pagi dengan latar putih di studio kecil.",
+      "keywords": ["fotografi","katalog"],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "p5",
+      "text": "Biaya admin marketplace sebesar 4 persen dari nilai transaksi.",
+      "keywords": ["komisi","biaya"],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "p6",
+      "text": "Domain situs toko memakai ekstensi .id dan diarahkan lewat Cloudflare.",
+      "keywords": ["dns","alamat web"],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "p7",
+      "text": "Laporan stok opname dilakukan setiap akhir kuartal bersama dua orang staf.",
+      "keywords": ["audit gudang","inventaris"],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "p8",
+      "text": "Tim penjahit borongan dibayar setiap hari Sabtu berdasarkan jumlah potong.",
+      "keywords": ["upah","produksi"],
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "p9",
+      "text": "Voucher ulang tahun toko berlaku 15 persen dan hanya sekali pakai per akun.",
+      "keywords": ["kupon","promo"],
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "kapan pesanan dikirim kurir",
+      "expect_top5": ["target"]
+    }
+  ]
+}

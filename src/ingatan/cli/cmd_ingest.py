@@ -19,6 +19,7 @@ from ingatan.cli._shared import (
     app,
     cli_command,
     open_ctx,
+    require_database,
 )
 from ingatan.cli.conflicts import (
     scan_conflicts,
@@ -510,12 +511,17 @@ def _same_proposal_pending(ctx: Context, rec: _ImportRecord) -> bool:
 
 def _already_imported(ctx: Context, rec: _ImportRecord) -> bool:
     """Whether `rec` is in the store already in a form `remember` would not notice: a dated
-    fact (never refreshed) or a pending proposal (never compared). An undated repeat is
-    `remember`'s to refresh."""
+    fact (never refreshed) or a pending proposal (never compared); in approval mode also an
+    approved one. An undated repeat is `remember`'s to refresh."""
     if not rec.dedup:
         return False
     if rec.tier != "agent" and ctx.scope.require_approval:
-        return _same_proposal_pending(ctx, rec)
+        # Here `remember` only queues a proposal, never refreshes. So a record counts as
+        # imported while its proposal waits, and also once it was approved (the fact is
+        # there): otherwise a second run would queue every record again.
+        return _same_proposal_pending(ctx, rec) or _same_fact_exists(
+            ctx, rec, dated=rec.valid_from is not None
+        )
     return rec.valid_from is not None and _same_fact_exists(ctx, rec, dated=True)
 
 
@@ -678,7 +684,7 @@ def export(
     to_stdout = str(path) == "-"
     if not to_stdout and path.exists() and not force:
         raise ValidationError(f"{path} already exists. Pass --force to replace it.")
-    with open_ctx(business=business, agent=agent) as ctx:
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         records = facts.export_facts(
             ctx,
             tiers=tier,
@@ -803,110 +809,128 @@ def import_facts(
         declared_ids = {rec.export_id for rec in prepared if rec.export_id is not None}
         new_ids: dict[str, str] = {}
         pending_links: list[tuple[str, str, str]] = []
-        for rec in prepared:
-            try:
-                if rec.closed_non_retracted:
-                    skipped_closed += 1
-                    continue
-                if rec.is_retracted:
-                    if not import_retracted:
-                        skipped_retracted += 1
+        try:
+            for rec in prepared:
+                try:
+                    if rec.closed_non_retracted:
+                        skipped_closed += 1
                         continue
-                    did_restore, fact_id = _restore_retracted_fact(ctx, rec)
-                    if did_restore:
-                        restored += 1
-                    else:
-                        skipped += 1
-                    if fact_id is not None and rec.export_id is not None:
-                        new_ids[rec.export_id] = fact_id
-                    continue
-                if _already_imported(ctx, rec):
-                    skipped += 1
-                    if rec.export_id is not None and rec.valid_from is not None:
-                        existing_id = _same_fact_id(ctx, rec, dated=True)
-                        if existing_id is not None:
-                            new_ids[rec.export_id] = existing_id
-                    continue
-                immediate_links: dict[str, list[str]] = {"related_to": [], "part_of": []}
-                deferred_rec_links: list[tuple[str, str]] = []
-                for relation, tids in (("related_to", rec.related_to), ("part_of", rec.part_of)):
-                    for tid in tids:
-                        mapped = new_ids.get(tid)
-                        if mapped is not None:
-                            found = find_fact(ctx, mapped)
-                            if found is not None and not is_closed(found[1]):
-                                immediate_links[relation].append(mapped)
-                            else:
-                                deferred_rec_links.append((relation, tid))
-                        elif tid in declared_ids:
-                            deferred_rec_links.append((relation, tid))
+                    if rec.is_retracted:
+                        if not import_retracted:
+                            skipped_retracted += 1
+                            continue
+                        did_restore, fact_id = _restore_retracted_fact(ctx, rec)
+                        if did_restore:
+                            restored += 1
                         else:
-                            found = find_fact(ctx, tid)
-                            if found is not None and not is_closed(found[1]):
-                                immediate_links[relation].append(tid)
-                            else:
+                            skipped += 1
+                        if fact_id is not None and rec.export_id is not None:
+                            new_ids[rec.export_id] = fact_id
+                        continue
+                    if _already_imported(ctx, rec):
+                        skipped += 1
+                        existing_id = _same_fact_id(ctx, rec, dated=rec.valid_from is not None)
+                        if existing_id is not None:
+                            if rec.export_id is not None:
+                                new_ids[rec.export_id] = existing_id
+                            # Its links may be the ones an earlier, stopped run never made:
+                            # `link_facts` does nothing for a link that is there already.
+                            pending_links.extend(
+                                (existing_id, relation, tid)
+                                for relation, tids in (
+                                    ("related_to", rec.related_to),
+                                    ("part_of", rec.part_of),
+                                )
+                                for tid in tids
+                            )
+                        continue
+                    immediate_links: dict[str, list[str]] = {"related_to": [], "part_of": []}
+                    deferred_rec_links: list[tuple[str, str]] = []
+                    for relation, tids in (
+                        ("related_to", rec.related_to),
+                        ("part_of", rec.part_of),
+                    ):
+                        for tid in tids:
+                            mapped = new_ids.get(tid)
+                            if mapped is not None:
+                                found = find_fact(ctx, mapped)
+                                if found is not None and not is_closed(found[1]):
+                                    immediate_links[relation].append(mapped)
+                                else:
+                                    deferred_rec_links.append((relation, tid))
+                            elif tid in declared_ids:
                                 deferred_rec_links.append((relation, tid))
-                res = facts.remember(
-                    ctx,
-                    rec.text,
-                    keywords=rec.keywords,
-                    entities=rec.entities,
-                    tier=rec.tier,
-                    kind=rec.kind,
-                    category=rec.category,
-                    pinned=rec.pinned,
-                    review_after=rec.review_after,
-                    review_interval_days=rec.review_interval_days,
-                    source=rec.source or None,
-                    valid_from=rec.valid_from,
-                    check_conflicts=check_conflicts and not scan,
-                    related_to=immediate_links["related_to"],
-                    part_of=immediate_links["part_of"],
-                    dedup=rec.dedup,
-                )
-            except Exception as exc:
-                message = exc.message if isinstance(exc, IngatanError) else f"{exc}"
-                written = imported + refreshed + proposed + restored
-                typer.echo(
-                    f"ingatan: record #{rec.index} was not imported: {one_line(message)}", err=True
-                )
-                typer.echo(
-                    f"ingatan: {written} record(s) before it were written and stay in "
-                    f"{ctx.scope.business}{details()}. Fix the record and run the same import "
-                    "again: a record that is already there is not written twice "
-                    '(unless it says "dedup": false).',
-                    err=True,
-                )
-                raise typer.Exit(1) from exc
-            if res.fact_id is not None:
-                if rec.export_id is not None:
-                    new_ids[rec.export_id] = res.fact_id
-                for relation, tid in deferred_rec_links:
-                    pending_links.append((res.fact_id, relation, tid))
-                if "(refreshed)" in res.message:
-                    refreshed += 1
+                            else:
+                                found = find_fact(ctx, tid)
+                                if found is not None and not is_closed(found[1]):
+                                    immediate_links[relation].append(tid)
+                                else:
+                                    deferred_rec_links.append((relation, tid))
+                    res = facts.remember(
+                        ctx,
+                        rec.text,
+                        keywords=rec.keywords,
+                        entities=rec.entities,
+                        tier=rec.tier,
+                        kind=rec.kind,
+                        category=rec.category,
+                        pinned=rec.pinned,
+                        review_after=rec.review_after,
+                        review_interval_days=rec.review_interval_days,
+                        source=rec.source or None,
+                        valid_from=rec.valid_from,
+                        check_conflicts=check_conflicts and not scan,
+                        related_to=immediate_links["related_to"],
+                        part_of=immediate_links["part_of"],
+                        dedup=rec.dedup,
+                    )
+                except Exception as exc:
+                    message = exc.message if isinstance(exc, IngatanError) else f"{exc}"
+                    written = imported + refreshed + proposed + restored
+                    typer.echo(
+                        f"ingatan: record #{rec.index} was not imported: {one_line(message)}",
+                        err=True,
+                    )
+                    typer.echo(
+                        f"ingatan: {written} record(s) before it were written and stay in "
+                        f"{ctx.scope.business}{details()}. Fix the record and run the same import "
+                        "again: a record that is already there is not written twice "
+                        '(unless it says "dedup": false).',
+                        err=True,
+                    )
+                    raise typer.Exit(1) from exc
+                if res.fact_id is not None:
+                    if rec.export_id is not None:
+                        new_ids[rec.export_id] = res.fact_id
+                    for relation, tid in deferred_rec_links:
+                        pending_links.append((res.fact_id, relation, tid))
+                    if "(refreshed)" in res.message:
+                        refreshed += 1
+                    else:
+                        imported += 1
+                elif res.proposal_id is not None:
+                    skipped_links += len(deferred_rec_links)
+                    proposed += 1
                 else:
-                    imported += 1
-            elif res.proposal_id is not None:
-                skipped_links += len(deferred_rec_links)
-                proposed += 1
-            else:
-                # Not saved: the statement was retracted before (`remember` said so).
-                withdrawn += 1
-        for src_fact_id, relation, tid in pending_links:
-            dst = new_ids.get(tid)
-            if dst is None and tid not in declared_ids:
-                found_ext = find_fact(ctx, tid)
-                if found_ext is not None:
-                    dst = tid
-            if dst is None or dst == src_fact_id:
-                skipped_links += 1
-                continue
-            found_dst = find_fact(ctx, dst)
-            if found_dst is None or is_closed(found_dst[1]):
-                skipped_links += 1
-                continue
-            facts.link_facts(ctx, src_fact_id, dst, relation=relation)
+                    # Not saved: the statement was retracted before (`remember` said so).
+                    withdrawn += 1
+        finally:
+            # Also when a record failed or the run was interrupted: the links of the records
+            # already written must not be lost, since the rerun skips those records.
+            for src_fact_id, relation, tid in pending_links:
+                dst = new_ids.get(tid)
+                if dst is None and tid not in declared_ids:
+                    found_ext = find_fact(ctx, tid)
+                    if found_ext is not None:
+                        dst = tid
+                if dst is None or dst == src_fact_id:
+                    skipped_links += 1
+                    continue
+                found_dst = find_fact(ctx, dst)
+                if found_dst is None or is_closed(found_dst[1]):
+                    skipped_links += 1
+                    continue
+                facts.link_facts(ctx, src_fact_id, dst, relation=relation)
         total = imported + refreshed + proposed + restored
         typer.echo(f"Imported {total} fact(s) into {ctx.scope.business}.{details()}")
         if scan:
@@ -944,6 +968,8 @@ def move(
             raise ValidationError(
                 f"Fact {fact_id} is closed (superseded or expired) and cannot be moved."
             )
+        # A mistyped `--to` must not create `<typo>.db` and move the fact into it.
+        require_database(src_ctx.scope.home, dest_name)
         data = fact_dict(row)
         dest_tier = tier or str(data["tier"])
         if not yes:
@@ -952,7 +978,10 @@ def move(
                 f"{dest_name} [{dest_tier}]:"
             )
             typer.echo(f"    {shorten(str(data['text']), 300)}")
-            if not typer.confirm("Copy to destination and forget from source?"):
+            if not typer.confirm(
+                "Copy to destination and forget it from the source for good? "
+                "The source copy cannot be undone."
+            ):
                 typer.echo("Nothing was moved.")
                 raise typer.Exit(1)
         dest_scope = Scope(
@@ -977,6 +1006,13 @@ def move(
                 source=data["source"],
                 valid_from=str(data["valid_from"]),
                 dedup=False,
+            )
+        if saved.fact_id is None:
+            # The destination saved nothing (it holds a retracted tombstone of this text).
+            # `forget` scrubs the source for good, so it must not run.
+            raise ValidationError(
+                f"{one_line(saved.message)} Nothing was moved; {fact_id} is still in "
+                f"{src_ctx.scope.business}."
             )
         facts.forget(src_ctx, fact_id, by_user=True)
     typer.echo(f"Moved {fact_id} from {src_ctx.scope.business} to {dest_name} as {saved.fact_id}.")

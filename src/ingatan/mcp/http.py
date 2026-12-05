@@ -37,6 +37,7 @@ from ingatan.scope import (
     open_context_with_retry,
 )
 from ingatan.search import clear_caches, drop_connection_caches, unload_local_models
+from ingatan.search import embed as embed_store
 from ingatan.search.local import limit_math_threads
 from ingatan.tokens import TokenStore
 
@@ -170,7 +171,8 @@ class HTTPApp:
         self._lock = asyncio.Lock()
         self._sweep_wake = asyncio.Event()
         self._sweep_stopping = False
-        # Fills the vectors of facts saved with `[embeddings] defer`, off the event loop.
+        # Fills the vectors of facts saved without one (`defer`, or a model that did not
+        # answer), off the event loop.
         backfill.start_worker()
         sweep = asyncio.create_task(self._sweep_loop())
         try:
@@ -323,7 +325,7 @@ class HTTPApp:
             delay=self.OPEN_DELAY_SECONDS,
             opener=open_context,
         )
-        if scope.embeddings.defer:
+        if embed_store.is_enabled(scope.embeddings):
             backfill.notify(scope)  # catch up on what an earlier run left queued
         stop = asyncio.Event()
         try:

@@ -24,7 +24,7 @@ from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts._util import clean_text, is_closed, now_iso, reload_open, resolve_conflicts
 from ingatan.facts.change import MAX_REASON_CHARS
-from ingatan.facts.create import insert_proposal
+from ingatan.facts.create import insert_proposal, same_text_rows
 from ingatan.scope import Context, find_fact
 
 __all__ = ["RetractResult", "apply_retraction", "retract"]
@@ -91,13 +91,29 @@ def retract(
         return _queue_retraction(ctx, conn, fact_id, clean_reason)
     with transaction(ctx.business), transaction(conn):
         apply_retraction(ctx, conn, fact_id, clean_reason, retracted_at=resolved_at)
-    return RetractResult(
-        fact_id,
-        True,
-        None,
+        # Same words under other entity tags are other rows: they stay open, but the caller
+        # is told, since the statement is now refused by `remember` while they still read
+        # as valid.
+        siblings = [
+            str(r["id"])
+            for r in same_text_rows(
+                ctx,
+                conn,
+                tier=str(row["tier"]),
+                category=str(row["category"]),
+                clean_text=str(row["text"]),
+            )
+        ]
+    message = (
         f"Retracted {fact_id}. It is closed, and remembering the same statement again is "
-        "refused. The user can take this back with `ingatan undo`.",
+        "refused. The user can take this back with `ingatan undo`."
     )
+    if siblings:
+        message += (
+            f" {len(siblings)} other open fact(s) state the same: {', '.join(siblings)}. "
+            "Retract them too if they are wrong."
+        )
+    return RetractResult(fact_id, True, None, message)
 
 
 def apply_retraction(

@@ -337,6 +337,11 @@ def test_cli_business_flag_import_conflicts_scan_move_and_approve_all(
     log_out = runner.invoke(app, ["log", "--business", "toko-a"])
     assert log_out.exit_code == 0
     first_id = next(tok for tok in log_out.stdout.split() if tok.startswith("f_"))
+    # `move` no longer creates the destination business: it has to exist (`ingatan init`).
+    from ingatan.scope import Scope
+    from ingatan.scope import open_context as _open_dest
+
+    _open_dest(Scope(business="toko-b", agent="hermes", home=ingatan_home)).close()
     moved = runner.invoke(
         app, ["move", first_id, "--business", "toko-a", "--to", "toko-b", "--yes"]
     )

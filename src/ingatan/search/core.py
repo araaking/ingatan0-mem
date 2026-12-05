@@ -11,6 +11,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import pairwise
 from typing import Any
 
 from ingatan import timeutil
@@ -24,6 +25,7 @@ from ingatan.search.stopwords import (
     STOPWORDS,
     distinct_dated_snapshots,
     extract_content_tokens,
+    extract_figures,
     extract_identifier_phrases,
     extract_resource_ids,
 )
@@ -103,6 +105,10 @@ NOTE_TAIL_RATIO = 0.35
 PHRASE_WEIGHT = 1.0
 # Project alias glossary expansion weight.
 ALIAS_WEIGHT = 0.85
+# Qualifier phrase ("toko b", "gudang 2"): a one-character word names the subject of the word
+# before it. It is a separate, weaker signal than an identifier phrase, and no gate counts it
+# as a strong signal: it only orders facts and notes that the word signals already found.
+QUALIFIER_WEIGHT = 0.5
 # Semantic embedding similarity weight in RRF (strong enough to surface synonym-only matches).
 SEMANTIC_WEIGHT = 1.5
 # Query-term coverage weight in RRF scale: ensures a fact matching most specific query tokens
@@ -145,6 +151,14 @@ MIN_GENERIC_SHARED_TOKENS = 3
 # How many lexically closest facts per file `similar_facts` examines in detail. A store with
 # fewer facts sharing the entity than this is examined in full.
 SIMILAR_CANDIDATE_LIMIT = 200
+# The lexical fallback of `similar_facts`, for a new fact that names no entity. Two facts are
+# "the same statement, a different value" only when, with numbers masked out, they share at
+# least LEXICAL_MIN_SHARED_WORDS words and nearly all the words of the shorter one
+# (LEXICAL_MIN_OVERLAP_RATIO: in a statement of five or six words none may differ, so "paket A"
+# against "paket B" is two subjects, not a change), and each holds a figure the other lacks.
+# A miss is cheap, a flood of false "possible conflict" flags is not, so both err strict.
+LEXICAL_MIN_SHARED_WORDS = 3
+LEXICAL_MIN_OVERLAP_RATIO = 0.85
 
 # Column weights for bm25(): (text, entities, keywords) and (heading, text).
 _FACT_WEIGHTS = "1.0, 3.0, 2.0"
@@ -246,7 +260,9 @@ def _tokens(*texts: str) -> list[str]:
     seen: set[str] = set()
     found: list[str] = []
     for text in texts:
-        for word in _WORD.findall(text):
+        # NFC first: a decomposed accent (`e` + U+0301) is a combining mark, which is not a
+        # word character, so the word would split there and find nothing.
+        for word in _WORD.findall(unicodedata.normalize("NFC", text)):
             key = word.casefold()
             if key in seen or key in _CONNECTIVE_WORDS:
                 continue
@@ -255,6 +271,30 @@ def _tokens(*texts: str) -> list[str]:
             if len(found) >= MAX_QUERY_TOKENS:
                 return found
     return found
+
+
+def _qualifier_phrases(query: str) -> list[str]:
+    """Two-word phrases from a one-character word and the word just before it in `query`.
+
+    "ongkir toko b" gives `toko b`. A single letter or digit is no search term on its own (it
+    would match far too much), but after a word it is what tells "toko b" from "toko a". The
+    pairs come from the query text in order, so a repeated word is not lost. The word before
+    must be a real word: not a stopword or connective, and not itself one character.
+    """
+    words = _WORD.findall(unicodedata.normalize("NFC", query))
+    found: list[str] = []
+    for before, word in pairwise(words):
+        head = before.casefold()
+        if (
+            len(word) == 1
+            and len(before) > 1
+            and head not in STOPWORDS
+            and head not in _CONNECTIVE_WORDS
+        ):
+            phrase = f"{before} {word}"
+            if phrase not in found:
+                found.append(phrase)
+    return found[:MAX_QUERY_TOKENS]
 
 
 def _expansions(tokens: Sequence[str]) -> list[str]:
@@ -790,11 +830,14 @@ def recall(
     non_noise = [t for t in tokens if t.casefold() not in CONFLICT_NOISE_WORDS]
     trigram_tokens = [t for t in tokens if len(t) >= MIN_TRIGRAM_LENGTH]
     phrases = extract_identifier_phrases(query)
+    qualifiers = _qualifier_phrases(query)
 
     # Project alias glossary expansion (deterministic, 0 ms).
     alias_phrases = expand_query_with_aliases(ctx, query)
-    alias_tokens = _tokens(*alias_phrases) if alias_phrases else []
-    alias_tri = [t for t in alias_tokens if len(t) >= MIN_TRIGRAM_LENGTH]
+    # Each expansion is matched as the phrase it is: "bayar di tempat" is not the three words
+    # "bayar", "di" and "tempat" (an OR of them would match every fact holding "di").
+    alias_terms = [p for p in alias_phrases if _WORD.search(p)][:MAX_QUERY_TOKENS]
+    alias_tri = [p for p in alias_terms if len(p) >= MIN_TRIGRAM_LENGTH]
 
     pool: dict[str, _Candidate] = {}
     lexical_strength: dict[str, float] = {}
@@ -811,13 +854,16 @@ def recall(
     word_bm = lexical("facts_fts", tokens, lexical_strength)
     tri_bm = lexical("facts_tri", trigram_tokens, lexical_strength)
     phrase_bm = lexical("facts_fts", phrases)
-    alias_word_bm = lexical("facts_fts", alias_tokens)
+    qualifier_bm = lexical("facts_fts", qualifiers)
+    alias_word_bm = lexical("facts_fts", alias_terms)
     alias_tri_bm = lexical("facts_tri", alias_tri)
 
     # Roots of the query words, against both indexes, as separate and weaker signals.
     extra = _expansions(tokens)
-    exp_word_bm = lexical("facts_fts", extra)
-    exp_tri_bm = lexical("facts_tri", extra)
+    # A hit through a root is judged by the tail gate like a literal one-word hit, so it too
+    # records its share of the best hit of its index (otherwise it would need two matched terms).
+    exp_word_bm = lexical("facts_fts", extra, lexical_strength)
+    exp_tri_bm = lexical("facts_tri", extra, lexical_strength)
 
     # Optional semantic embedding signal (pluggable, fails gracefully to empty).
     query_vec: list[float] | None = None
@@ -850,6 +896,7 @@ def recall(
         ((word_bm, 1.0), "word"),
         ((tri_bm, 1.0), "tri"),
         ((phrase_bm, PHRASE_WEIGHT), "phrase"),
+        ((qualifier_bm, QUALIFIER_WEIGHT), "qualifier"),
         ((alias_word_bm, ALIAS_WEIGHT), "alias_word"),
         ((alias_tri_bm, ALIAS_WEIGHT), "alias_tri"),
         ((exp_word_bm, EXPANDED_WEIGHT), "exp_word"),
@@ -1073,7 +1120,8 @@ def recall(
             non_noise,
             trigram_tokens,
             extra,
-            alias_tokens,
+            alias_terms,
+            qualifiers,
             effective_notes,
             query_vec,
         )
@@ -1165,7 +1213,8 @@ def _notes(
     non_noise: list[str],
     trigram_tokens: list[str],
     extra: list[str],
-    alias_tokens: list[str],
+    alias_terms: list[str],
+    qualifiers: list[str],
     limit: int,
     query_vec: list[float] | None,
 ) -> list[NoteHit]:
@@ -1174,10 +1223,12 @@ def _notes(
     scores: dict[int, float] = {}
     # Each exact-signal hit's BM25 as a share of the best hit of the same index.
     strength: dict[int, float] = {}
+    alias_note_ids: set[int] = set()  # notes that hold an alias phrase
     signals = (
         ("notes_fts", tokens, 1.0),
         ("notes_tri", trigram_tokens, 1.0),
-        ("notes_fts", alias_tokens, ALIAS_WEIGHT),
+        ("notes_fts", alias_terms, ALIAS_WEIGHT),
+        ("notes_fts", qualifiers, QUALIFIER_WEIGHT),
         ("notes_fts", extra, EXPANDED_WEIGHT),
         ("notes_tri", extra, EXPANDED_WEIGHT),
     )
@@ -1195,6 +1246,8 @@ def _notes(
             nid = row["id"]
             rows.setdefault(nid, row)
             scores[nid] = scores.get(nid, 0.0) + weight / (RRF_K + rank)
+            if toks is alias_terms:
+                alias_note_ids.add(nid)
             if weight >= 1.0 and top > 0.0:
                 strength[nid] = max(strength.get(nid, 0.0), abs(float(row["bm"])) / top)
 
@@ -1229,7 +1282,7 @@ def _notes(
             kept_ids
             and len(non_noise) >= MIN_NOISE_GATE_QUERY_TOKENS
             and note_total >= MIN_NOTES_FOR_TAIL_GATE
-            and not alias_tokens
+            and alias_note_ids.isdisjoint(kept_ids)
             and not any(nid in sem_note_ids for nid in kept_ids)
         ):
             covered: set[int] = set()
@@ -1425,6 +1478,54 @@ def _linked_neighbors(ctx: Context, fact_id: str | None) -> set[str]:
     return {str(r["other"]) for r in rows}
 
 
+def _lexical_rows(
+    ctx: Context, tokens: set[str], now: str
+) -> list[tuple[sqlite3.Connection, sqlite3.Row]]:
+    """The valid visible facts closest by word index to `tokens`, at most
+    `SIMILAR_CANDIDATE_LIMIT` per file. Like `_shared_entity_rows`, a lookup: no fact row is
+    read only to be skipped."""
+    named = sorted(tokens)[:MAX_QUERY_TOKENS]
+    if not named:
+        return []
+    match = " OR ".join(_quoted(token) for token in named)
+    found: list[tuple[sqlite3.Connection, sqlite3.Row]] = []
+    for conn in ctx.connections():
+        rows = conn.execute(
+            "SELECT f.* FROM facts_fts JOIN facts f ON f.seq = facts_fts.rowid "
+            f"WHERE facts_fts MATCH :q AND {is_valid_sql('f')} "
+            f"AND {ctx.visible_sql(conn, alias='f')} "
+            f"ORDER BY bm25(facts_fts, {_FACT_WEIGHTS}) LIMIT :lim",
+            {"q": match, "now": now, "lim": SIMILAR_CANDIDATE_LIMIT, **ctx.params},
+        ).fetchall()
+        found.extend((conn, row) for row in rows)
+    return found
+
+
+def _words_and_figures(
+    text: str, resource_ids: set[str], exclude: frozenset[str]
+) -> tuple[set[str], set[str]]:
+    """The words of `text` (any length: the `A` of "paket A" is the subject) and its numbers.
+
+    Resource ids are cut out first: the digits inside a sheet id are not figures.
+    """
+    for rid in resource_ids:
+        text = re.sub(re.escape(rid), " ", text, flags=re.IGNORECASE)
+    return extract_content_tokens(text, exclude=exclude, min_length=1), extract_figures(text)
+
+
+def _same_statement_new_figure(
+    new: tuple[set[str], set[str]], other: tuple[set[str], set[str]]
+) -> bool:
+    new_words, new_figures = new
+    other_words, other_figures = other
+    if not (new_figures - other_figures) or not (other_figures - new_figures):
+        return False
+    shared = len(new_words & other_words)
+    if shared < LEXICAL_MIN_SHARED_WORDS:
+        return False
+    return shared / max(1, min(len(new_words), len(other_words))) >= LEXICAL_MIN_OVERLAP_RATIO
+
+
 def similar_facts(
     ctx: Context,
     text: str,
@@ -1446,9 +1547,9 @@ def similar_facts(
     cfg = ctx.scope.embeddings
     profile = embed.similarity_profile(cfg)
     sem_enabled = embed.is_enabled(cfg)
-    # With no entity to share, only a model family that has an entity-free cut-off can link
-    # two facts. Without one there is nothing to look for, and no model call to make.
-    if limit <= 0 or (not wanted and not (sem_enabled and profile.conflict_strict is not None)):
+    # With no entity to share, two facts are linked by an entity-free model cut-off when the
+    # model family has one, and otherwise by the lexical fallback (`_score_similar_candidates`).
+    if limit <= 0:
         return []
 
     now = _now()
@@ -1476,6 +1577,9 @@ def similar_facts(
     candidates: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
     if wanted:
         for conn, row in _shared_entity_rows(ctx, wanted, new_tokens, now):
+            candidates.setdefault(str(row["id"]), (conn, row))
+    else:
+        for conn, row in _lexical_rows(ctx, new_tokens, now):
             candidates.setdefault(str(row["id"]), (conn, row))
     if vec and profile.conflict_strict is not None:
         _, close_rows = embed.semantic_fact_scores(
@@ -1511,6 +1615,7 @@ def similar_facts(
         exclude_id=exclude_id,
         kind=kind,
         limit=limit,
+        lexical_fallback=not wanted,
     )
 
 
@@ -1540,8 +1645,7 @@ def similar_facts_after_seq(
     wanted = {e.casefold().strip() for e in entities if e.strip()}
     cfg = ctx.scope.embeddings
     profile = embed.similarity_profile(cfg)
-    sem_enabled = embed.is_enabled(cfg)
-    if limit <= 0 or (not wanted and not (sem_enabled and profile.conflict_strict is not None)):
+    if limit <= 0:
         return []
     now = _now()
     candidates: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
@@ -1588,6 +1692,7 @@ def similar_facts_after_seq(
         exclude_id=exclude_id,
         kind=kind,
         limit=limit,
+        lexical_fallback=not wanted,
     )
 
 
@@ -1607,12 +1712,17 @@ def _score_similar_candidates(
     exclude_id: str | None,
     kind: str,
     limit: int,
+    lexical_fallback: bool = False,
 ) -> list[FactHit]:
     """The filtering/scoring predicate shared by `similar_facts` and the delta check.
 
     Scores each candidate against the new statement, applies the same guards (generic
     entities, resource ids, dated snapshots) and returns the top `limit` as `FactHit`.
+    With `lexical_fallback` (the new fact names no entity), a candidate that shares none and
+    is not close in meaning is still accepted when it is the same statement with a changed
+    figure (`_same_statement_new_figure`).
     """
+    new_profile = _words_and_figures(text, new_res_ids, generic_words) if lexical_fallback else None
     scored: list[tuple[float, float, int, int, str, sqlite3.Connection, sqlite3.Row]] = []
     for fid, (conn, row) in candidates.items():
         if fid == exclude_id or fid in skip_linked:
@@ -1624,7 +1734,7 @@ def _score_similar_candidates(
         # Close enough in meaning to count without a shared entity (never, for a model
         # family whose scores cannot tell two subjects on one template apart).
         close_alone = profile.conflict_strict is not None and sem_sim >= profile.conflict_strict
-        if not shared_ents and not close_alone:
+        if not shared_ents and not close_alone and not lexical_fallback:
             continue
 
         specific_shared = shared_ents - generic
@@ -1642,6 +1752,7 @@ def _score_similar_candidates(
         # Guard: two facts that name different external resources (two Google Sheets, two
         # URLs) are about two things unless their wording is nearly the same. A similarity
         # score does not override this: such facts are usually written on one template.
+        cand_res_ids: set[str] | None = None
         if new_res_ids and ratio_all < RESOURCE_ID_OVERRIDE_RATIO:
             # Only looked up when it can decide something: the new text names a resource.
             cand_res_ids = extract_resource_ids(str(row["text"]))
@@ -1664,6 +1775,18 @@ def _score_similar_candidates(
         accepted = False
         if close_alone or (specific_shared and sem_sim >= profile.conflict):
             accepted = True
+        elif not shared_ents:
+            # Only reached by the lexical fallback: nothing in common but the wording.
+            # Here the wording is the whole case, so there is no override by similar wording
+            # (as above): another resource is another subject, however alike the sentences.
+            if cand_res_ids is None:
+                cand_res_ids = extract_resource_ids(str(row["text"]))
+            if new_res_ids and cand_res_ids and new_res_ids.isdisjoint(cand_res_ids):
+                continue
+            assert new_profile is not None
+            accepted = _same_statement_new_figure(
+                new_profile, _words_and_figures(str(row["text"]), cand_res_ids, generic_words)
+            )
         elif specific_shared:
             if (
                 (

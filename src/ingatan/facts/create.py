@@ -22,11 +22,20 @@ from ingatan.facts._util import (
     new_id,
     now_iso,
     record_conflicts,
+    strip_controls,
 )
 from ingatan.facts._util import clean_text as _clean_text
 from ingatan.facts.links import link_facts
+from ingatan.redact import MARKER
 from ingatan.scope import Context, find_fact
-from ingatan.search import CATEGORIES, FactHit, is_valid_sql, similar_facts, similar_facts_after_seq
+from ingatan.search import (
+    CATEGORIES,
+    FactHit,
+    is_valid_sql,
+    similar_facts,
+    similar_facts_after_seq,
+    status_of,
+)
 from ingatan.search import embed as embed_store
 from ingatan.search.stopwords import extract_auto_keywords
 
@@ -79,9 +88,7 @@ def create_fact(
     interval: int | None = None
     if kind == "volatile":
         interval = int(fields.get("review_interval_days") or DEFAULT_REVIEW_DAYS)
-        review_after = fields.get("review_after") or timeutil.iso(
-            timeutil.now() + timedelta(days=interval)
-        )
+        review_after = fields.get("review_after") or next_review(interval)
     valid_from = str(fields.get("valid_from") or now)
     category = str(fields.get("category") or "fact")
     pinned = 1 if fields.get("pinned") else 0
@@ -272,8 +279,30 @@ def _find_duplicate(
     metadata, not truth conditions, and an extracted fact with omitted or extra tags must
     not resurrect a retracted statement.
     """
-    norm_new = normalize_fact_text(clean_text)
     ent_set = {e.casefold() for e in entities}
+    for row in same_text_rows(
+        ctx, conn, tier=tier, category=category, clean_text=clean_text, state=state
+    ):
+        if state != "retracted":
+            row_ents = {e.casefold() for e in loads_list(str(row["entities"]))}
+            if row_ents != ent_set:
+                continue
+        return row
+    return None
+
+
+def same_text_rows(
+    ctx: Context,
+    conn: sqlite3.Connection,
+    *,
+    tier: str,
+    category: str,
+    clean_text: str,
+    state: str = "open",
+) -> list[sqlite3.Row]:
+    """Every fact the caller sees in `state`, in this tier and category, that says
+    `clean_text` word for word (whatever its entities), the most recently written first."""
+    norm_new = normalize_fact_text(clean_text)
     where = (
         f"text_key = :key AND tier = :tier AND category = :cat AND {_STATES[state]} "
         f"AND {ctx.visible_sql(conn)}"
@@ -290,15 +319,7 @@ def _find_duplicate(
     # One lookup in the `text_key` index, whatever the size of the table. The comparison
     # below is the real test; the key only narrows it to the rows that can pass.
     rows = conn.execute(f"SELECT * FROM facts WHERE {where} ORDER BY seq DESC", params)
-    for row in rows.fetchall():
-        if normalize_fact_text(str(row["text"])) != norm_new:
-            continue
-        if state != "retracted":
-            row_ents = {e.casefold() for e in loads_list(str(row["entities"]))}
-            if row_ents != ent_set:
-                continue
-        return row
-    return None
+    return [r for r in rows.fetchall() if normalize_fact_text(str(r["text"])) == norm_new]
 
 
 def withdrawn_statement(
@@ -332,17 +353,44 @@ def withdrawn_statement(
     return None if row is None else str(row["id"])
 
 
-def _withdrawn_result(row: sqlite3.Row) -> RememberResult:
-    """The answer to a `remember` of a statement that was retracted: nothing is saved."""
+def withdrawn_detail(row: sqlite3.Row, *, where: str = "") -> str:
+    """`withdrawn[ where] on <date>: "<reason>" (<id>)`: when, why and under which id."""
     when = str(row["retracted_at"] or "")[:10]
     reason = " ".join(str(row["retract_reason"] or "").split())
+    return f'withdrawn{where} on {when}: "{reason}" ({row["id"]})'
+
+
+def _withdrawn_result(row: sqlite3.Row) -> RememberResult:
+    """The answer to a `remember` of a statement that was retracted: nothing is saved."""
     return RememberResult(
         None,
         None,
         [{"id": str(row["id"]), "text": str(row["text"]), "status": "retracted"}],
-        f'Not saved. This was recorded before and withdrawn on {when}: "{reason}" '
-        f"({row['id']}). If it is true after all, tell the user.",
+        f"Not saved. This was recorded before and {withdrawn_detail(row)}. "
+        "If it is true after all, tell the user.",
     )
+
+
+def _wider_withdrawn_note(ctx: Context, prep: _Prepared) -> str:
+    """For a private note: one sentence when the same statement was withdrawn in a shared tier.
+
+    The private fact is still saved, but it must not be promoted: `supersede` refuses it.
+    """
+    if prep.tier != "agent":
+        return ""
+    for tier in ("business", "global"):
+        tombstone = _find_withdrawn(
+            ctx,
+            ctx.conn_for_tier(tier),
+            tier=tier,
+            category=prep.category,
+            clean_text=prep.clean_text,
+            entities=prep.entities,
+        )
+        if tombstone is not None:
+            detail = withdrawn_detail(tombstone, where=f" in the {tier} tier")
+            return f" This statement was {detail}; it cannot be promoted with supersede."
+    return ""
 
 
 def _replaced_note(
@@ -402,9 +450,7 @@ def _refresh_duplicate(
         now = now_iso()
         new_review = existing["review_after"]
         if existing["kind"] == "volatile" and existing["review_interval_days"]:
-            new_review = timeutil.iso(
-                timeutil.now() + timedelta(days=int(existing["review_interval_days"]))
-            )
+            new_review = next_review(int(existing["review_interval_days"]))
         old_kw = loads_list(str(existing["keywords"]))
         merged_kw = clean_list([*old_kw, *keywords])[:MAX_FIELDS_PER_CALL]
         new_pinned = bool(pinned or existing["pinned"])
@@ -452,6 +498,12 @@ def _refresh_duplicate(
 MAX_REVIEW_INTERVAL_DAYS = 36500
 
 
+def next_review(days: int) -> str:
+    """The review date `days` from now. A row that already holds a huge interval is clamped
+    to `MAX_REVIEW_INTERVAL_DAYS` instead of overflowing the date arithmetic."""
+    return timeutil.iso(timeutil.now() + timedelta(days=min(days, MAX_REVIEW_INTERVAL_DAYS)))
+
+
 def _check_interval(days: int) -> int:
     if (
         isinstance(days, bool)
@@ -483,6 +535,13 @@ class _Prepared:
     links: list[tuple[str, str]]
     episode: int | None
     mark_episode: bool
+    redacted: bool = False  # cleaning replaced part of the text with the redaction marker
+
+    @property
+    def redaction_note(self) -> str:
+        if not self.redacted:
+            return ""
+        return f" Part of the text looked like a secret and was stored as {MARKER}."
 
     @property
     def link_targets(self) -> list[str]:
@@ -548,7 +607,16 @@ def _review_interval(
         return _check_interval(review_interval_days)
     if explicit_review is not None:
         seconds = (timeutil.parse(explicit_review) - timeutil.now()).total_seconds()
-        return max(1, math.ceil(seconds / 86400)) if seconds > 0 else DEFAULT_REVIEW_DAYS
+        if seconds <= 0:
+            return DEFAULT_REVIEW_DAYS
+        days = max(1, math.ceil(seconds / 86400))
+        if days > MAX_REVIEW_INTERVAL_DAYS:
+            # The interval derived from the date is what `confirm` adds to "now" later.
+            raise ValidationError(
+                f"review_after is too far ahead: a fact is reviewed at most "
+                f"{MAX_REVIEW_INTERVAL_DAYS} days (about 100 years) from now."
+            )
+        return days
     return DEFAULT_REVIEW_DAYS
 
 
@@ -631,6 +699,8 @@ def _prepare(
         links=_resolve_links(ctx, related_to, part_of),
         episode=episode,
         mark_episode=mark_episode,
+        # More markers than the caller sent: cleaning added one (the text is never echoed).
+        redacted=clean_text.count(MARKER) > strip_controls(text or "").count(MARKER),
     )
 
 
@@ -690,12 +760,18 @@ def _similar_note(
 ) -> str:
     """What the caller is told about similar facts and about an earlier replacement."""
     note = ""
-    if similar:
+    wider = _wider_withdrawn_note(ctx, prep)
+    if similar and wider:
+        # Telling the caller to supersede would offer the very promotion that is refused.
+        note = f" {len(similar)} similar fact(s) exist.{wider}"
+    elif similar:
         note = (
             f" {len(similar)} similar fact(s) exist. If one is outdated, call "
             "supersede(old, new). If both are true, call confirm(id, reason) with a reason "
             "that names the other fact id."
         )
+    else:
+        note = wider
     # Values do go back to what they were, so a replaced statement is saved; the caller is
     # told that it was replaced once (one more lookup in the `text_key` index).
     return note + _replaced_note(
@@ -706,6 +782,24 @@ def _similar_note(
         clean_text=prep.clean_text,
         entities=prep.entities,
     )
+
+
+def _entity_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> sqlite3.Row | None:
+    """An open fact in the same tier and category with the same words but other entities.
+
+    A twin the caller linked the new fact to is skipped (it says they belong together); the
+    first unlinked one is returned, else None.
+    """
+    ent_set = {e.casefold() for e in prep.entities}
+    for row in same_text_rows(
+        ctx, conn, tier=prep.tier, category=prep.category, clean_text=prep.clean_text
+    ):
+        if {e.casefold() for e in loads_list(str(row["entities"]))} == ent_set:
+            continue
+        if str(row["id"]) in prep.linked_ids:
+            continue
+        return row
+    return None
 
 
 def _save_direct(
@@ -793,25 +887,77 @@ def _save_direct(
                 similar = (delta + [h for h in similar if h.id not in delta_ids])[:3]
                 new_fact["similar"] = [h.id for h in similar]
                 note = _similar_note(ctx, conn, prep, similar)
+        twin = _entity_twin(ctx, conn, prep) if check_conflicts else None
+        twin_view: list[dict[str, str]] = []
+        if twin is not None:
+            # The same words under other entity tags are not merged (that would hide a real
+            # difference in scope), but they are never saved silently: the pair is opened
+            # like any other similar pair, with the twin first.
+            twin_id = str(twin["id"])
+            similar = [h for h in similar if h.id != twin_id]
+            new_fact["similar"] = [twin_id, *(h.id for h in similar)]
+            twin_view = [{"id": twin_id, "text": str(twin["text"]), "status": status_of(ctx, twin)}]
+            note = (
+                f" It is word for word the same statement as {twin_id}, saved with other "
+                "entities: both read 'possible conflict' until one is resolved."
+                + _similar_note(ctx, conn, prep, similar)
+            )
         fact_id = create_fact(conn, ctx, new_fact)
         if new_vec:
             embed_store.store_fact_embedding(
                 conn, fact_id, prep.clean_text, ctx.scope.embeddings, vector=new_vec
             )
-        elif deferred:
+        elif embeddings_on:
+            # Deferred on purpose, or the model did not answer just now (not up yet, a rate
+            # limit): either way the fact waits in the queue for the worker or `reindex`
+            # instead of staying out of the meaning-based signal for good.
             backfill.enqueue(conn, fact_id, check_conflicts=check_conflicts)
         for tid, relation in prep.links:
             link_facts(ctx, fact_id, tid, relation=relation, _audit=False)
         if prep.mark_episode:
             _mark_episode(ctx, prep.episode)
-    if deferred:
+    if embeddings_on and not new_vec:
         backfill.notify(ctx.scope)
         if check_conflicts:
             note += (
                 " The meaning-based check runs in the background: a conflict it finds "
                 "shows as 'possible conflict' in recall."
+                if deferred
+                else " The embedding model did not answer, so the meaning-based check waits in "
+                "a queue and runs in the background of a running server."
             )
-    return RememberResult(fact_id, None, _similar_view(similar), f"Saved as {fact_id}." + note)
+    return RememberResult(
+        fact_id,
+        None,
+        twin_view + _similar_view(similar),
+        f"Saved as {fact_id}." + prep.redaction_note + note,
+    )
+
+
+def _pending_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> str | None:
+    """The id of one of the caller's pending proposals with this tier, category and text.
+
+    Payloads are JSON, so no index finds them: the pending rows of the tier are scanned
+    (the queue is small). Only the caller's own count: another agent's proposal behaves as
+    missing, so its id is never revealed. Retraction and retire-only proposals carry no
+    such text.
+    """
+    norm = normalize_fact_text(prep.clean_text)
+    rows = conn.execute(
+        "SELECT id, json_extract(payload, '$.text') AS text, "
+        "json_extract(payload, '$.category') AS category FROM proposals "
+        "WHERE status = 'pending' AND tier = ? AND agent = ? AND supersedes IS NULL "
+        "ORDER BY created_at, id",
+        (prep.tier, ctx.scope.agent),
+    ).fetchall()
+    for p in rows:
+        if (
+            isinstance(p["text"], str)
+            and (p["category"] or "fact") == prep.category
+            and normalize_fact_text(p["text"]) == norm
+        ):
+            return str(p["id"])
+    return None
 
 
 def _queue_proposal(
@@ -853,6 +999,17 @@ def _queue_proposal(
             if conn is ctx.business and prep.mark_episode:
                 _mark_episode(ctx, prep.episode)
             refused = _withdrawn_result(tombstone)
+        elif (waiting := _pending_twin(ctx, conn, prep)) is not None:
+            # Agents cannot see pending proposals, so the same text would be queued again
+            # and again. Nothing new is queued; the approver sees one proposal.
+            if conn is ctx.business and prep.mark_episode:
+                _mark_episode(ctx, prep.episode)
+            refused = RememberResult(
+                None,
+                waiting,
+                [],
+                f"This is already waiting for approval as {waiting}; nothing new was queued.",
+            )
         else:
             proposal_id = insert_proposal(
                 conn, ctx, tier=prep.tier, payload=content, similar=similar_ids, supersedes=None
@@ -886,7 +1043,7 @@ def _queue_proposal(
         proposal_id,
         _similar_view(similar),
         f"Proposal {proposal_id} for the {prep.tier} tier is waiting for the user's approval. "
-        "It is not a fact until approved." + note,
+        "It is not a fact until approved." + prep.redaction_note + note,
     )
 
 

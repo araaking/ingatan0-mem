@@ -43,7 +43,7 @@ def test_one_note_per_heading_section(ctx: Context, tmp_path: Path) -> None:
     assert notes(ctx) == [
         ("toko.md", "Pengantar toko."),
         ("Harga", "Kopi susu Rp 18.000 per gelas."),
-        ("Promo", "Beli dua gratis satu hari Jumat."),
+        ("Harga > Promo", "Beli dua gratis satu hari Jumat."),
         ("Pengiriman", "Kurir lokal jam sepuluh pagi."),
     ]
 
@@ -177,7 +177,7 @@ def test_recall_returns_note_as_document_excerpt(ctx: Context, tmp_path: Path) -
     result = search.recall(ctx, "gratis Jumat")
     assert result.facts == []
     [hit] = result.notes
-    assert hit.heading == "Promo"
+    assert hit.heading == "Harga > Promo"
     assert hit.path == doc.resolve().as_posix()
     assert "Beli dua gratis" in hit.text
 
@@ -224,7 +224,7 @@ class TestSplitSections:
     def test_hash_lines_in_fenced_code_are_not_headings(self) -> None:
         md = "# Atas\nteks\n```bash\n# komentar shell\necho hi\n```\nlanjut\n## Bawah\nisi\n"
         sections = split_sections(md, "f.md")
-        assert [s.heading for s in sections] == ["Atas", "Bawah"]
+        assert [s.heading for s in sections] == ["Atas", "Atas > Bawah"]
         assert "# komentar shell" in sections[0].text
 
     def test_tilde_fence_and_longer_closing_fence(self) -> None:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -26,7 +26,8 @@ from ingatan.cli._shared import (
 )
 from ingatan.cli.render import one_line, safe, shorten
 from ingatan.errors import ValidationError
-from ingatan.scope import Context
+from ingatan.facts._util import loads_list
+from ingatan.scope import Context, find_fact
 
 __all__ = ["as_user"]
 
@@ -159,7 +160,7 @@ def brief_command(
     """Print the brief an agent gets at session start (without offering it any episode)."""
     if budget is not None and budget < 1:
         raise ValidationError("--budget must be at least 1.")
-    with open_ctx(business=business, agent=agent) as ctx:
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         view = ctx
         if budget is not None:
             view = Context(
@@ -180,7 +181,7 @@ def status(
     agent: AgentOption = None,
 ) -> None:
     """Count what memory holds for this business and agent."""
-    with open_ctx(business=business, agent=agent) as ctx:
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         report = facts.memory_status(ctx)
     if json_out:
         typer.echo(json.dumps(dataclasses.asdict(report), sort_keys=True))
@@ -233,8 +234,24 @@ def _review_one(ctx: Context, fact: facts.OverdueFact) -> bool:
             if not text:
                 typer.echo("  Nothing typed; left as it is.")
                 return True
+            # What the replacement keeps from the fact it replaces: whom it is about, whether
+            # it is pinned, and how often it is to be checked again.
+            old = find_fact(ctx, fact.id)
+            carried: dict[str, Any] = {}
+            if old is not None:
+                row = old[1]
+                carried = {
+                    "entities": loads_list(str(row["entities"])),
+                    "pinned": bool(row["pinned"]),
+                    "review_interval_days": row["review_interval_days"],
+                }
             saved = facts.remember(
-                ctx, text, tier=fact.tier, category=fact.category, source={"session": "cli"}
+                ctx,
+                text,
+                tier=fact.tier,
+                category=fact.category,
+                source={"session": "cli"},
+                **carried,
             )
             if saved.fact_id is None:
                 typer.echo(f"  {one_line(saved.message)}")

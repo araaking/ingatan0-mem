@@ -27,7 +27,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from ingatan import audit
+from ingatan import audit, search
 from ingatan.db import transaction
 from ingatan.facts._util import loads_list, now_iso, record_conflicts
 from ingatan.scope import Context, Scope, open_context
@@ -36,6 +36,7 @@ from ingatan.search import is_valid_sql, similar_facts
 
 __all__ = [
     "FillReport",
+    "drain_then_reindex",
     "enqueue",
     "fill_pending",
     "last_worker_error",
@@ -86,12 +87,15 @@ def _drop_dead_rows(ctx: Context, conn: sqlite3.Connection) -> None:
         )
 
 
-def _batch(ctx: Context, conn: sqlite3.Connection, size: int, skip: set[str]) -> list[sqlite3.Row]:
+def _batch(
+    ctx: Context, conn: sqlite3.Connection, size: int, skip: set[str], *, queued_only: bool = False
+) -> list[sqlite3.Row]:
     """The next facts to embed in this file: queued ones first, then any without a vector.
 
     Each row is a fact row plus `queued_check`: the queue's flag, or NULL for a fact that
     was never queued. A fact that was never queued and holds a vector, of whatever model, is
-    not taken.
+    not taken. With `queued_only` the facts without a vector that were never queued are left
+    alone (that is `ingatan reindex`'s job).
     """
     where = f"{is_valid_sql('f')} AND {ctx.visible_sql(conn, alias='f')}"
     not_skipped = "f.id NOT IN (SELECT value FROM json_each(:skip))"
@@ -102,7 +106,7 @@ def _batch(ctx: Context, conn: sqlite3.Connection, size: int, skip: set[str]) ->
         "ORDER BY q.created_at ASC, f.seq ASC LIMIT :n",
         {**params, "n": size},
     ).fetchall()
-    if len(rows) < size:
+    if len(rows) < size and not queued_only:
         rows += conn.execute(
             f"SELECT f.*, NULL AS queued_check FROM facts f WHERE {where} AND {not_skipped} "
             "AND NOT EXISTS (SELECT 1 FROM fact_embeddings e WHERE e.fact_id = f.id) "
@@ -163,7 +167,11 @@ def _late_conflicts(
 
 
 def fill_pending(
-    ctx: Context, *, limit: int | None = None, should_stop: Callable[[], bool] | None = None
+    ctx: Context,
+    *,
+    limit: int | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    queued_only: bool = False,
 ) -> FillReport:
     """Embed the facts this caller can see that are owed a vector.
 
@@ -171,7 +179,7 @@ def fill_pending(
     that have no vector at all. `limit` caps how many facts one call takes on. A provider
     that answers nothing for a whole batch ends the pass: the rows stay queued for the next
     one. `should_stop` is asked before every batch, and a true answer ends the pass the same
-    way.
+    way. `queued_only` takes the queued facts alone, not the unqueued ones without a vector.
     """
     cfg = ctx.scope.embeddings
     model = embed_store.effective_model(cfg)
@@ -188,7 +196,7 @@ def fill_pending(
             size = embed_store.REINDEX_BATCH_SIZE
             if budget is not None:
                 size = min(size, budget)
-            rows = _batch(ctx, conn, size, skip)
+            rows = _batch(ctx, conn, size, skip, queued_only=queued_only)
             if not rows:
                 break
             # The model runs before any write lock is taken, never inside one.
@@ -218,6 +226,22 @@ def fill_pending(
             if budget is not None:
                 budget -= len(rows)
     return FillReport(embedded, opened, errors)
+
+
+def drain_then_reindex(
+    ctx: Context, *, force: bool = False
+) -> tuple[FillReport, search.ReindexReport]:
+    """What `ingatan reindex` runs: fill the queue the proper way, then reindex.
+
+    A queue row is a promise of a late meaning-based conflict check. Reindex alone would
+    store the vector and leave the row, so the worker would embed the fact a second time, and
+    deleting the row would drop the check. `fill_pending` keeps the promise and clears the
+    row; reindex then finds those facts already indexed and skips them (with `force` it
+    recomputes them all the same). When the model cannot be reached the rows stay queued and
+    reindex reports its own error, as it always did.
+    """
+    filled = fill_pending(ctx, queued_only=True)
+    return filled, search.reindex(ctx, force=force)
 
 
 # ---- the worker ---------------------------------------------------------------------------

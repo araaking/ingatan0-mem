@@ -230,6 +230,7 @@ The rest of what is worth knowing:
   `ingatan conflicts scan` (which reuses stored vectors from `fact_embeddings` and writes
   `conflict` audit log entries). Legacy false-positive open conflicts can be dismissed without
   linking via `ingatan conflicts prune [--dry-run]` or `ingatan conflicts review` (`d`/`dismiss`).
+- `ingatan reindex` (and the same step inside `embeddings enable` and `setup`) fills the queue first: a fact that was saved without a vector gets its vector and its delayed conflict check, loses its queue row and is embedded once, not twice. The output then starts with "Filled N fact(s) that were waiting in the embedding queue."
 - A fact that holds a vector of another model is left as it is. After a change of model
   nothing is embedded again unasked (with a paid provider that would be a bill): `ingatan
   reindex` replaces those vectors when you decide to, and `ingatan doctor` counts them.
