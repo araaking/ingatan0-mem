@@ -53,7 +53,14 @@ def _clean_reason(reason: str) -> str:
     return cleaned
 
 
-def retract(ctx: Context, fact_id: str, reason: str, *, by_user: bool = False) -> RetractResult:
+def retract(
+    ctx: Context,
+    fact_id: str,
+    reason: str,
+    *,
+    by_user: bool = False,
+    retracted_at: str | None = None,
+) -> RetractResult:
     """Withdraw a fact that was never true. See the module docstring for who may do it.
 
     The cheap checks come first: the fact must exist and be visible, and the reason must be
@@ -72,7 +79,7 @@ def retract(ctx: Context, fact_id: str, reason: str, *, by_user: bool = False) -
     if row["tier"] != "agent" and ctx.scope.require_approval and not by_user:
         return _queue_retraction(ctx, conn, fact_id, clean_reason)
     with transaction(ctx.business), transaction(conn):
-        apply_retraction(ctx, conn, fact_id, clean_reason)
+        apply_retraction(ctx, conn, fact_id, clean_reason, retracted_at=retracted_at)
     return RetractResult(
         fact_id,
         True,
@@ -89,6 +96,7 @@ def apply_retraction(
     reason: str,
     *,
     proposal_id: str | None = None,
+    retracted_at: str | None = None,
 ) -> int:
     """Close the fact as retracted, resolve its open pairs and write the `retract` entry.
 
@@ -98,7 +106,7 @@ def apply_retraction(
     the id of the log entry.
     """
     row = reload_open(conn, fact_id)
-    now = now_iso()
+    now = retracted_at or now_iso()
     # The mark of the retraction's own proposal goes; any other mark stays as it is.
     mark = row["pending_proposal"]
     new_mark = None if proposal_id is not None and mark == proposal_id else mark

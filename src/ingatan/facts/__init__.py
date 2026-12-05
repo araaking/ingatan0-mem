@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ingatan.facts.change import ConfirmResult, SupersedeResult, confirm, supersede
 from ingatan.facts.create import RememberResult, create_fact, remember, withdrawn_statement
+from ingatan.facts.export import export_facts
 from ingatan.facts.forget import forget
 from ingatan.facts.history import history
 from ingatan.facts.hygiene import GcReport, HygieneReport, collect_garbage, inspect_hygiene
@@ -21,6 +22,7 @@ __all__ = [
     "collect_garbage",
     "confirm",
     "create_fact",
+    "export_facts",
     "forget",
     "history",
     "inspect_hygiene",

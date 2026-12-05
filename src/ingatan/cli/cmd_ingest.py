@@ -214,6 +214,8 @@ class _ImportRecord:
     review_after: str | None
     valid_from: str | None
     source: dict[str, Any]
+    retracted_at: str | None
+    retract_reason: str | None
     related_to: list[str]
     part_of: list[str]
 
@@ -335,6 +337,13 @@ def _validate_import_records(
         if date is not None and isinstance(raw_date, str):
             source_dict["date"] = raw_date.strip()
         valid_from = _record_date(rec.get("valid_from"), "valid_from", idx) or date
+        retracted_at = _record_date(rec.get("retracted_at"), "retracted_at", idx)
+        raw_reason = rec.get("retract_reason")
+        if raw_reason is not None and not isinstance(raw_reason, str):
+            raise ValidationError(f"Record #{idx}: `retract_reason` must be a string.")
+        retract_reason = str(raw_reason or "").strip() or None
+        if retract_reason is not None and len(retract_reason) > 2000:
+            raise ValidationError(f"Record #{idx}: `retract_reason` is too long (max 2000).")
         prepared.append(
             _ImportRecord(
                 index=idx,
@@ -350,6 +359,8 @@ def _validate_import_records(
                 review_after=_record_date(rec.get("review_after"), "review_after", idx),
                 valid_from=valid_from,
                 source=source_dict,
+                retracted_at=retracted_at,
+                retract_reason=retract_reason,
                 related_to=relations["related_to"],
                 part_of=relations["part_of"],
             )
@@ -433,6 +444,71 @@ def _import_outcome(ctx: Context, rec: _ImportRecord) -> str:
     return "create"
 
 
+@app.command()
+@cli_command
+def export(
+    path: Annotated[Path, typer.Argument(help="Destination file for the snapshot.")],
+    tier: Annotated[
+        list[str] | None,
+        typer.Option("--tier", help="Include only this tier; repeatable."),
+    ] = None,
+    category: Annotated[
+        list[str] | None,
+        typer.Option("--category", help="Include only this category; repeatable."),
+    ] = None,
+    entity: Annotated[
+        list[str] | None,
+        typer.Option("--entity", help="Include only facts mentioning this entity; repeatable."),
+    ] = None,
+    include_retracted: Annotated[
+        bool,
+        typer.Option(
+            "--include-retracted/--no-include-retracted",
+            help="Include retracted tombstones (default on).",
+        ),
+    ] = True,
+    include_closed: Annotated[
+        bool,
+        typer.Option("--include-closed", help="Include superseded and expired facts."),
+    ] = False,
+    format: Annotated[
+        str, typer.Option("--format", help="Output format: jsonl (default) or json.")
+    ] = "jsonl",
+    business: BusinessOption = None,
+    agent: AgentOption = None,
+) -> None:
+    """Export a portable snapshot of the facts visible to the caller.
+
+    Writes JSONL (default) or a JSON array; tombstones round-trip with
+    `import --import-retracted`.
+    """
+    if tier is not None:
+        for name in tier:
+            if name not in TIERS:
+                raise ValidationError(f"Unknown tier '{name}'. Use agent, business or global.")
+    if category is not None:
+        for name in category:
+            if name not in search.CATEGORIES:
+                raise ValidationError(f"Unknown category '{name}'.")
+    if format not in ("jsonl", "json"):
+        raise ValidationError(f"Unknown format '{format}'. Use jsonl or json.")
+    with _open(agent, business) as ctx:
+        records = facts.export_facts(
+            ctx,
+            tiers=tier,
+            categories=category,
+            entities=entity,
+            include_retracted=include_retracted,
+            include_closed=include_closed,
+        )
+    if format == "json":
+        text = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
+    else:
+        text = "".join(json.dumps(rec, ensure_ascii=False) + "\n" for rec in records)
+    path.write_text(text, encoding="utf-8")
+    typer.echo(f"{len(records)} fact(s) exported to {path}.")
+
+
 @app.command("import")
 @cli_command
 def import_facts(
@@ -453,6 +529,13 @@ def import_facts(
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Validate records and preview counts without writing."),
+    ] = False,
+    import_retracted: Annotated[
+        bool,
+        typer.Option(
+            "--import-retracted",
+            help="Restore records that carry `retracted_at` + `retract_reason` as withdrawn facts.",
+        ),
     ] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
@@ -509,6 +592,22 @@ def import_facts(
                 if _already_imported(ctx, rec):
                     skipped += 1
                     continue
+                if (
+                    import_retracted
+                    and (rec.retracted_at is not None or rec.retract_reason is not None)
+                    and (
+                        facts.withdrawn_statement(
+                            ctx,
+                            rec.text,
+                            tier=rec.tier,
+                            category=rec.category,
+                            entities=rec.entities,
+                        )
+                        is not None
+                    )
+                ):
+                    withdrawn += 1
+                    continue
                 res = facts.remember(
                     ctx,
                     rec.text,
@@ -540,7 +639,20 @@ def import_facts(
                     err=True,
                 )
                 raise typer.Exit(1) from exc
-            if res.proposal_id is not None:
+            if (
+                import_retracted
+                and (rec.retracted_at is not None or rec.retract_reason is not None)
+                and res.fact_id is not None
+            ):
+                facts.retract(
+                    ctx,
+                    res.fact_id,
+                    rec.retract_reason or "restored by export import",
+                    by_user=True,
+                    retracted_at=rec.retracted_at,
+                )
+                withdrawn += 1
+            elif res.proposal_id is not None:
                 proposed += 1
             elif res.fact_id is None:
                 # Not saved: the statement was retracted before (`remember` said so).
