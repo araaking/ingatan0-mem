@@ -887,9 +887,10 @@ def recall(
     recency = {i: ordinal[c.row["valid_from"]] for i, c in pool.items()}
 
     # Ties on score fall back to the newest fact, then the id.
-    ordered = sorted(pool, key=lambda i: (-round(scores[i], 12), -recency[i], i))[:limit]
+    ordered = sorted(pool, key=lambda i: (-round(scores[i], 12), -recency[i], i))
     if doubted:
         ordered = _newer_of_a_pair_first(ctx, ordered, pool, doubted)
+    ordered = ordered[:limit]
     for fact_id in ordered:
         pool[fact_id].score = scores[fact_id]
     hits = [_hit(ctx, pool[i], as_of=resolved_as_of, open_conflicts=doubted) for i in ordered]
@@ -956,13 +957,16 @@ def _newer_of_a_pair_first(
         if written_a != written_b:  # ISO timestamps compare as text
             newer_older.append((a, b) if written_a > written_b else (b, a))
     order = list(ordered)
+    pos = {fact_id: idx for idx, fact_id in enumerate(order)}
     # A chain of pairs can need more than one pass; the bound only guards against a loop.
     for _ in range(len(order) * len(order)):
         moved = False
         for newer, older in newer_older:
-            at_newer, at_older = order.index(newer), order.index(older)
+            at_newer, at_older = pos[newer], pos[older]
             if at_newer > at_older:
                 order.insert(at_older, order.pop(at_newer))
+                for idx in range(at_older, at_newer + 1):
+                    pos[order[idx]] = idx
                 moved = True
         if not moved:
             break

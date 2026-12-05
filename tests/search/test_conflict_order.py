@@ -78,3 +78,32 @@ def test_a_chain_of_pairs_puts_each_correction_ahead_of_what_it_corrects(
     order = _order(ctx)
     assert order.index(middle) < order.index(oldest)
     assert order.index(newest) < order.index(middle)
+
+
+def test_the_newer_fact_wins_even_at_limit_one(ctx: Context, insert_fact: InsertFact) -> None:
+    old, new = _pair(ctx, insert_fact)
+    _conflict(ctx, old, new)
+    hits = search.recall(ctx, "ongkir surabaya", limit=1, touch=False).facts
+    assert [h.id for h in hits] == [new]
+
+
+def test_the_newer_fact_just_beyond_limit_five_is_promoted(
+    ctx: Context, insert_fact: InsertFact
+) -> None:
+    old, new = _pair(ctx, insert_fact)
+    _conflict(ctx, old, new)
+    for n in range(4):
+        insert_fact(
+            ctx.business,
+            text=(
+                "Ongkir surabaya: ongkir surabaya ongkir surabaya ongkir surabaya "
+                "ongkir surabaya."
+            ),
+            entities=["ongkir", "surabaya"],
+            keywords=["ongkir", "surabaya"],
+            valid_from=f"2026-11-0{n}T09:00:00Z",
+        )
+    hits = search.recall(ctx, "ongkir surabaya", limit=5, touch=False).facts
+    ids = [h.id for h in hits]
+    assert new in ids
+    assert old not in ids
