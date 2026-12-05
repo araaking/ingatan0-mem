@@ -75,11 +75,12 @@ _KINDS = ("stable", "volatile")
 @dataclass(frozen=True)
 class ExtractReport:
     """What one pass did. `rejected` are items of the model that were dropped, `known` are
-    items that repeat a fact or a pending proposal word for word, `errors` are episodes or
-    notes the model could not be read for (they are read again next time, up to
-    `MAX_READ_FAILURES` times). `texts` are the facts proposed, or, in a dry run, the ones
-    that would be. A pass reads episodes or, with `documents`, ingested notes: one of the
-    two counts is always 0, and the other is the number of texts that were sent."""
+    items that repeat a fact or a pending proposal word for word, `withdrawn` are items that
+    match a retracted statement and were skipped, `errors` are episodes or notes the model
+    could not be read for (they are read again next time, up to `MAX_READ_FAILURES` times).
+    `texts` are the facts proposed, or, in a dry run, the ones that would be. A pass reads
+    episodes or, with `documents`, ingested notes: one of the two counts is always 0, and
+    the other is the number of texts that were sent."""
 
     episodes_read: int
     proposed: int
@@ -95,6 +96,8 @@ class ExtractReport:
     left_out: int = 0
     # The pass ended early: `MAX_UNREACHABLE` calls in a row got no answer.
     unreachable: bool = False
+    # Items that matched a retracted statement and were skipped (both read and dry-run).
+    withdrawn: int = 0
 
 
 def _one_spelling(number: str) -> str:
@@ -344,7 +347,7 @@ def extract_pending(
     cfg = ctx.scope.llm
     llm.ensure_configured(cfg)
     label = llm.model_label(cfg)
-    proposed = rejected = errors = known = linked = 0
+    proposed = rejected = errors = known = linked = withdrawn = 0
     last_error = ""
     texts: list[str] = []
     seen = _known_keys(ctx)
@@ -361,7 +364,7 @@ def extract_pending(
         readings = _episode_readings(ctx, limit, max_failures)
 
     def read_one(reading: _Reading) -> None:
-        nonlocal proposed, rejected, known, linked
+        nonlocal proposed, rejected, known, linked, withdrawn
         offered = _known_facts(ctx, reading.stated_text)
         # Outside any transaction: nothing is locked while the model thinks.
         answer = llm.chat(cfg, prompt.SYSTEM, reading.message + prompt.known_block(offered))
@@ -386,19 +389,22 @@ def extract_pending(
             if key in seen or _is_stored(ctx, key):
                 known += 1
                 continue
+            ents = _strings(item.get("entities"))  # pyright: ignore[reportUnknownMemberType]
+            if facts.withdrawn_statement(ctx, clean, tier="business", entities=ents) is not None:
+                withdrawn += 1
+                continue
             if kept >= MAX_FACTS_PER_EPISODE:
                 rejected += 1
                 continue
-            seen.add(key)
             kind = item.get("kind")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
             item_links = links.get(index, [])
             if not dry_run:
                 try:
-                    facts.remember(
+                    res = facts.remember(
                         ctx,
                         clean,
                         keywords=_strings(item.get("keywords")),  # pyright: ignore[reportUnknownMemberType]
-                        entities=_strings(item.get("entities")),  # pyright: ignore[reportUnknownMemberType]
+                        entities=ents,
                         kind=kind if kind in _KINDS else None,  # pyright: ignore[reportUnknownArgumentType]
                         tier="business",
                         as_proposal=True,
@@ -413,6 +419,10 @@ def extract_pending(
                 except IngatanError:
                     rejected += 1
                     continue
+                if res.proposal_id is None:
+                    withdrawn += 1  # refused as a retracted tombstone under the lock
+                    continue
+            seen.add(key)
             kept += 1
             proposed += 1
             linked += len(item_links)
@@ -467,4 +477,5 @@ def extract_pending(
         relations=linked,
         left_out=left_out,
         unreachable=unreachable,
+        withdrawn=withdrawn,
     )
