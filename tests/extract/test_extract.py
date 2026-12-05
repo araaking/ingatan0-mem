@@ -1012,3 +1012,77 @@ def test_extract_keeps_episode_pending_when_write_aborts_mid_episode(
     assert "simulated crash mid-episode" in report.last_error
     assert status(ctx, eid) == "pending"
     assert failures(ctx) == [1]
+
+
+# ---- retracted statements are skipped, not proposed (B1) ---------------------------------
+
+WRONG = "Harga grosir kopi susu literan Rp 85.000 per botol"
+RETRACT_REASON = "Pemilik bilang daftar harga PDF bulan lalu salah cetak"
+
+
+def test_retracted_fact_is_not_counted_as_proposed(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = facts.remember(
+        ctx, WRONG, entities=["kopi susu"], keywords=["harga", "grosir"], tier="business"
+    )
+    assert saved.fact_id is not None
+    facts.retract(ctx, saved.fact_id, RETRACT_REASON)
+    known = facts.remember(
+        ctx, "Supplier gula pasir adalah toko-a.", entities=["toko-a"], tier="business"
+    )
+    assert known.fact_id is not None
+    episode = episodes.record(
+        ctx, f"{WRONG} Toko-a mengantar gula pasir tiap Senin ya.", "Baik, saya catat."
+    )
+    relation = {"fact": 0, "to": known.fact_id, "relation": "related_to"}
+    Model(
+        monkeypatch,
+        with_relations(
+            [relation],
+            {"text": WRONG, "entities": ["kopi susu"], "keywords": ["harga"], "kind": "volatile"},
+        ),
+    )
+    report = extract.extract_pending(ctx)
+    assert report.proposed == 0
+    assert report.relations == 0
+    assert report.texts == ()
+    assert report.withdrawn == 1
+    assert proposals.pending(ctx) == []
+    assert status(ctx, episode) == "processed"
+
+
+def test_dry_run_skips_retracted_statement(ctx: Context, monkeypatch: pytest.MonkeyPatch) -> None:
+    saved = facts.remember(
+        ctx, WRONG, entities=["kopi susu"], keywords=["harga", "grosir"], tier="business"
+    )
+    assert saved.fact_id is not None
+    facts.retract(ctx, saved.fact_id, RETRACT_REASON)
+    episodes.record(ctx, f"{WRONG}", "Baik, saya catat.")
+    Model(monkeypatch, answer({"text": WRONG, "entities": ["kopi susu"]}))
+    report = extract.extract_pending(ctx, dry_run=True)
+    assert report.proposed == 0
+    assert report.texts == ()
+    assert report.withdrawn == 1
+
+
+def test_failed_remember_does_not_poison_seen_keys(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    episodes.record(ctx, USER, ASSISTANT, session="sesi-1")
+    episodes.record(ctx, USER, ASSISTANT, session="sesi-2")
+    Model(monkeypatch, answer(GOOD))
+    real_remember = facts.remember
+    calls = 0
+
+    def fail_first(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise IngatanError("simulated lock")
+        return real_remember(*args, **kwargs)
+
+    monkeypatch.setattr(facts, "remember", fail_first)
+    report = extract.extract_pending(ctx)
+    assert report.proposed == 1
+    assert report.rejected == 1

@@ -20,3 +20,4 @@ evals/reports/*
 htmlcov/
 .idea/
 .vscode/
+.superpowers/

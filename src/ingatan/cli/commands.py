@@ -989,6 +989,8 @@ def extract(
         f"{report.proposed} fact(s) {verb}, {report.rejected} dropped, "
         f"{report.known} already known, {report.errors} failed."
     )
+    if report.withdrawn:
+        typer.echo(f"{report.withdrawn} retracted before (skipped)")
     for text in report.texts:
         typer.echo(f"  {'would propose' if dry_run else 'proposed'}: {shorten(text, 100)}")
     if report.errors:

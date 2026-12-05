@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **Extraction skips retracted statements instead of proposing them (`extract`)**: `extract_pending` now checks `facts.withdrawn_statement` before proposing (also in dry runs) and counts skips under `ExtractReport.withdrawn` (shown as "retracted before (skipped)" by `ingatan extract`); a retracted refusal from `facts.remember` no longer increments `proposed`/`relations`/`texts`, and `seen` is only marked after a successful `remember`, so a transient failure no longer poisons later identical items.
+
 ## [0.1.0] - 2026-12-02
 
 First release on PyPI (`uv tool install ingatan`).
