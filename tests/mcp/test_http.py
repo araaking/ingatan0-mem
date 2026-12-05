@@ -765,3 +765,33 @@ def test_idle_scope_server_evicted_after_ttl_and_reopened(
                 assert ("kopi", "claude-mac") in app._servers  # pyright: ignore[reportPrivateUsage]
 
     run_async(go())
+
+
+def test_scope_start_retries_transient_lock_and_succeeds(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from ingatan.scope import open_context as real_open_context
+
+    raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
+    app = build_app(ingatan_home)
+    calls: list[int] = []
+
+    def flaky_open(scope: Any) -> Any:
+        calls.append(1)
+        if len(calls) <= 2:
+            raise sqlite3.OperationalError("database is locked")
+        return real_open_context(scope)
+
+    monkeypatch.setattr("ingatan.mcp.http.open_context", flaky_open)
+
+    async def go() -> int:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                resp = await rpc(client, raw, "tools/list")
+                return resp.status_code
+
+    assert run_async(go()) == 200
+    assert len(calls) == 3

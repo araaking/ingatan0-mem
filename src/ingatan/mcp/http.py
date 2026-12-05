@@ -28,7 +28,14 @@ from mcp.server.transport_security import TransportSecuritySettings
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.facts import backfill
 from ingatan.mcp.server import build_server
-from ingatan.scope import Context, Scope, data_home, is_loopback_host, open_context
+from ingatan.scope import (
+    Context,
+    Scope,
+    data_home,
+    is_loopback_host,
+    open_context,
+    open_context_with_retry,
+)
 from ingatan.search import unload_local_models
 from ingatan.search.local import limit_math_threads
 from ingatan.tokens import TokenStore
@@ -134,6 +141,8 @@ class HTTPApp:
     DRAIN_TIMEOUT_SECONDS = 10.0
     EVICT_INTERVAL_SECONDS = 30.0
     IDLE_TTL_SECONDS = 1800.0
+    OPEN_ATTEMPTS = 40
+    OPEN_DELAY_SECONDS = 0.25
 
     def __init__(self, home: Path) -> None:
         self.home = home
@@ -245,7 +254,13 @@ class HTTPApp:
     async def _start(self, scope: Scope) -> _ScopeServer:
         # `check_same_thread=False` + `context.lock` allow tool execution off the event loop.
         # Opening runs the migrations and may wait on a busy file: off the event loop too.
-        context = await asyncio.to_thread(open_context, scope)
+        context = await asyncio.to_thread(
+            open_context_with_retry,
+            scope,
+            attempts=self.OPEN_ATTEMPTS,
+            delay=self.OPEN_DELAY_SECONDS,
+            opener=open_context,
+        )
         if scope.embeddings.defer:
             backfill.notify(scope)  # catch up on what an earlier run left queued
         stop = asyncio.Event()
