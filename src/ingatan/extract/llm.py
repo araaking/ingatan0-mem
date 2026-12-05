@@ -86,15 +86,11 @@ def is_local_host(host: str | None) -> bool:
 
     Link-local hosts are not skipped: they are reached through the proxy like any other
     public host (and are refused by the plain-http SSRF guards)."""
-    if not (host or "").strip():
-        return False
     return is_private_or_loopback_host(host, allow_link_local=False)
 
 
 def _opener(url: str, deadline: _Deadline) -> urllib.request.OpenerDirector:
-    return build_opener(
-        url, deadline, skip_proxy=is_local_host(urllib.parse.urlsplit(url).hostname)
-    )
+    return build_opener(deadline, skip_proxy=is_local_host(urllib.parse.urlsplit(url).hostname))
 
 
 def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:

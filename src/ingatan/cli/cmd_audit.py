@@ -14,6 +14,7 @@ from ingatan.cli._shared import (
     BusinessOption,
     app,
     cli_command,
+    open_ctx,
 )
 from ingatan.cli.render import log_line, one_line, render_diff, safe, shorten
 from ingatan.errors import ConfigError, NotFoundError, ValidationError
@@ -24,19 +25,6 @@ from ingatan.scope import (
     open_context,
     validate_business,
 )
-
-
-def _open(agent: str | None = None, business: str | None = None) -> Any:  # pyright: ignore[reportMissingParameterType]
-    from ingatan.cli import commands
-
-    return commands._open(agent, business)
-
-
-def _is_interactive() -> bool:
-    from ingatan.cli import commands
-
-    return commands._is_interactive()
-
 
 # ---- log, diff, undo -----------------------------------------------------------------
 
@@ -50,7 +38,7 @@ def log_command(
     business: BusinessOption = None,
 ) -> None:
     """List log entries, newest first."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         if fact is not None and fact.startswith("f_"):
             found = list(reversed(facts.history(ctx, fact)))[:limit]
         elif fact is not None:
@@ -73,7 +61,7 @@ def diff(
     business: BusinessOption = None,
 ) -> None:
     """Show the before and after of one log entry, field by field."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         entry = audit.get(ctx, log_id)
         typer.echo(render_diff(audit.diff(ctx, log_id), entry))
 
@@ -86,7 +74,7 @@ def undo(
     business: BusinessOption = None,
 ) -> None:
     """Reverse one log entry (create, supersede, confirm, approve, retract, link, pin...)."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         entry = audit.get(ctx, log_id)
         new_id = audit.undo(ctx, log_id)
     typer.echo(f"Undid entry {log_id} ({entry.op} of {entry.fact_id}). New log entry: {new_id}.")
@@ -114,7 +102,7 @@ def retract(
     The fact is closed and kept with the reason; remembering the same statement again is
     refused. `ingatan undo` of the retract entry takes it back.
     """
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         found = find_fact(ctx, fact_id)
         if found is None:
             raise NotFoundError(f"No fact {fact_id}.")
@@ -173,7 +161,7 @@ def forget(
     if episode_id is not None:
         _forget_episode(episode_id, yes=yes, agent=agent, business=business)
         return
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         found = find_fact(ctx, fact_id)
         if found is None:
             raise NotFoundError(f"No fact {fact_id}.")
@@ -278,7 +266,7 @@ def _check_also_episode_in(
 
 
 def _forget_episode(episode_id: int, *, yes: bool, agent: str | None, business: str | None) -> None:
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         episode = episodes.find(ctx, episode_id)
         if episode is None:
             raise NotFoundError(f"No episode e_{episode_id} in business {ctx.scope.business}.")
@@ -297,7 +285,7 @@ def _forget_episode(episode_id: int, *, yes: bool, agent: str | None, business: 
 
 
 def _forget_note(note_id: int, *, yes: bool, agent: str | None, business: str | None) -> None:
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         note = ingest_store.find_note(ctx, note_id)
         if note is None:
             raise NotFoundError(f"No note n_{note_id}.")

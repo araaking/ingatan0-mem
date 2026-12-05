@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 import typer
 
@@ -11,6 +11,8 @@ from ingatan.cli._shared import (
     BusinessOption,
     cli_command,
     conflicts_app,
+    is_interactive,
+    open_ctx,
 )
 from ingatan.cli.conflicts import (
     compute_report,
@@ -28,18 +30,6 @@ from ingatan.scope import (
 )
 
 
-def _open(agent: str | None = None, business: str | None = None) -> Any:  # pyright: ignore[reportMissingParameterType]
-    from ingatan.cli import commands
-
-    return commands._open(agent, business)
-
-
-def _is_interactive() -> bool:
-    from ingatan.cli import commands
-
-    return commands._is_interactive()
-
-
 @conflicts_app.callback()
 @cli_command
 def conflicts_main(
@@ -50,7 +40,7 @@ def conflicts_main(
     """Report how many conflict candidates were resolved (NFR-9), from the audit log."""
     if context.invoked_subcommand is not None:
         return
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         report = compute_report(audit.entries(ctx))
     typer.echo(render_report(report))
 
@@ -59,7 +49,7 @@ def conflicts_main(
 @cli_command
 def conflicts_list(agent: AgentOption = None, business: BusinessOption = None) -> None:
     """List currently open conflict pairs between valid facts."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         items = open_conflicts(ctx)
         if not items:
             typer.echo("No open conflicts.")
@@ -80,7 +70,7 @@ def conflicts_scan(
     business: BusinessOption = None,
 ) -> None:
     """Scan existing valid facts for unflagged conflicts (e.g. after bulk import)."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         res = scan_conflicts(ctx, dry_run=dry_run)
         if dry_run:
             typer.echo(
@@ -107,7 +97,7 @@ def conflicts_prune(
     business: BusinessOption = None,
 ) -> None:
     """Re-evaluate open conflicts with current rules and dismiss false positives without linking."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         res = prune_conflicts(ctx, dry_run=dry_run)
     remaining = res.pairs_checked - res.false_positives
     if dry_run:
@@ -186,7 +176,7 @@ def conflicts_review(
         )
     if every_pair and apply is None:
         raise ConfigError("--all goes with --apply ACTION: it says which answer to give.")
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         pairs = review_logic.open_pairs(ctx)
         if not pairs:
             typer.echo("No open conflicts.")
@@ -196,7 +186,7 @@ def conflicts_review(
                 f"--apply {apply} would change every open pair ({len(pairs)} now). "
                 "Add --all to confirm that."
             )
-        if apply is None and not _is_interactive():
+        if apply is None and not is_interactive():
             raise ConfigError(
                 "conflicts review asks one question per pair, and there is no terminal to ask "
                 f"on. Pass --apply ACTION --all ({', '.join(review_logic.ACTIONS)})."

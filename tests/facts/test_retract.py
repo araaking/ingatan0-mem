@@ -527,3 +527,39 @@ def test_remember_of_a_superseded_statement_is_saved_and_says_so(
 def test_a_fresh_statement_gets_no_replaced_note(ctx: Context) -> None:
     result = facts.remember(ctx, WRONG, tier="business", **SHARED)
     assert "replaced" not in result.message
+
+
+@pytest.mark.parametrize("bad_ts", ["2099-01-01", "2099-01-01T00:00:00Z", "besok", ""])
+def test_retract_rejects_future_or_malformed_retracted_at(
+    ctx: Context, frozen_clock: Any, bad_ts: str
+) -> None:
+    from ingatan.db import transaction
+    from ingatan.facts.retract import apply_retraction
+
+    wrong = rem(ctx)
+    with pytest.raises(ValidationError):
+        facts.retract(ctx, wrong, REASON, retracted_at=bad_ts)
+    assert row(ctx, wrong)["retracted_at"] is None
+
+    with pytest.raises(ValidationError), transaction(ctx.business):
+        apply_retraction(ctx, ctx.business, wrong, REASON, retracted_at=bad_ts)
+    assert row(ctx, wrong)["retracted_at"] is None
+
+
+def test_retract_normalizes_past_retracted_at_and_closes_fact(
+    ctx: Context, frozen_clock: Any
+) -> None:
+    from ingatan.facts._util import is_closed
+
+    wrong = rem(ctx)
+    facts.retract(ctx, wrong, REASON, retracted_at="2026-05-01")
+    stored = row(ctx, wrong)
+    assert stored["retracted_at"] == "2026-05-01T00:00:00Z"
+    assert stored["valid_to"] == "2026-05-01T00:00:00Z"
+    assert is_closed(stored)
+    assert wrong not in statuses(ctx, "harga grosir kopi susu")
+    assert "85.000" not in brief.build(ctx)
+
+    # Defence in depth: `is_closed` treats a non-null `retracted_at` as closed even alone.
+    ctx.business.execute("UPDATE facts SET valid_to = NULL WHERE id = ?", (wrong,))
+    assert is_closed(row(ctx, wrong))

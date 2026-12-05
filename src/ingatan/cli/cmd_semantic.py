@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 import typer
 
@@ -13,6 +13,7 @@ from ingatan.cli._shared import (
     app,
     cli_command,
     embeddings_app,
+    open_ctx,
 )
 from ingatan.cli.render import one_line, safe
 from ingatan.scope import (
@@ -21,19 +22,6 @@ from ingatan.scope import (
 )
 from ingatan.search import local as local_models
 from ingatan.search import shared as shared_process
-
-
-def _open(agent: str | None = None, business: str | None = None) -> Any:  # pyright: ignore[reportMissingParameterType]
-    from ingatan.cli import commands
-
-    return commands._open(agent, business)
-
-
-def _is_interactive() -> bool:
-    from ingatan.cli import commands
-
-    return commands._is_interactive()
-
 
 # ---- reindex, alias, link, pin -------------------------------------------------------
 
@@ -51,7 +39,7 @@ def reindex(
     agent: AgentOption = None,
 ) -> None:
     """Compute or refresh semantic embeddings for all valid facts and ingested notes."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         provider = ctx.scope.embeddings.provider
         if provider == "none":
             typer.echo(
@@ -207,7 +195,7 @@ def alias_add(
     agent: AgentOption = None,
 ) -> None:
     """Register a project-scoped alias pair for bidirectional recall expansion."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         t, c = search.add_alias(ctx, term, canonical)
         typer.echo(safe(f"Saved alias in {ctx.scope.business}: {t} <-> {c}"))
 
@@ -216,7 +204,7 @@ def alias_add(
 @cli_command
 def alias_list(business: BusinessOption = None, agent: AgentOption = None) -> None:
     """List all glossary aliases in the configured business."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         items = search.list_aliases(ctx)
         if not items:
             typer.echo("No aliases configured.")
@@ -236,7 +224,7 @@ def alias_remove(
     agent: AgentOption = None,
 ) -> None:
     """Remove one or all alias mappings for a term."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         removed = search.remove_alias(ctx, term, canonical)
     if removed == 0:
         typer.echo(f"No matching alias for '{term}'.")
@@ -256,7 +244,7 @@ def link(
     agent: AgentOption = None,
 ) -> None:
     """Link two complementary facts (also resolves any open conflict between them)."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         created = facts.link_facts(ctx, src_id, dst_id, relation=relation)
     if created:
         typer.echo(f"Linked {src_id} -[{relation}]-> {dst_id}.")
@@ -276,7 +264,7 @@ def unlink(
     agent: AgentOption = None,
 ) -> None:
     """Remove relation edges between two facts."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         removed = facts.unlink_facts(ctx, src_id, dst_id, relation=relation)
     if removed == 0:
         typer.echo(f"No edge found between {src_id} and {dst_id}.")
@@ -292,7 +280,7 @@ def pin(
     agent: AgentOption = None,
 ) -> None:
     """Pin a fact so it stays prioritized in `brief` and boosted in `recall`."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         facts.set_pinned(ctx, fact_id, True)
     typer.echo(f"Pinned {fact_id}.")
 
@@ -305,6 +293,6 @@ def unpin(
     agent: AgentOption = None,
 ) -> None:
     """Remove the pin from a fact."""
-    with _open(agent, business) as ctx:
+    with open_ctx(business=business, agent=agent) as ctx:
         facts.set_pinned(ctx, fact_id, False)
     typer.echo(f"Unpinned {fact_id}.")

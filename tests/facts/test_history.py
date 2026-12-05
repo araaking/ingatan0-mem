@@ -58,3 +58,23 @@ def test_history_by_entity_misses_another_agent_private_fact(
     shared = facts.remember(mine, "Gudang buka", entities=["Budi"], keywords=["gudang"])
     entries = facts.history(mine, "Budi")
     assert {e.fact_id for e in entries} == {shared.fact_id}
+
+
+def test_history_by_entity_matches_cased_symbols_case_insensitively(ctx: Context) -> None:
+    saved = facts.remember(ctx, "Simbol lingkaran", entities=["Ⓐ"], keywords=["simbol"])
+    assert saved.fact_id is not None
+    assert {e.fact_id for e in facts.history(ctx, "ⓐ")} == {saved.fact_id}
+    assert {e.fact_id for e in facts.history(ctx, "Ⓐ")} == {saved.fact_id}
+
+
+def test_history_by_entity_finds_global_affects_without_n_plus_one(
+    approval_ctx: Context,
+) -> None:
+    old = approved(approval_ctx, "Aturan global lama", tier="global", entities=["Budi"])
+    new = approved(approval_ctx, "Aturan global baru", tier="global", entities=["Budi"])
+    queued = facts.supersede(approval_ctx, old, new)
+    assert queued.proposal_id is not None
+    proposals.approve(approval_ctx, queued.proposal_id)
+    entries = facts.history(approval_ctx, "Budi")
+    assert [e.op for e in entries] == ["approve", "approve", "supersede", "approve"]
+    assert entries[-1].fact_id == new

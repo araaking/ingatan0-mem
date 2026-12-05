@@ -141,6 +141,20 @@ def _is_interactive() -> bool:
     return sys.stdin is not None and sys.stdin.isatty()
 
 
+def open_ctx(business: str | None = None, agent: str | None = None) -> Context:
+    """Open the caller's context through the patchable `commands._open` seam."""
+    from ingatan.cli import commands
+
+    return commands._open(agent, business)
+
+
+def is_interactive() -> bool:
+    """Whether stdin is interactive, via the patchable `commands._is_interactive` seam."""
+    from ingatan.cli import commands
+
+    return commands._is_interactive()
+
+
 def _version_callback(value: bool) -> None:
     if value:
         typer.echo(f"ingatan {__version__}")

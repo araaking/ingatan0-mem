@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from types import TracebackType
 
-from ingatan import audit, facts
+import pytest
+
+from ingatan import audit, episodes, facts
 from ingatan.scope import Context
 
 MakeContext = Callable[..., Context]
@@ -72,3 +75,112 @@ def test_collect_garbage_dry_run_removes_nothing(
     preview = facts.collect_garbage(ctx, dry_run=True)
     assert preview.removed_edges >= 1
     assert facts.inspect_hygiene(ctx).orphan_edges == preview.removed_edges
+
+
+def test_orphan_conflict_with_closed_endpoint_is_not_double_counted(
+    make_ctx: MakeContext,
+) -> None:
+    toko_a = make_ctx(business="toko-a")
+    toko_b = make_ctx(business="toko-b")
+    global_fact = facts.remember(
+        toko_a,
+        "Gudang utama di Jalan Mawar nomor 10.",
+        tier="global",
+        entities=["gudang"],
+    ).fact_id
+    local_closed = facts.remember(
+        toko_a,
+        "Gudang utama di Jalan Melati nomor 12.",
+        tier="business",
+        entities=["gudang"],
+    ).fact_id
+    assert global_fact is not None and local_closed is not None
+    toko_a.business.execute("DELETE FROM conflicts")
+    toko_a.business.commit()
+    toko_a.business.execute(
+        "INSERT OR IGNORE INTO conflicts (fact_a, fact_b, created_at) VALUES (?, ?, ?)",
+        (global_fact, local_closed, "2026-11-11T09:00:00Z"),
+    )
+    toko_a.business.commit()
+    # Close the local endpoint (without resolving the conflict row) and forget the global one
+    # from another business so only one endpoint remains and is closed.
+    toko_a.business.execute(
+        "UPDATE facts SET valid_to = '2020-01-01T00:00:00Z' WHERE id = ?", (local_closed,)
+    )
+    toko_a.business.commit()
+    facts.forget(toko_b, global_fact, by_user=True)
+
+    report = facts.inspect_hygiene(toko_a)
+    assert report.orphan_conflicts == 1
+    assert report.stale_open_conflicts == 0
+
+    cleaned = facts.collect_garbage(toko_a, dry_run=False)
+    assert cleaned.removed_conflicts == 1
+    assert facts.inspect_hygiene(toko_a).orphan_conflicts == 0
+
+
+def test_stale_open_conflicts_counts_when_both_endpoints_exist_and_one_is_closed(
+    ctx: Context,
+) -> None:
+    a = facts.remember(ctx, "Harga susu Rp 10.000", tier="business", entities=["susu"]).fact_id
+    b = facts.remember(ctx, "Harga susu Rp 12.000", tier="business", entities=["susu"]).fact_id
+    assert a is not None and b is not None
+    ctx.business.execute("DELETE FROM conflicts")
+    ctx.business.commit()
+    ctx.business.execute(
+        "INSERT OR IGNORE INTO conflicts (fact_a, fact_b, created_at) VALUES (?, ?, ?)",
+        (a, b, "2026-11-11T09:00:00Z"),
+    )
+    ctx.business.execute("UPDATE facts SET valid_to = '2020-01-01T00:00:00Z' WHERE id = ?", (a,))
+    ctx.business.commit()
+
+    report = facts.inspect_hygiene(ctx)
+    assert report.orphan_conflicts == 0
+    assert report.stale_open_conflicts == 1
+
+
+def test_left_out_episodes_is_scoped_to_caller_agent(make_ctx: MakeContext) -> None:
+    agent_a = make_ctx(agent="agent-a", business="toko-a")
+    agent_b = make_ctx(agent="agent-b", business="toko-a")
+    ep_a = episodes.record(agent_a, "Tanya A", "Jawab A")
+    ep_b1 = episodes.record(agent_b, "Tanya B1", "Jawab B1")
+    ep_b2 = episodes.record(agent_b, "Tanya B2", "Jawab B2")
+    for _ in range(3):
+        episodes.count_failure(agent_a, ep_a)
+        episodes.count_failure(agent_b, ep_b1)
+        episodes.count_failure(agent_b, ep_b2)
+
+    assert facts.inspect_hygiene(agent_a).left_out_episodes == 1
+    assert facts.inspect_hygiene(agent_b).left_out_episodes == 2
+
+
+def test_collect_garbage_acquires_business_and_glob_locks_before_reading_fact_ids(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.facts import hygiene as hygiene_mod
+
+    events: list[str] = []
+    real_tx = hygiene_mod.transaction
+
+    class _Tracker:
+        def __init__(self, conn: object) -> None:
+            self._conn = conn
+            self._cm = real_tx(conn)  # type: ignore[arg-type]
+
+        def __enter__(self) -> object:
+            label = "business" if self._conn is ctx.business else "glob"
+            events.append(f"lock:{label}")
+            return self._cm.__enter__()
+
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            tb: TracebackType | None,
+        ) -> None:
+            self._cm.__exit__(exc_type, exc, tb)
+
+    monkeypatch.setattr(hygiene_mod, "transaction", _Tracker)
+    report = facts.collect_garbage(ctx, dry_run=False)
+    assert report.removed_edges == 0 and report.removed_conflicts == 0
+    assert events == ["lock:business", "lock:glob"]

@@ -160,8 +160,11 @@ def resolve_conflicts(
 
 
 def is_closed(row: sqlite3.Row) -> bool:
-    return row["superseded_by"] is not None or (
-        row["valid_to"] is not None and row["valid_to"] <= now_iso()
+    retracted = "retracted_at" in tuple(row.keys()) and row["retracted_at"] is not None
+    return (
+        retracted
+        or row["superseded_by"] is not None
+        or (row["valid_to"] is not None and row["valid_to"] <= now_iso())
     )
 
 

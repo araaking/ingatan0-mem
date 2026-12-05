@@ -1086,3 +1086,46 @@ def test_failed_remember_does_not_poison_seen_keys(
     report = extract.extract_pending(ctx)
     assert report.proposed == 1
     assert report.rejected == 1
+
+
+def test_extract_under_lock_retraction_race_counts_as_withdrawn(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.facts import create
+
+    episode = episodes.record(ctx, WRONG, "Baik, saya catat.")
+    Model(
+        monkeypatch,
+        answer(
+            {
+                "text": WRONG,
+                "entities": ["kopi susu"],
+                "keywords": ["harga"],
+                "kind": "volatile",
+            }
+        ),
+    )
+
+    real_similar = create.similar_facts
+    raced: list[bool] = []
+
+    def save_and_retract_during_similar(*args: Any, **kwargs: Any) -> Any:
+        seen = real_similar(*args, **kwargs)
+        if not raced:
+            raced.append(True)
+            saved = facts.remember(
+                ctx, WRONG, entities=["kopi susu"], keywords=["harga", "grosir"], tier="business"
+            )
+            assert saved.fact_id is not None
+            facts.retract(ctx, saved.fact_id, RETRACT_REASON)
+        return seen
+
+    monkeypatch.setattr(create, "similar_facts", save_and_retract_during_similar)
+    report = extract.extract_pending(ctx)
+    assert raced == [True]
+    assert report.proposed == 0
+    assert report.rejected == 0
+    assert report.withdrawn == 1
+    assert report.texts == ()
+    assert proposals.pending(ctx) == []
+    assert status(ctx, episode) == "processed"

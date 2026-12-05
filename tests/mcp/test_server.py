@@ -435,7 +435,7 @@ def test_opening_is_retried_while_another_process_creates_the_files(
         return real(scope)
 
     monkeypatch.setattr(server, "open_context", flaky)
-    monkeypatch.setattr(server.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr("ingatan.scope.time.sleep", lambda _seconds: None)
     ctx = server._open_with_retry(Scope(business="x", agent="y", home=ingatan_home))  # pyright: ignore[reportPrivateUsage]
     ctx.close()
     assert len(calls) == 3
@@ -624,6 +624,16 @@ def test_recall_answers_from_words_when_the_process_is_unreachable(
         # An episode id beyond SQLite's INTEGER used to fail deep inside with OverflowError.
         ("remember", {"text": "Kopi susu Rp18.000", "episode": 2**70}),
         ("remember", {"text": "Kopi susu Rp18.000", "episode": 0}),
+        ("remember", {"text": "Kopi susu Rp18.000", "part_of": ["f_" + "0" * 63]}),
+        ("remember", {"text": "Kopi susu Rp18.000", "related_to": ["f_" + "0" * 63]}),
+        (
+            "remember",
+            {"text": "Kopi susu Rp18.000", "part_of": [f"f_{i:012x}" for i in range(101)]},
+        ),
+        (
+            "remember",
+            {"text": "Kopi susu Rp18.000", "related_to": [f"f_{i:012x}" for i in range(101)]},
+        ),
     ],
 )
 def test_oversized_or_out_of_range_arguments_are_refused_by_the_schema(
@@ -833,3 +843,74 @@ def test_remember_links_part_of_in_single_and_multi_server(ingatan_home: Path) -
             "SELECT relation FROM edges WHERE dst_id = ?", (single_now["whole"],)
         ).fetchone()
         assert edge_single["relation"] == "part_of"
+
+
+def test_retract_forget_descriptions_and_link_bounds(ingatan_home: Path) -> None:
+    from ingatan.mcp.server import build_multi_server
+
+    with open_context(Scope(business="tokoku", agent="asisten", home=ingatan_home)) as ctx:
+        single = build_server(ctx)
+        multi, opened = build_multi_server(["toko-a"], agent="asisten", home=ingatan_home)
+
+        async def go() -> list[dict[str, Any]]:
+            schemas: list[dict[str, Any]] = []
+            for server in (single, multi):
+                async with Client(server) as client:
+                    schemas.append(
+                        {t.name: t.input_schema for t in (await client.list_tools()).tools}
+                    )
+            return schemas
+
+        both = run_async(go())
+        for ctx_opened in opened.values():
+            ctx_opened.close()
+
+    for schemas in both:
+        retract_reason_desc = schemas["retract"]["properties"]["reason"]["description"]
+        confirm_reason_desc = schemas["confirm"]["properties"]["reason"]["description"]
+        forget_id_desc = schemas["forget"]["properties"]["id"]["description"]
+        assert "never true" in retract_reason_desc
+        assert "still holds" not in retract_reason_desc
+        assert "still holds" in confirm_reason_desc
+        assert "delete" in forget_id_desc
+        for field_name in ("related_to", "part_of"):
+            prop = schemas["remember"]["properties"][field_name]
+            array_opts = [opt for opt in prop["anyOf"] if opt.get("type") == "array"]
+            assert len(array_opts) == 1
+            assert array_opts[0]["maxItems"] == 100
+            assert array_opts[0]["items"]["maxLength"] == 64
+
+
+def test_remember_part_of_queues_proposal_links_when_approval_required(
+    approval_ctx: Context, insert_fact: Any
+) -> None:
+    from ingatan import proposals
+
+    ctx = approval_ctx
+    whole_id = insert_fact(ctx.business, tier="business", text="Gudang utama toko buka jam 08.00.")
+
+    out = text_of(
+        call(
+            ctx,
+            "remember",
+            {
+                "text": "Rak gula berada di gudang utama.",
+                "tier": "business",
+                "part_of": [whole_id],
+            },
+        )
+    )
+    pid_match = re.search(r"p_[0-9a-f]{12}", out)
+    assert pid_match is not None
+    pending = proposals.pending(ctx)
+    assert len(pending) == 1
+    assert pending[0].id == pid_match.group(0)
+    assert pending[0].payload["links"] == [{"to": whole_id, "relation": "part_of"}]
+
+    approved_id = proposals.approve(ctx, pending[0].id)
+    rows = ctx.business.execute(
+        "SELECT src_id, dst_id, relation FROM edges WHERE src_id = ?", (approved_id,)
+    ).fetchall()
+    assert [(r["src_id"], r["dst_id"], r["relation"]) for r in rows] == [
+        (approved_id, whole_id, "part_of")
+    ]

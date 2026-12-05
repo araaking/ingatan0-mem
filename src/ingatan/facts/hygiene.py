@@ -92,7 +92,7 @@ def inspect_hygiene(ctx: Context) -> HygieneReport:
         "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL"
     ).fetchall():
         a, b = str(row["fact_a"]), str(row["fact_b"])
-        if not (_fact_exists(ctx, a) or _fact_exists(ctx, b)):
+        if not (_fact_exists(ctx, a) and _fact_exists(ctx, b)):
             continue
         if _is_closed(ctx, a) or _is_closed(ctx, b):
             stale += 1
@@ -112,11 +112,12 @@ def inspect_hygiene(ctx: Context) -> HygieneReport:
             ctx.params,
         ).fetchone()[0]
     left_out_episodes = ctx.business.execute(
-        "SELECT count(*) FROM episodes WHERE extract_failures >= ?",
-        (_LEFT_OUT_THRESHOLD,),
+        "SELECT count(*) FROM episodes WHERE agent = ? AND status = 'pending' "
+        "AND extract_failures >= ?",
+        (ctx.scope.agent, _LEFT_OUT_THRESHOLD),
     ).fetchone()[0]
     left_out_notes = ctx.business.execute(
-        "SELECT count(*) FROM notes WHERE extract_failures >= ?",
+        "SELECT count(*) FROM notes WHERE extracted_at IS NULL AND extract_failures >= ?",
         (_LEFT_OUT_THRESHOLD,),
     ).fetchone()[0]
     return HygieneReport(
@@ -136,30 +137,26 @@ def collect_garbage(ctx: Context, *, dry_run: bool = True) -> GcReport:
     Never touches `facts`, `log` or `proposals`, and never touches a conflict whose
     facts still exist, so `undo` stays lossless. With `dry_run`, only counts.
     """
-    orphan_edges, orphan_conflicts = _orphan_counts(ctx)
     if dry_run:
+        orphan_edges, orphan_conflicts = _orphan_counts(ctx)
         return GcReport(
             dry_run=True, removed_edges=orphan_edges, removed_conflicts=orphan_conflicts
         )
-    fact_ids = set()
-    for conn in ctx.connections():
-        fact_ids.update(str(row["id"]) for row in conn.execute("SELECT id FROM facts").fetchall())
     removed_edges = 0
     removed_conflicts = 0
-    with transaction(ctx.business):
-        for row in ctx.business.execute("SELECT src_id, dst_id FROM edges").fetchall():
+    with transaction(ctx.business), transaction(ctx.glob):
+        fact_ids = {
+            str(row["id"])
+            for conn in ctx.connections()
+            for row in conn.execute("SELECT id FROM facts").fetchall()
+        }
+        for row in ctx.business.execute("SELECT id, src_id, dst_id FROM edges").fetchall():
             if str(row["src_id"]) not in fact_ids or str(row["dst_id"]) not in fact_ids:
-                ctx.business.execute(
-                    "DELETE FROM edges WHERE src_id = ? AND dst_id = ?",
-                    (row["src_id"], row["dst_id"]),
-                )
+                ctx.business.execute("DELETE FROM edges WHERE id = ?", (row["id"],))
                 removed_edges += 1
-        for row in ctx.business.execute("SELECT fact_a, fact_b FROM conflicts").fetchall():
+        for row in ctx.business.execute("SELECT id, fact_a, fact_b FROM conflicts").fetchall():
             if str(row["fact_a"]) not in fact_ids or str(row["fact_b"]) not in fact_ids:
-                ctx.business.execute(
-                    "DELETE FROM conflicts WHERE fact_a = ? AND fact_b = ?",
-                    (row["fact_a"], row["fact_b"]),
-                )
+                ctx.business.execute("DELETE FROM conflicts WHERE id = ?", (row["id"],))
                 removed_conflicts += 1
     if removed_edges or removed_conflicts:
         purge_freed_bytes(ctx.business, what="Orphan metadata")

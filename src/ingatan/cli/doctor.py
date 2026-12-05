@@ -6,6 +6,7 @@ config, a broken config, an old database or a SQLite build without a feature.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 import sys
@@ -446,13 +447,15 @@ def run_checks(
     return checks
 
 
-def _check_hygiene(scope, home):
+def _check_hygiene(scope: Scope | None, home: Path) -> Check:
     """Deep check (opt-in `--deep`): read-only orphan/overdue/tombstone counts.
 
-    Never opens with `db.connect`: it would create, migrate, or write WAL files,
-    so both files are first checked for existence and schema version, and then
-    opened read-only via URI connections.
+    Never opens with `db.connect` or read-write: both files are opened strictly
+    read-only, once, via URI (`?mode=ro`) to check schema version and inspect.
     """
+    if scope is None:
+        return Check("hygiene", "skip", "no valid config (see config)")
+
     from ingatan.scope import Context
 
     business_path = db_path(home, scope.business)
@@ -460,29 +463,35 @@ def _check_hygiene(scope, home):
     for path in (business_path, global_path):
         if not path.is_file():
             return Check("hygiene", "skip", f"{path} does not exist yet.")
-        try:
-            probe = sqlite3.connect(str(path))
-        except sqlite3.Error as exc:
-            return Check("hygiene", "skip", f"{path} cannot be opened read-only: {exc}")
-        try:
-            version = int(probe.execute("PRAGMA user_version").fetchone()[0])
-        except sqlite3.Error:
-            version = -1
-        finally:
-            probe.close()
-        if version != db.LATEST_VERSION:
-            return Check("hygiene", "skip", f"{path} is not at schema version {db.LATEST_VERSION}.")
-    business_conn = sqlite3.connect(f"file:{business_path}?mode=ro", uri=True)
-    business_conn.row_factory = sqlite3.Row
-    global_conn = sqlite3.connect(f"file:{global_path}?mode=ro", uri=True)
-    global_conn.row_factory = sqlite3.Row
-    try:
-        from ingatan import facts
 
-        report = facts.inspect_hygiene(Context(scope, business_conn, global_conn))
-    finally:
-        business_conn.close()
-        global_conn.close()
+    with contextlib.ExitStack() as stack:
+        conns: list[sqlite3.Connection] = []
+        for path in (business_path, global_path):
+            try:
+                conn = stack.enter_context(
+                    contextlib.closing(
+                        sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+                    )
+                )
+                conn.row_factory = sqlite3.Row
+                version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            except sqlite3.Error as exc:
+                return Check("hygiene", "skip", f"{path} cannot be opened read-only: {exc}")
+            if version != db.LATEST_VERSION:
+                return Check(
+                    "hygiene",
+                    "skip",
+                    f"{path} is not at schema version {db.LATEST_VERSION}.",
+                )
+            conns.append(conn)
+
+        business_conn, global_conn = conns
+        try:
+            from ingatan import facts
+
+            report = facts.inspect_hygiene(Context(scope, business_conn, global_conn))
+        except sqlite3.Error as exc:
+            return Check("hygiene", "FAIL", f"hygiene inspection failed: {exc}")
     detail = (
         f"{report.orphan_edges} orphan edges, "
         f"{report.orphan_conflicts} orphan conflicts, "

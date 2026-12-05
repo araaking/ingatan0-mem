@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 
 from ingatan import audit
 from ingatan.errors import NotFoundError
@@ -36,6 +37,20 @@ def _own_proposal(ctx: Context, proposal_id: str) -> bool:
     )
 
 
+def _log_entry(row: sqlite3.Row) -> audit.LogEntry:
+    raw = row["change"]
+    return audit.LogEntry(
+        id=int(row["id"]),
+        ts=str(row["ts"]),
+        agent=str(row["agent"]),
+        op=str(row["op"]),
+        fact_id=row["fact_id"],
+        tier=row["tier"],
+        owner=row["owner"],
+        change=None if raw is None else json.loads(raw),
+    )
+
+
 def _entries_by_fact_ids(
     ctx: Context, ids: list[str], *, require_some: bool = False
 ) -> list[audit.LogEntry]:
@@ -51,14 +66,16 @@ def _entries_by_fact_ids(
     found = {e.id: e for e in audit.entries(ctx, fact_ids=ids)}
     for conn in ctx.connections():
         rows = conn.execute(
-            f"SELECT id FROM log WHERE {ctx.visible_sql(conn, owner_column='owner')} "
+            f"SELECT * FROM log WHERE {ctx.visible_sql(conn, owner_column='owner')} "
+            "AND change IS NOT NULL AND instr(change, '\"affects\"') > 0 "
             "AND EXISTS (SELECT 1 FROM json_each(json_extract(change, '$.after.affects')) "
             "WHERE value IN (SELECT value FROM json_each(:ids)))",
             {"ids": json.dumps(ids), **ctx.params},
         ).fetchall()
         for r in rows:
-            if r["id"] not in found:  # an entry already found is not read a second time
-                found[r["id"]] = audit.get(ctx, r["id"])
+            entry_id = int(r["id"])
+            if entry_id not in found:  # an entry already found is not read a second time
+                found[entry_id] = _log_entry(r)
     if require_some and not found:
         raise NotFoundError(f"No history for {ids[0]}.")
     return sorted(found.values(), key=lambda e: (e.ts, e.id))
@@ -76,13 +93,18 @@ def _quoted(text: str) -> str:
 def _fact_ids_for_entity(ctx: Context, name: str) -> list[str]:
     """Fact ids of `ctx` whose `entities` list contains exactly `name` (casefolded).
 
-    The word index answers the lookup; a JSON column scan exists only for symbolic names
-    the word index cannot tokenize."""
+    The word index answers lookups for names containing word characters via SQLite FTS5
+    `unicode61` folding (1-to-1 lowercase folding, so multi-character casefolds such as
+    ``Straße``/``strasse`` or non-tokenizable scripts do not match through FTS). Symbolic
+    names without word characters fall back to scanning visible facts with non-empty
+    entities and matching `.casefold().strip()` in Python so cased symbols still match.
+    """
     wanted = name.casefold().strip()
     ids: list[str] = []
-    if re.search(r"[^\W_]+", name, re.UNICODE):
-        query = f"entities : {_quoted(name)}"
-        for conn in ctx.connections():
+    has_word = re.search(r"[^\W_]+", name, re.UNICODE) is not None
+    query = f"entities : {_quoted(name)}" if has_word else ""
+    for conn in ctx.connections():
+        if has_word:
             rows = conn.execute(
                 "SELECT f.id, f.entities FROM facts_fts JOIN facts f "
                 "ON f.seq = facts_fts.rowid "
@@ -90,24 +112,18 @@ def _fact_ids_for_entity(ctx: Context, name: str) -> list[str]:
                 f"AND {ctx.visible_sql(conn, alias='f')}",
                 {"q": query, **ctx.params},
             ).fetchall()
-            ids.extend(
-                str(r["id"])
-                for r in rows
-                if wanted in {e.casefold().strip() for e in loads_list(str(r["entities"]))}
-            )
-    else:
-        for conn in ctx.connections():
+        else:
             rows = conn.execute(
                 "SELECT f.id, f.entities FROM facts f "
                 f"WHERE {ctx.visible_sql(conn, alias='f')} "
-                "AND EXISTS (SELECT 1 FROM json_each(f.entities) j WHERE trim(j.value) = :name)",
-                {"name": name, **ctx.params},
+                "AND f.entities IS NOT NULL AND f.entities != '[]'",
+                ctx.params,
             ).fetchall()
-            ids.extend(
-                str(r["id"])
-                for r in rows
-                if wanted in {e.casefold().strip() for e in loads_list(str(r["entities"]))}
-            )
+        ids.extend(
+            str(r["id"])
+            for r in rows
+            if wanted in {e.casefold().strip() for e in loads_list(str(r["entities"]))}
+        )
     return ids
 
 

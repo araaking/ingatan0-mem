@@ -17,7 +17,14 @@ import urllib.request
 from types import TracebackType
 from typing import Any
 
-__all__ = ["is_loopback_host", "is_private_or_loopback_host"]
+__all__ = [
+    "Deadline",
+    "RedirectRefused",
+    "RefuseRedirects",
+    "build_opener",
+    "is_loopback_host",
+    "is_private_or_loopback_host",
+]
 
 
 def _normalize(host: str | None) -> str:
@@ -35,19 +42,24 @@ def _address(name: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     return addr
 
 
+def _is_localhost(name: str) -> bool:
+    return name == "localhost" or (name.endswith(".localhost") and len(name) > len(".localhost"))
+
+
 def is_loopback_host(host: str | None) -> bool:
     """Whether `host` names this machine: `localhost` (or any `*.localhost`) or a loopback IP."""
     name = _normalize(host)
     if not name:
         return False
-    if name == "localhost" or name.endswith(".localhost"):
+    if _is_localhost(name):
         return True
     addr = _address(name)
     return addr is not None and addr.is_loopback
 
 
 def is_private_or_loopback_host(host: str | None, *, allow_link_local: bool = False) -> bool:
-    """Whether `host` is loopback or private (RFC 1918), excluding link-local and `0.0.0.0`.
+    """Whether `host` is loopback or private (RFC 1918), excluding link-local, `0.0.0.0`,
+    and reserved addresses.
 
     `is_link_local` is excluded for plain-http SSRF guards (cloud metadata lives at
     `169.254.169.254`, which `ipaddress` reports as `is_private`); callers that only
@@ -56,7 +68,7 @@ def is_private_or_loopback_host(host: str | None, *, allow_link_local: bool = Fa
     name = _normalize(host)
     if not name:
         return False
-    if name == "localhost" or name.endswith(".localhost"):
+    if _is_localhost(name):
         return True
     addr = _address(name)
     if addr is None or addr.is_unspecified:
@@ -65,19 +77,10 @@ def is_private_or_loopback_host(host: str | None, *, allow_link_local: bool = Fa
         return True
     if addr.is_link_local and not allow_link_local:
         return False
-    return addr.is_private
+    return addr.is_private and not addr.is_reserved
 
 
 # ---- total-call deadline and no-redirect opener (shared by search.embed, extract.llm) ----
-
-__all__ = [
-    "Deadline",
-    "RedirectRefused",
-    "RefuseRedirects",
-    "build_opener",
-    "is_loopback_host",
-    "is_private_or_loopback_host",
-]
 
 
 class RedirectRefused(Exception):
@@ -99,6 +102,7 @@ class Deadline:
     """
 
     def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
         self.expired = False
         self._sockets: list[socket.socket] = []
         self._lock = threading.Lock()
@@ -190,9 +194,7 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         )
 
 
-def build_opener(
-    url: str, deadline: Deadline, *, skip_proxy: bool
-) -> urllib.request.OpenerDirector:
+def build_opener(deadline: Deadline, *, skip_proxy: bool) -> urllib.request.OpenerDirector:
     """An opener that refuses redirects, watches the socket against `deadline`, and,
     with `skip_proxy`, reaches the host directly without the environment proxy."""
     handlers: list[urllib.request.BaseHandler] = [

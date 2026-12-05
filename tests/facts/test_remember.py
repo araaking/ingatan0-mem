@@ -893,3 +893,104 @@ def test_repeated_refresh_caps_merged_keywords_at_max_fields(ctx: Context) -> No
     entry = audit.entries(ctx, fact_id=saved.fact_id)[-1]
     assert entry.change is not None
     assert len(entry.change["after"]["keywords"]) == 100
+
+
+@pytest.mark.parametrize("field", ["related_to", "part_of"])
+def test_remember_rejects_too_many_or_too_long_link_targets(ctx: Context, field: str) -> None:
+    from ingatan.facts import create
+
+    too_many = [f"f_{i:012x}" for i in range(create.MAX_FIELDS_PER_CALL + 1)]
+    too_long = ["f_" + "x" * create.MAX_FIELD_CHARS]
+    if field == "related_to":
+        with pytest.raises(ValidationError, match="related_to"):
+            facts.remember(ctx, "Catatan uji tautan.", related_to=too_many)
+        with pytest.raises(ValidationError, match="related_to"):
+            facts.remember(ctx, "Catatan uji tautan.", related_to=too_long)
+    else:
+        with pytest.raises(ValidationError, match="part_of"):
+            facts.remember(ctx, "Catatan uji tautan.", part_of=too_many)
+        with pytest.raises(ValidationError, match="part_of"):
+            facts.remember(ctx, "Catatan uji tautan.", part_of=too_long)
+
+
+def test_global_proposal_retracted_under_lock_marks_episode_cleanly(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.facts import create
+
+    saved = facts.remember(ctx, "Harga grosir kopi susu literan Rp 85.000 per botol", tier="global")
+    assert saved.fact_id is not None
+    episode = episodes.record(
+        ctx, "Harga grosir kopi susu literan Rp 85.000 per botol.", "Dicatat."
+    )
+
+    real_similar = create.similar_facts
+    real_mark = create._mark_episode  # pyright: ignore[reportPrivateUsage]
+    raced: list[bool] = []
+    marked_post_unlock: list[bool] = []
+
+    def retract_during_similar(*args: Any, **kwargs: Any) -> Any:
+        seen = real_similar(*args, **kwargs)
+        if not raced:
+            raced.append(True)
+            assert saved.fact_id is not None
+            facts.retract(
+                ctx, saved.fact_id, "Pemilik bilang daftar harga PDF bulan lalu salah cetak"
+            )
+        return seen
+
+    def verify_mark(context: Context, ep: int | None) -> None:
+        marked_post_unlock.append(not context.glob.in_transaction)
+        real_mark(context, ep)
+
+    monkeypatch.setattr(create, "similar_facts", retract_during_similar)
+    monkeypatch.setattr(create, "_mark_episode", verify_mark)
+    result = facts.remember(
+        ctx,
+        "Harga grosir kopi susu literan Rp 85.000 per botol",
+        tier="global",
+        as_proposal=True,
+        episode=episode,
+    )
+    assert raced == [True]
+    assert marked_post_unlock == [True]
+    assert result.proposal_id is None
+    assert result.fact_id is None
+    assert count(ctx.glob, "proposals") == 0
+    row = ctx.business.execute("SELECT status FROM episodes WHERE id = ?", (episode,)).fetchone()
+    assert row["status"] == "processed"
+
+
+def test_similar_facts_after_seq_returns_early_without_scanning_when_empty(
+    ctx: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.search import core as search_core
+
+    facts.remember(ctx, "Harga gula pasir Rp 15.000 per kg.", entities=["gula"], keywords=["harga"])
+    max_seqs = {
+        c: int(c.execute("SELECT coalesce(max(seq), 0) FROM facts").fetchone()[0])
+        for c in ctx.connections()
+    }
+
+    def fail(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("heavy work must not run when delta candidates are empty")
+
+    for attr in (
+        "_valid_fact_count",
+        "_linked_neighbors",
+        "_generic_entities",
+        "extract_content_tokens",
+        "extract_resource_ids",
+    ):
+        monkeypatch.setattr(search_core, attr, fail)
+
+    assert (
+        search.similar_facts_after_seq(
+            ctx,
+            "Harga gula pasir Rp 16.000 per kg.",
+            ["gula"],
+            ["harga"],
+            min_seq_by_conn=max_seqs,
+        )
+        == []
+    )
