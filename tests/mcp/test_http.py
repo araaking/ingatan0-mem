@@ -694,3 +694,74 @@ def test_closing_an_evicted_scope_does_not_block_the_event_loop(ingatan_home: Pa
             return ticked
 
     assert run_async(go()) < 1.0
+
+
+def test_revoked_scope_is_evicted_by_background_sweep_without_401(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.mcp.http import HTTPApp
+
+    raw_a, rec_a = tokens.add(ingatan_home, "toko-a", "claude-mac")
+    tokens.add(ingatan_home, "toko-b", "claude-mac")
+    monkeypatch.setattr(HTTPApp, "EVICT_INTERVAL_SECONDS", 0.05)
+    app = build_app(ingatan_home)
+
+    async def go() -> None:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                assert (await rpc(client, raw_a, "tools/list")).status_code == 200
+                assert ("toko-a", "claude-mac") in app._servers  # pyright: ignore[reportPrivateUsage]
+                tokens.revoke(ingatan_home, rec_a.id)
+                for _ in range(100):
+                    if ("toko-a", "claude-mac") not in app._servers:  # pyright: ignore[reportPrivateUsage]
+                        break
+                    await asyncio.sleep(0.05)
+                assert ("toko-a", "claude-mac") not in app._servers  # pyright: ignore[reportPrivateUsage]
+
+    run_async(go())
+
+
+def test_revoked_scope_evicted_on_subsequent_valid_request(ingatan_home: Path) -> None:
+    raw_a, rec_a = tokens.add(ingatan_home, "toko-a", "claude-mac")
+    raw_b, _ = tokens.add(ingatan_home, "toko-b", "claude-mac")
+    app = build_app(ingatan_home)
+
+    async def go() -> None:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                assert (await rpc(client, raw_a, "tools/list")).status_code == 200
+                assert ("toko-a", "claude-mac") in app._servers  # pyright: ignore[reportPrivateUsage]
+                tokens.revoke(ingatan_home, rec_a.id)
+                assert (await rpc(client, raw_b, "tools/list")).status_code == 200
+                assert ("toko-a", "claude-mac") not in app._servers  # pyright: ignore[reportPrivateUsage]
+
+    run_async(go())
+
+
+def test_idle_scope_server_evicted_after_ttl_and_reopened(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.mcp.http import HTTPApp
+
+    raw, _ = tokens.add(ingatan_home, "kopi", "claude-mac")
+    monkeypatch.setattr(HTTPApp, "EVICT_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(HTTPApp, "IDLE_TTL_SECONDS", 0.05)
+    app = build_app(ingatan_home)
+
+    async def go() -> None:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                assert (await rpc(client, raw, "tools/list")).status_code == 200
+                assert ("kopi", "claude-mac") in app._servers  # pyright: ignore[reportPrivateUsage]
+                for _ in range(100):
+                    if ("kopi", "claude-mac") not in app._servers:  # pyright: ignore[reportPrivateUsage]
+                        break
+                    await asyncio.sleep(0.05)
+                assert ("kopi", "claude-mac") not in app._servers  # pyright: ignore[reportPrivateUsage]
+                assert (await rpc(client, raw, "tools/list")).status_code == 200
+                assert ("kopi", "claude-mac") in app._servers  # pyright: ignore[reportPrivateUsage]
+
+    run_async(go())

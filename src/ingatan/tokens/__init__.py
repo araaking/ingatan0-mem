@@ -299,6 +299,15 @@ class TokenStore:
         self._cfg_loaded = True
         return self._home_cfg
 
+    @property
+    def signature(self) -> tuple[int, int, int] | None:
+        """The `tokens.json` file signature as of the last read (`_refresh`).
+
+        A cheap change check: an HTTP app compares it between requests instead of
+        re-reading the file on every call. Read-only; refresh happens in `_refresh`.
+        """
+        return self._signature
+
     def active_scopes(self) -> set[tuple[str, str]]:
         """Currently authorized `(business, agent)` pairs from `tokens.json`."""
         self._refresh()
