@@ -238,7 +238,7 @@ token_budget = 1000
 |---|---|
 | `brief()` | Ringkasan awal sesi dalam anggaran token (bawaan 1.000): fakta "check first", lalu fakta global, bisnis, dan agen, jumlah proposal yang menunggu, dan paling banyak tiga episode untuk dicerna. |
 | `recall(query)` | Fakta valid yang cocok (leksikal + alias + semantik opsional), mendukung `as_of` (time-travel), filter `category`, `include_related` (fakta tertaut, sampai dua tautan jauhnya), `include_closed`, dan `compact` (menyetel `notes=0` secara bawaan). |
-| `remember(text, ...)` | Menyimpan fakta (`keywords` opsional, `category`, `pinned`, `related_to`). Teks yang sama persis hanya menyegarkan fakta yang sudah ada (`dedup=true`); teks yang sekadar mirip selalu disimpan. Mengembalikan fakta serupa yang berpotensi konflik. |
+| `remember(text, ...)` | Menyimpan fakta (`keywords` opsional, `category`, `pinned`, `related_to`, `part_of`). Teks yang sama persis hanya menyegarkan fakta yang sudah ada (`dedup=true`); teks yang sekadar mirip selalu disimpan. Mengembalikan fakta serupa yang berpotensi konflik. |
 | `supersede(old, new)` | Menutup fakta lama dan menautkannya ke yang baru (langsung berlaku secara bawaan, atau jadi proposal jika `require_approval = true`). |
 | `confirm(id, reason)` | Menyatakan fakta yang diragukan masih benar dan memajukan tanggal tinjaunya. Alasan wajib dan dicatat. |
 | `retract(id, reason)` | Menarik fakta yang ternyata tidak pernah benar. Fakta ditutup dan disimpan sebagai *tombstone*, jadi `remember` berikutnya untuk pernyataan yang sama persis ditolak, disertai kapan dan kenapa ditarik. Hanya user yang bisa mengembalikannya (`ingatan undo`). Alasan wajib; aturan siapa yang boleh sama dengan `supersede`. |
@@ -303,7 +303,9 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan setup [--business B] [--agent A] [--semantic\|--no-semantic] [--client claude-code\|hermes\|none] [--yes]` | Penyiapan terpandu: proyek, pencarian semantik opsional, klien, lalu pemeriksaan `doctor` |
 | `ingatan token add --business B --agent A [--label L]`, `list`, `revoke <id>` | Mengelola token mode HTTP |
 | `ingatan init [--business NAMA] [--agent NAMA]` | Membuat `.ingatan.toml` dan database |
-| `ingatan doctor [--business NAMA]` | Memeriksa Python, fitur SQLite, konfigurasi, embedding, database, dan folder data |
+| `ingatan doctor [--deep] [--business NAMA]` | Memeriksa Python, fitur SQLite, konfigurasi, embedding, database, dan folder data (`--deep` menambah pemeriksaan higienitas memori secara baca-saja) |
+| `ingatan gc [--dry-run\|--no-dry-run] [--yes] [--business NAMA]` | Membersihkan `edges`/`conflicts` yatim yang menggantung (lihat `doctor --deep`); `--dry-run` bawaan tidak menghapus apa pun |
+| `ingatan recall QUERY [--explain] [--json] [--business NAMA]` | Pencarian diagnostik lewat CLI (dengan rincian skor per sinyal lewat `--explain` dan keluaran `--json`; bawaan `--no-touch`) |
 | `ingatan log [--limit N] [--fact ID] [--business NAMA] [--agent NAMA]` | Daftar entri log, terbaru dulu |
 | `ingatan diff <log_id> [--business NAMA]` | Sebelum dan sesudah satu entri log |
 | `ingatan undo <log_id> [--business NAMA]` | Membatalkan create, supersede, confirm, approve, link, unlink, atau pin (bukan forget) |
@@ -314,7 +316,8 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan retract <fact_id> --reason TEKS [--yes] [--agent NAMA] [--business NAMA]` | Menarik fakta dari tier mana pun sebagai user, tanpa antrean persetujuan |
 | `ingatan ingest <path> [--business NAMA]` | Membaca berkas Markdown menjadi catatan yang bisa dicari (melewati `.git`/`.venv`/`node_modules` dan tautan ke luar folder). Satu run menulis paling banyak 1.000 berkas yang berubah; jalankan lagi untuk melanjutkan |
 | `ingatan extract [--limit N] [--dry-run] [--documents] [--retry-failed] [--business NAMA] [--agent NAMA]` | Opsional: model yang kamu atur di `[llm]` membaca episode yang tertunda (atau, dengan `--documents`, catatan hasil ingest yang belum dibaca) dan mengusulkan fakta. Semuanya masuk antrean proposal dengan tanda `extracted by`; tidak ada yang menjadi fakta sebelum kamu setujui. Teks yang tiga kali gagal dibaca model dilewati sampai kamu memakai `--retry-failed`, dan usulan yang sudah kamu tolak tidak diusulkan lagi |
-| `ingatan import <file.jsonl\|json> [--dry-run] [--business NAMA] [--scan-conflicts]` | Impor massal fakta dengan tanggal asli (mendukung `--dry-run`). Semua rekaman diperiksa sebelum ada yang ditulis, dan rekaman yang sudah diimpor dilewati, jadi aman diulang |
+| `ingatan export PATH [--tier T] [--category C] [--entity E] [--include-retracted\|--no-include-retracted] [--include-closed] [--format jsonl\|json] [--business NAMA]` | Mengekspor snapshot portabel fakta yang terlihat oleh pemanggil (tersaring per tier/kategori/entitas; menjaga *tombstone* pencabutan secara bawaan) |
+| `ingatan import <file.jsonl\|json> [--dry-run] [--import-retracted] [--business NAMA] [--scan-conflicts]` | Impor massal fakta dengan tanggal asli (mendukung `--dry-run`). Semua rekaman diperiksa sebelum ada yang ditulis, dan rekaman yang sudah diimpor dilewati; bawaan melewati rekaman retracted/closed, atau pakai `--import-retracted` untuk memulihkan *tombstone* pencabutan hasil ekspor |
 | `ingatan move <fact_id> --to <business> [--business NAMA]` | Memindahkan fakta aktif antar database bisnis |
 | `ingatan conflicts`, `conflicts list`, `conflicts scan [--dry-run]`, `conflicts prune [--dry-run]` | Laporan audit konflik, daftar konflik terbuka, pindai ulang fakta, dan bersihkan false positive lama tanpa menautkan |
 | `ingatan conflicts review [--apply keep_both\|keep_newer\|keep_older\|dismiss --all]` | Menyelesaikan pasangan konflik terbuka satu per satu tanpa mengetik id: simpan keduanya (ditautkan), abaikan/dismiss tanpa menautkan, yang baru atau yang lama menggantikan yang lain, lupakan salah satu, atau lewati. Semuanya tercatat dan bisa di-undo, kecuali lupa |
@@ -686,7 +689,7 @@ A project `.ingatan.toml` can only **tighten** settings, because a cloned reposi
 |---|---|
 | `brief()` | Session-start summary within a token budget (default 1,000): "check first" facts, then global, business and agent facts, the number of proposals waiting, and up to three captured episodes to digest. |
 | `recall(query)` | Valid facts matching the query (lexical + aliases + optional semantic), supporting `as_of` (time-travel), `category` filter, `include_related` (linked facts, up to two links away), `include_closed`, and `compact` (defaults `notes=0`). |
-| `remember(text, ...)` | Saves a fact (`keywords` optional, `category`, `pinned`, `related_to`). An exact repeat of a stored text only refreshes that fact (`dedup=true`); a text that is merely similar is always saved. Returns similar existing facts. |
+| `remember(text, ...)` | Saves a fact (`keywords` optional, `category`, `pinned`, `related_to`, `part_of`). An exact repeat of a stored text only refreshes that fact (`dedup=true`); a text that is merely similar is always saved. Returns similar existing facts. |
 | `supersede(old, new)` | Closes the old fact and links it to the new one (applied immediately by default, or queued as a proposal when `require_approval = true`). |
 | `confirm(id, reason)` | Says a doubtful fact is still true and moves its review date forward. A reason is required and logged. |
 | `retract(id, reason)` | Withdraws a fact that was never true. The fact is closed and kept as a tombstone, so a later `remember` of the exact same statement is refused, saying when and why it was withdrawn. Only the user brings it back (`ingatan undo`). A reason is required; who may retract follows `supersede`. |
@@ -751,7 +754,9 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan setup [--business B] [--agent A] [--semantic\|--no-semantic] [--client claude-code\|hermes\|none] [--yes]` | Guided setup: project, optional semantic search, client, then the `doctor` checks |
 | `ingatan token add --business B --agent A [--label L]`, `list`, `revoke <id>` | Manage the HTTP-mode tokens |
 | `ingatan init [--business NAME] [--agent NAME]` | Create `.ingatan.toml` and the databases |
-| `ingatan doctor [--business NAME]` | Check Python, SQLite features, config, embeddings, databases and the data folder |
+| `ingatan doctor [--deep] [--business NAME]` | Check Python, SQLite features, config, embeddings, databases and the data folder (`--deep` adds read-only memory hygiene checks) |
+| `ingatan gc [--dry-run\|--no-dry-run] [--yes] [--business NAME]` | Clean up dangling orphan `edges`/`conflicts` (see `doctor --deep`); `--dry-run` by default deletes nothing |
+| `ingatan recall QUERY [--explain] [--json] [--business NAME]` | Diagnostic search from the CLI (per-signal score breakdown with `--explain`, `--json` output; defaults to `--no-touch`) |
 | `ingatan log [--limit N] [--fact ID] [--business NAME] [--agent NAME]` | List log entries, newest first |
 | `ingatan diff <log_id> [--business NAME]` | Before and after of one log entry |
 | `ingatan undo <log_id> [--business NAME]` | Reverse a create, supersede, confirm, approve, link, unlink or pin (not a forget) |
@@ -762,7 +767,8 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan retract <fact_id> --reason TEXT [--yes] [--agent NAME] [--business NAME]` | Retract a fact of any tier as the user, with no approval queue |
 | `ingatan ingest <path> [--business NAME]` | Read Markdown files into searchable notes (skips `.git`/`.venv`/`node_modules` and links that lead out of the folder). One run writes at most 1,000 changed files; run it again to continue |
 | `ingatan extract [--limit N] [--dry-run] [--documents] [--retry-failed] [--business NAME] [--agent NAME]` | Optional: the model you set under `[llm]` reads pending episodes (or, with `--documents`, ingested notes it has not read yet) and proposes facts. Everything goes to the proposal queue marked `extracted by`; nothing is a fact until you approve it. A text the model failed on three times is left out until you pass `--retry-failed`, and what you rejected is not proposed again |
-| `ingatan import <file.jsonl\|json> [--dry-run] [--business NAME] [--scan-conflicts]` | Bulk-import facts preserving original dates (supports `--dry-run`). Every record is checked before anything is written, and records already imported are skipped, so it is safe to repeat |
+| `ingatan export PATH [--tier T] [--category C] [--entity E] [--include-retracted\|--no-include-retracted] [--include-closed] [--format jsonl\|json] [--business NAME]` | Export a portable filtered snapshot of caller-visible facts (preserves retraction tombstones by default) |
+| `ingatan import <file.jsonl\|json> [--dry-run] [--import-retracted] [--business NAME] [--scan-conflicts]` | Bulk-import facts preserving original dates (supports `--dry-run`). Every record is checked before anything is written, and records already imported are skipped; retracted/closed records are skipped by default, or pass `--import-retracted` to restore exported retraction tombstones |
 | `ingatan move <fact_id> --to <business> [--business NAME]` | Move an active fact between business databases |
 | `ingatan conflicts`, `conflicts list`, `conflicts scan [--dry-run]`, `conflicts prune [--dry-run]` | Audit conflict report, list open conflicts, scan existing facts, and dismiss legacy false positives without linking |
 | `ingatan conflicts review [--apply keep_both\|keep_newer\|keep_older\|dismiss --all]` | Settle the open conflict pairs one by one without typing an id: keep both (they are linked), dismiss without linking, let the newer or the older replace the other, forget one, or skip. Everything but forget is logged and can be undone |

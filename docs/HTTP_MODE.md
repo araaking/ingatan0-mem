@@ -79,15 +79,32 @@ ingatan token revoke <token-id>
 - Request bodies above 1 MiB are refused with `413`. If opening a scope database fails, `/mcp`
   answers `503 {"error": "service unavailable"}`.
 
-### Concurrency
+### Concurrency and scope lifecycle
 
-- One process, one asyncio event loop. A `Context` is opened per scope on first use and cached
-  until shutdown, config reload, or token revocation.
+- One process, one asyncio event loop. A `Context` is opened per `(business, agent)` scope on
+  first use and cached until shutdown, config reload, token revocation, or idle expiry.
+- **Per-scope cold-start locking & transient lock retries:** `_get_or_start` serializes cold
+  starts per `(business, agent)` via `_scope_locks` outside `self._lock`, and `_start` opens the
+  SQLite context through `scope.open_context_with_retry` (`OPEN_ATTEMPTS = 40`,
+  `OPEN_DELAY_SECONDS = 0.25`) to ride out transient `"locked"`/`"busy"` errors while another
+  process creates or migrates a database. `self._lock` is only held briefly to swap the
+  `_ScopeServer` entry into `_servers`, so slow lock retries on one business never stall
+  requests for another business or block scope eviction.
 - Connections use `check_same_thread=False` paired with a per-`Context` `RLock` (`ctx.lock`),
   and tool calls execute via `asyncio.to_thread` so blocking SQLite or embedding calls never
   freeze the event loop while preserving serialized connection access.
-- Replacing or evicting a `_ScopeServer` tracks active requests (`_acquire_server` /
-  `_release_server`) and drains in-flight work before stopping the session manager or closing DBs.
+- **Proactive eviction & idle TTL:** A tracked background sweep task (`_sweep_loop`, running
+  every `EVICT_INTERVAL_SECONDS = 30.0` seconds and woken on token-store signature changes)
+  plus signature-gated request checks (`TokenStore.signature`) proactively evict:
+  - **Revoked scopes** — promptly closed even when no `401` arrives (while `401` bursts avoid
+    re-reading `tokens.json` when the file signature is unchanged).
+  - **Idle scopes** — servers with `active_requests == 0` idle for `IDLE_TTL_SECONDS = 1800.0`
+    (30 minutes) are evicted to release SQLite handles, WAL locks, and memory, and are reopened
+    lazily on the next valid request.
+- **In-flight draining & cleanup:** Replacing or evicting a `_ScopeServer` tracks active requests
+  (`_acquire_server` / `_release_server`), drains in-flight work (`DRAIN_TIMEOUT_SECONDS = 10.0`)
+  before stopping the session manager and closing DBs, drops search connection caches, and
+  prunes unlocked `_scope_locks` entries for evicted scopes.
 - The CLI on the same machine may run while the server runs (WAL already allows it).
 
 ## Code layout

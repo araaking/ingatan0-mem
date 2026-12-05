@@ -43,6 +43,21 @@ ingatan doctor
 
 `doctor` confirms the files open at the current schema and config parses.
 
+## Portable filtered snapshots (`export` and `import`)
+
+Whole-file SQLite `.backup` copies an entire database verbatim (all agents, raw episodes, audit logs, and ingested notes). When you need to migrate or share a clean subset of facts across environments or businesses, use `ingatan export` and `ingatan import`:
+
+```bash
+ingatan export tokoku-snapshot.jsonl --business tokoku --tier business --category rule --entity "Budi"
+ingatan import tokoku-snapshot.jsonl --business toko-b --dry-run
+ingatan import tokoku-snapshot.jsonl --business toko-b --import-retracted
+```
+
+- **Visibility & filtering:** `ingatan export` exports only caller-visible facts (`agent`, `business`, and `global`), optionally filtered by repeatable `--tier`, `--category`, and `--entity` flags, in JSONL (default) or `--format json`.
+- **What is excluded:** Raw episodes, audit logs, pending/rejected proposals, ingested notes, internal `seq`/`text_key` columns, and forgotten facts are never included.
+- **Tombstones preserved:** Retracted facts (`retracted_at`, `retract_reason`) are included by default (`--no-include-retracted` omits them; `--include-closed` adds superseded/expired records). Default `ingatan import` skips retracted and non-retracted closed snapshot records; pass `--import-retracted` to atomically restore retraction tombstones (preserving `retracted_at` and bypassing the proposal queue) so withdrawn wrong claims remain blocked.
+- **Edge remapping:** Intra-snapshot `related_to` and `part_of` links are remapped to the new fact IDs when imported into another business (such as `toko-a` to `toko-b`), while unresolved external links are skipped cleanly.
+
 ## Upgrade
 
 ```
