@@ -6,19 +6,24 @@ from ingatan.facts.change import ConfirmResult, SupersedeResult, confirm, supers
 from ingatan.facts.create import RememberResult, create_fact, remember, withdrawn_statement
 from ingatan.facts.forget import forget
 from ingatan.facts.history import history
+from ingatan.facts.hygiene import GcReport, HygieneReport, collect_garbage, inspect_hygiene
 from ingatan.facts.links import RELATIONS, link_facts, related_ids, set_pinned, unlink_facts
 from ingatan.facts.retract import RetractResult, retract
 
 __all__ = [
     "RELATIONS",
     "ConfirmResult",
+    "GcReport",
+    "HygieneReport",
     "RememberResult",
     "RetractResult",
     "SupersedeResult",
+    "collect_garbage",
     "confirm",
     "create_fact",
     "forget",
     "history",
+    "inspect_hygiene",
     "link_facts",
     "related_ids",
     "remember",

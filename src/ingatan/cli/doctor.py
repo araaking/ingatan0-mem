@@ -399,6 +399,7 @@ def run_checks(
     business: str | None = None,
     agent: str | None = None,
     probe_embeddings: bool = True,
+    deep: bool = False,
 ) -> list[Check]:
     env = dict(os.environ)
     if business is not None:
@@ -438,9 +439,68 @@ def run_checks(
     else:
         checks.append(Check("database business", "skip", "no valid business name (see config)"))
     checks.append(_check_database(GLOBAL_NAME, db_path(home, GLOBAL_NAME)))
+    if deep:
+        checks.append(_check_hygiene(scope, home))
     checks.append(_check_writable(home))
     checks.append(_check_tokens(home))
     return checks
+
+
+def _check_hygiene(scope, home):
+    """Deep check (opt-in `--deep`): read-only orphan/overdue/tombstone counts.
+
+    Never opens with `db.connect`: it would create, migrate, or write WAL files,
+    so both files are first checked for existence and schema version, and then
+    opened read-only via URI connections.
+    """
+    from ingatan.scope import Context
+
+    business_path = db_path(home, scope.business)
+    global_path = db_path(home, GLOBAL_NAME)
+    for path in (business_path, global_path):
+        if not path.is_file():
+            return Check("hygiene", "skip", f"{path} does not exist yet.")
+        try:
+            probe = sqlite3.connect(str(path))
+        except sqlite3.Error as exc:
+            return Check("hygiene", "skip", f"{path} cannot be opened read-only: {exc}")
+        try:
+            version = int(probe.execute("PRAGMA user_version").fetchone()[0])
+        except sqlite3.Error:
+            version = -1
+        finally:
+            probe.close()
+        if version != db.LATEST_VERSION:
+            return Check("hygiene", "skip", f"{path} is not at schema version {db.LATEST_VERSION}.")
+    business_conn = sqlite3.connect(f"file:{business_path}?mode=ro", uri=True)
+    business_conn.row_factory = sqlite3.Row
+    global_conn = sqlite3.connect(f"file:{global_path}?mode=ro", uri=True)
+    global_conn.row_factory = sqlite3.Row
+    try:
+        from ingatan import facts
+
+        report = facts.inspect_hygiene(Context(scope, business_conn, global_conn))
+    finally:
+        business_conn.close()
+        global_conn.close()
+    detail = (
+        f"{report.orphan_edges} orphan edges, "
+        f"{report.orphan_conflicts} orphan conflicts, "
+        f"{report.stale_open_conflicts} stale open conflicts, "
+        f"{report.overdue_facts} overdue facts, "
+        f"{report.retracted_tombstones} retracted tombstones, "
+        f"{report.left_out_episodes} left-out episodes, "
+        f"{report.left_out_notes} left-out notes"
+    )
+    return Check(
+        "hygiene",
+        "pass",
+        detail,
+        [
+            "Clean up with `ingatan gc`, `ingatan conflicts prune`, "
+            "or let `brief` check the overdue ones first.",
+        ],
+    )
 
 
 def render(checks: list[Check]) -> str:

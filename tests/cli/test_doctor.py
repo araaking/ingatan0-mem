@@ -11,8 +11,9 @@ from typing import Any
 import pytest
 from typer.testing import Result
 
-from ingatan import db
+from ingatan import db, facts
 from ingatan.cli import doctor as doctor_module
+from ingatan.scope import Context
 
 Invoke = Callable[..., Result]
 
@@ -419,3 +420,32 @@ def test_doctor_reports_the_shared_model_process(
     finally:
         shared.stop()
         process.join(5)
+
+
+def test_doctor_without_deep_does_not_run_hygiene(invoke: Invoke, cli_ctx: Context) -> None:
+    facts.remember(cli_ctx, "Stok kopi menipis", keywords=["stok"], tier="business")
+    result = invoke("doctor")
+    assert result.exit_code == 0, result.output
+    assert "hygiene" not in output_safe(result)
+
+
+def output_safe(result: Any) -> str:
+    return result.output
+
+
+def test_doctor_deep_reports_overdue_and_tombstones(invoke: Invoke, cli_ctx: Context) -> None:
+    saved = facts.remember(
+        cli_ctx,
+        "Stok kopi menipis",
+        kind="volatile",
+        review_after="2026-01-01T09:00:00Z",
+        keywords=["stok"],
+        tier="business",
+    )
+    assert saved.fact_id is not None
+    facts.retract(cli_ctx, saved.fact_id, "Salah ketik", by_user=True)
+    result = invoke("doctor", "--deep")
+    assert result.exit_code == 0, result.output
+    assert "hygiene" in result.output
+    assert "overdue facts" in result.output
+    assert "retracted tombstones" in result.output
