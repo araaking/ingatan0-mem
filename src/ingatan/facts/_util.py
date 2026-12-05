@@ -83,10 +83,6 @@ def fact_dict(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any]:
     return out
 
 
-def fact_fields(row: sqlite3.Row, *names: str) -> dict[str, Any]:
-    return {n: row[n] for n in names}
-
-
 def existing_fact_ids(ctx: Context, ids: Iterable[str]) -> list[str]:
     """The ids that exist as facts in either file and that the caller may see.
 
