@@ -740,3 +740,38 @@ def test_run_reads_the_episode_share_for_the_multi_business_server(
     with pytest.raises(SystemExit):
         server_module.run()
     assert seen["episode_share"] == 0.35
+
+
+def test_single_and_multi_server_tool_schemas_match_except_business(
+    ingatan_home: Path,
+) -> None:
+    from ingatan.mcp.server import build_multi_server
+
+    with open_context(Scope(business="tokoku", agent="asisten", home=ingatan_home)) as ctx:
+        single = build_server(ctx)
+        multi, opened = build_multi_server(["toko-a"], agent="asisten", home=ingatan_home)
+
+        async def go() -> dict[tuple[int, str], Any]:
+            schemas: dict[tuple[int, str], Any] = {}
+            for server in (single, multi):
+                async with Client(server) as client:
+                    for tool in (await client.list_tools()).tools:
+                        schemas[(id(server), tool.name)] = tool.input_schema
+            return schemas
+
+        flat = run_async(go())
+        for ctx_opened in opened.values():
+            ctx_opened.close()
+    single_schemas = {name: schema for (which, name), schema in flat.items() if which == id(single)}
+    multi_schemas = {name: schema for (which, name), schema in flat.items() if which == id(multi)}
+    assert sorted(single_schemas) == sorted(multi_schemas)
+    for name, single_schema in single_schemas.items():
+        multi_schema = multi_schemas[name]
+        single_props = single_schema.get("properties", {})
+        multi_props = multi_schema.get("properties", {})
+        assert multi_props == {
+            **single_props,
+            "business": multi_props["business"],
+        }, name
+        single_required = list(single_schema.get("required", []))
+        assert multi_schema.get("required") == ["business", *single_required], name
