@@ -149,6 +149,7 @@ class HTTPApp:
         self.tokens = TokenStore(home)
         self._servers: dict[tuple[str, str], _ScopeServer] = {}
         self._closing: dict[int, _ScopeServer] = {}
+        self._scope_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._lock: asyncio.Lock | None = None
         self._failed_auth: dict[str, list[float]] = {}
         self._last_config_error: str | None = None
@@ -178,6 +179,7 @@ class HTTPApp:
             )
             self._servers.clear()
             self._closing.clear()
+            self._scope_locks.clear()
             for server in servers:
                 server.stop.set()
             await asyncio.gather(*(s.task for s in servers), return_exceptions=True)
@@ -221,43 +223,73 @@ class HTTPApp:
             server.stop.set()
             raise
 
+    def _scope_lock(self, key: tuple[str, str]) -> asyncio.Lock:
+        return self._scope_locks.setdefault(key, asyncio.Lock())
+
+    def _matching_server(
+        self, key: tuple[str, str], scope: Scope, *, acquire: bool
+    ) -> _ScopeServer | None:
+        found = self._servers.get(key)
+        if found is None or found.context.scope != scope:
+            return None
+        found.last_used = time.monotonic()
+        if acquire:
+            found.active_requests += 1
+            found.idle.clear()
+        return found
+
     async def _get_or_start(self, scope: Scope, *, acquire: bool) -> _ScopeServer:
         key = (scope.business, scope.agent)
-        found = self._servers.get(key)
-        if found is not None and found.context.scope == scope:
-            found.last_used = time.monotonic()
-            if acquire:
-                found.active_requests += 1
-                found.idle.clear()
+        if (found := self._matching_server(key, scope, acquire=acquire)) is not None:
             return found
         lock = self._lock
         if lock is None:
             raise RuntimeError("The HTTP app is not running. Enter `lifespan()` first.")
         stale: _ScopeServer | None = None
-        async with lock:
-            found = self._servers.get(key)
-            if found is not None and found.context.scope == scope:
-                found.last_used = time.monotonic()
-                if acquire:
-                    found.active_requests += 1
-                    found.idle.clear()
-                return found
-            if found is not None:
-                stale = found
-            found = await self._start(scope)
-            if acquire:
-                found.active_requests += 1
-                found.idle.clear()
-            if stale is not None:
-                self._closing[id(stale)] = stale
-            self._servers[key] = found
+        while True:
+            scope_lock = self._scope_lock(key)
+            async with scope_lock:
+                if self._lock is not lock:
+                    raise RuntimeError("The HTTP app is not running. Enter `lifespan()` first.")
+                if self._scope_locks.get(key) is not scope_lock:
+                    continue
+                if (found := self._matching_server(key, scope, acquire=acquire)) is not None:
+                    return found
+                # Start outside `self._lock` so slow DB retries do not stall other businesses
+                # or `_evict_stale_scopes`, while `_scope_lock(key)` serializes the same scope.
+                new_server = await self._start(scope)
+                closed_on_exit = False
+                try:
+                    async with lock:
+                        if self._lock is not lock:
+                            closed_on_exit = True
+                        else:
+                            stale = self._servers.get(key)
+                            if acquire:
+                                new_server.active_requests += 1
+                                new_server.idle.clear()
+                            if stale is not None:
+                                self._closing[id(stale)] = stale
+                            self._servers[key] = new_server
+                except BaseException:
+                    await self._close_server(new_server, drain=False)
+                    raise
+                if closed_on_exit:
+                    await self._close_server(new_server, drain=False)
+                    raise RuntimeError("The HTTP app is not running. Enter `lifespan()` first.")
+                break
         if stale is not None:
             try:
-                await self._close_server(stale)
-            except asyncio.CancelledError:
-                await self._close_server(stale, drain=False)
+                try:
+                    await self._close_server(stale)
+                except asyncio.CancelledError:
+                    await self._close_server(stale, drain=False)
+                    raise
+            except BaseException:
+                if acquire:
+                    self._release_server(new_server)
                 raise
-        return found
+        return new_server
 
     async def _server_for(self, scope: Scope) -> _ScopeServer:
         return await self._get_or_start(scope, acquire=False)
@@ -449,6 +481,7 @@ class HTTPApp:
         if not self._servers or self._lock is None:
             return
         evicted: list[_ScopeServer] = []
+        evicted_keys: list[tuple[str, str]] = []
         async with self._lock:
             if not self._servers:
                 return
@@ -466,6 +499,11 @@ class HTTPApp:
                     popped = self._servers.pop(key)
                     self._closing[id(popped)] = popped
                     evicted.append(popped)
+                    evicted_keys.append(key)
+            for key in evicted_keys:
+                scope_lock = self._scope_locks.get(key)
+                if scope_lock is not None and key not in self._servers and not scope_lock.locked():
+                    self._scope_locks.pop(key, None)
         first_exc: Exception | None = None
         try:
             for server in evicted:

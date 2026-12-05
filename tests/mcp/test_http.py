@@ -1006,3 +1006,155 @@ def test_evict_reads_active_scopes_under_lock(ingatan_home: Path) -> None:
             assert ("toko-b", "claude-mac") in app._servers  # pyright: ignore[reportPrivateUsage]
 
     run_async(go())
+
+
+def test_slow_cold_start_in_one_business_does_not_block_another_business(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from ingatan.scope import open_context as real_open_context
+
+    raw_a, _ = tokens.add(ingatan_home, "toko-a", "claude-mac")
+    raw_b, _ = tokens.add(ingatan_home, "toko-b", "claude-mac")
+    app = build_app(ingatan_home)
+
+    async def go() -> None:
+        loop = asyncio.get_running_loop()
+        a_entered = asyncio.Event()
+        a_release = threading.Event()
+        opened: list[tuple[str, str]] = []
+
+        def gated_open(scope: Any) -> Context:
+            opened.append((scope.business, scope.agent))
+            if scope.business == "toko-a":
+                loop.call_soon_threadsafe(a_entered.set)
+                assert a_release.wait(timeout=10.0)
+            return real_open_context(scope)
+
+        monkeypatch.setattr("ingatan.mcp.http.open_context", gated_open)
+
+        try:
+            async with app.lifespan():
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                    req_a = asyncio.create_task(rpc(client, raw_a, "tools/list"))
+                    await a_entered.wait()
+
+                    started = loop.time()
+                    resp_b = await rpc(client, raw_b, "tools/list")
+                    elapsed = loop.time() - started
+                    assert resp_b.status_code == 200
+                    assert elapsed < 1.0
+                    assert not req_a.done()
+
+                    a_release.set()
+                    resp_a = await req_a
+                    assert resp_a.status_code == 200
+                    assert opened == [("toko-a", "claude-mac"), ("toko-b", "claude-mac")]
+        finally:
+            a_release.set()
+
+    run_async(go())
+
+
+def test_concurrent_cold_start_same_scope_opens_only_one_context(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from ingatan.scope import open_context as real_open_context
+
+    raw_a, _ = tokens.add(ingatan_home, "toko-a", "claude-mac")
+    app = build_app(ingatan_home)
+
+    async def go() -> None:
+        loop = asyncio.get_running_loop()
+        a_entered = asyncio.Event()
+        a_release = threading.Event()
+        opened: list[tuple[str, str]] = []
+
+        def gated_open(scope: Any) -> Context:
+            opened.append((scope.business, scope.agent))
+            loop.call_soon_threadsafe(a_entered.set)
+            assert a_release.wait(timeout=10.0)
+            return real_open_context(scope)
+
+        monkeypatch.setattr("ingatan.mcp.http.open_context", gated_open)
+
+        try:
+            async with app.lifespan():
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                    reqs = [asyncio.create_task(rpc(client, raw_a, "tools/list")) for _ in range(3)]
+                    await a_entered.wait()
+                    await asyncio.sleep(0.05)
+                    assert len(opened) == 1
+
+                    a_release.set()
+                    resps = await asyncio.gather(*reqs)
+                    assert [r.status_code for r in resps] == [200, 200, 200]
+                    assert len(opened) == 1
+        finally:
+            a_release.set()
+
+    run_async(go())
+
+
+def test_evicted_scope_prunes_unlocked_scope_lock_and_lifespan_exit_closes_inflight_start(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+    import threading
+
+    from ingatan.scope import open_context as real_open_context
+
+    raw_a, rec_a = tokens.add(ingatan_home, "toko-a", "claude-mac")
+    raw_b, _ = tokens.add(ingatan_home, "toko-b", "claude-mac")
+    app = build_app(ingatan_home)
+
+    async def go() -> None:
+        loop = asyncio.get_running_loop()
+        b_entered = asyncio.Event()
+        b_release = threading.Event()
+        created_b: list[Context] = []
+
+        def gated_open(scope: Any) -> Context:
+            ctx = real_open_context(scope)
+            if scope.business == "toko-b":
+                created_b.append(ctx)
+                loop.call_soon_threadsafe(b_entered.set)
+                assert b_release.wait(timeout=10.0)
+            return ctx
+
+        monkeypatch.setattr("ingatan.mcp.http.open_context", gated_open)
+
+        try:
+            async with app.lifespan():
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                    assert (await rpc(client, raw_a, "tools/list")).status_code == 200
+                    assert ("toko-a", "claude-mac") in app._scope_locks  # pyright: ignore[reportPrivateUsage]
+                    tokens.revoke(ingatan_home, rec_a.id)
+                    await app._evict_revoked_scopes()  # pyright: ignore[reportPrivateUsage]
+                    assert ("toko-a", "claude-mac") not in app._scope_locks  # pyright: ignore[reportPrivateUsage]
+
+                scope_b = app.tokens.lookup(raw_b)
+                assert scope_b is not None
+                start_task = asyncio.create_task(
+                    app._server_for(scope_b)  # pyright: ignore[reportPrivateUsage]
+                )
+                await b_entered.wait()
+
+            assert not app._scope_locks  # pyright: ignore[reportPrivateUsage]
+            b_release.set()
+            with pytest.raises(RuntimeError, match="not running"):
+                await start_task
+            assert len(created_b) == 1
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                created_b[0].business.execute("SELECT 1")
+            assert not app._closing  # pyright: ignore[reportPrivateUsage]
+        finally:
+            b_release.set()
+
+    run_async(go())
