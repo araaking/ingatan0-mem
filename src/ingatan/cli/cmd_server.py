@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 import typer
 
+from ingatan import facts
 from ingatan.cli import doctor as doctor_checks
 from ingatan.cli import setup as setup_steps
 from ingatan.cli._shared import (
@@ -295,16 +296,61 @@ def doctor(
             help="Test embedding one short sentence when embeddings are enabled.",
         ),
     ] = True,
+    deep: Annotated[
+        bool,
+        typer.Option(
+            "--deep",
+            help="Also report orphan metadata, overdue facts and tombstones (read-only).",
+        ),
+    ] = False,
 ) -> None:
     """Check Python, SQLite features, config, embeddings, and the databases."""
     checks = doctor_checks.run_checks(
         business=_pick_business(business),
         agent=agent,
         probe_embeddings=probe_embeddings,
+        deep=deep,
     )
     typer.echo(doctor_checks.render(checks))
     if any(check.failed for check in checks):
         raise typer.Exit(1)
+
+
+@app.command()
+def gc(
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run/--no-dry-run", help="Preview what would be removed (default)."),
+    ] = True,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", help="Delete without asking (with --no-dry-run only)."),
+    ] = False,
+    business: BusinessOption = None,
+    agent: AgentOption = None,
+) -> None:
+    """Remove orphan `edges`/`conflicts`: dangling id references (see `doctor --deep`).
+
+    Only rows whose fact is gone from both files are deleted. Facts, log entries and
+    proposals are never touched; with `--dry-run` nothing is deleted at all.
+    """
+    from ingatan.cli import commands
+
+    with commands._open(agent, business) as ctx:
+        preview = facts.collect_garbage(ctx, dry_run=True)
+        typer.echo(
+            f"Would remove {preview.removed_edges} orphan edge(s) and "
+            f"{preview.removed_conflicts} orphan conflict(s)."
+        )
+        if dry_run:
+            return
+        if not yes and not typer.confirm("Delete them?"):
+            return
+        done = facts.collect_garbage(ctx, dry_run=False)
+        typer.echo(
+            f"Removed {done.removed_edges} orphan edge(s) and "
+            f"{done.removed_conflicts} orphan conflict(s)."
+        )
 
 
 def _log_hook_failure(event: str, exc: BaseException) -> None:

@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **`doctor --deep` and `gc` (`facts/hygiene.py`)**: `facts.inspect_hygiene` reports orphan `edges`/`conflicts`, stale open conflicts, overdue facts, retracted tombstones and left-out texts (read-only, single-business+global.db); `doctor --deep` opens both files strictly read-only after existence and schema-version checks; `facts.collect_garbage` plus `ingatan gc [--dry-run] [--yes]` deletes only truly dangling `edges`/`conflicts` and purges freed bytes, never touching facts, log or proposals.
 - **`part_of` on the MCP `remember` tool (`mcp/server.py`, `docs/ARCHITECTURE.md`)**: both `build_server` and `build_multi_server` accept `part_of` (created as `part_of` edges, or queued in `links` under approval mode) and the OQ-9 surface boundaries (`source`, `valid_from`, `as_proposal`, and every proposal-review op stay CLI/internal) are documented explicitly.
 - **`recall --explain` (`search/core.py`, `cli/cmd_search.py`)**: `search.recall` accepts `explain=True` and returns per-hit `RecallExplain` (per-signal `SignalDetail` ranks/raw scores/RRF deltas, coverage bonus, role boost, freshness/overdue/usage factors, `conflict_reordered` for the promoted correction) plus gate drop reasons on `RecallResult.dropped`; with the default `explain=False` neither field is populated (MCP and evals unchanged). `ingatan recall QUERY [--explain] [--json]` (default `--no-touch`) prints the same breakdown, sanitized through `cli.render.safe`.
 
