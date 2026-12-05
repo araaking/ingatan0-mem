@@ -177,10 +177,37 @@ class NoteHit:
 
 
 @dataclass(frozen=True)
+class SignalDetail:
+    """One ranking signal's contribution to a hit (see `RecallExplain`)."""
+
+    rank: int | None
+    raw_score: float
+    weight: float
+    rrf_delta: float
+
+
+@dataclass(frozen=True)
+class RecallExplain:
+    """Why one hit ranked where it did, for `recall(..., explain=True)` only."""
+
+    fact_id: str
+    final_score: float
+    signals: dict[str, SignalDetail]
+    coverage_bonus: float
+    role_boost: float
+    freshness_factor: float
+    overdue_factor: float
+    usage_factor: float
+    conflict_reordered: bool
+
+
+@dataclass(frozen=True)
 class RecallResult:
     facts: list[FactHit] = field(default_factory=lambda: [])
     notes: list[NoteHit] = field(default_factory=lambda: [])
     related: list[FactHit] = field(default_factory=lambda: [])
+    explanations: dict[str, RecallExplain] = field(default_factory=dict)
+    dropped: dict[str, str] = field(default_factory=dict)
 
 
 def is_valid_sql(alias: str = "", *, as_of_mode: bool = False) -> str:
@@ -504,6 +531,21 @@ def _usage_factor(row: sqlite3.Row, reference: datetime) -> float:
     return 1.0 + USAGE_BOOST * often * recent
 
 
+def _open_conflict_pairs(ctx: Context, ids: set[str]) -> list[tuple[str, str]]:
+    """Open conflict pairs whose two facts are both in `ids`."""
+    if len(ids) < 2:
+        return []
+    return [
+        (str(row["fact_a"]), str(row["fact_b"]))
+        for row in ctx.business.execute(
+            "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL "
+            "AND fact_a IN (SELECT value FROM json_each(:ids)) "
+            "AND fact_b IN (SELECT value FROM json_each(:ids))",
+            {"ids": json.dumps(sorted(ids))},
+        )
+    ]
+
+
 def _open_conflict_ids(ctx: Context) -> set[str]:
     """Every fact whose status would say `possible conflict`, found in one pass.
 
@@ -695,8 +737,13 @@ def recall(
     as_of: str | None = None,
     category: str | None = None,
     include_related: bool = True,
+    explain: bool = False,
 ) -> RecallResult:
-    """Facts (both files, visibility applied), document notes, and related facts."""
+    """Facts (both files, visibility applied), document notes, and related facts.
+
+    With `explain=True`, every hit carries a `RecallExplain` breakdown and gate
+    drops are recorded; with the default `explain=False`, neither field is
+    populated, so MCP responses and evals stay exactly as before."""
     if category is not None and category not in CATEGORIES:
         raise ValidationError(
             f"Unknown category '{category}'. Use one of: {', '.join(CATEGORIES)}."
@@ -771,22 +818,35 @@ def recall(
                 pool.setdefault(fid, _Candidate(row, conn))
 
     scores: dict[str, float] = dict.fromkeys(pool, 0.0)
-    for bm, weight in (
-        (word_bm, 1.0),
-        (tri_bm, 1.0),
-        (phrase_bm, PHRASE_WEIGHT),
-        (alias_word_bm, ALIAS_WEIGHT),
-        (alias_tri_bm, ALIAS_WEIGHT),
-        (exp_word_bm, EXPANDED_WEIGHT),
-        (exp_tri_bm, EXPANDED_WEIGHT),
+    details: dict[str, dict[str, SignalDetail]] = {}
+
+    def _record(
+        fid: str, name: str, rank: int | None, raw: float, weight: float, delta: float
+    ) -> None:
+        if not explain:
+            return
+        details.setdefault(fid, {})[name] = SignalDetail(rank, raw, weight, delta)
+
+    for (bm, weight), name in (
+        ((word_bm, 1.0), "word"),
+        ((tri_bm, 1.0), "tri"),
+        ((phrase_bm, PHRASE_WEIGHT), "phrase"),
+        ((alias_word_bm, ALIAS_WEIGHT), "alias_word"),
+        ((alias_tri_bm, ALIAS_WEIGHT), "alias_tri"),
+        ((exp_word_bm, EXPANDED_WEIGHT), "exp_word"),
+        ((exp_tri_bm, EXPANDED_WEIGHT), "exp_tri"),
     ):
         # A higher share is a better match; equal shares share a rank.
         for fact_id, rank in _competition_ranks(bm).items():
-            scores[fact_id] += weight / (RRF_K + rank)
+            delta = weight / (RRF_K + rank)
+            scores[fact_id] += delta
+            _record(fact_id, name, rank, bm[fact_id], weight, delta)
 
     if sem_scores:
         for fact_id, rank in _competition_ranks(sem_scores).items():
-            scores[fact_id] += SEMANTIC_WEIGHT / (RRF_K + rank)
+            delta = SEMANTIC_WEIGHT / (RRF_K + rank)
+            scores[fact_id] += delta
+            _record(fact_id, "semantic", rank, sem_scores[fact_id], SEMANTIC_WEIGHT, delta)
 
     # A signal adds nothing for a fact it did not match, so a specific entity match lifts a
     # fact above an otherwise equal one. Scope/generic entities (business name, agent name,
@@ -805,7 +865,9 @@ def recall(
         if count:
             entity_counts[fact_id] = float(count)
     for fact_id, rank in _competition_ranks(entity_counts).items():
-        scores[fact_id] += 1.0 / (RRF_K + rank)
+        delta = 1.0 / (RRF_K + rank)
+        scores[fact_id] += delta
+        _record(fact_id, "entity", rank, entity_counts[fact_id], 1.0, delta)
 
     # Precompute query-term coverage against every candidate once (used for ranking & noise gate).
     target_terms = non_noise or tokens
@@ -823,7 +885,11 @@ def recall(
         matched_indices_by_fact[fact_id] = matched_idx
         if target_terms:
             cov = (exact_spec + EXPANDED_WEIGHT * root_spec) / len(target_terms)
-            scores[fact_id] += COVERAGE_WEIGHT * cov / (RRF_K + 1)
+            bonus = COVERAGE_WEIGHT * cov / (RRF_K + 1)
+            scores[fact_id] += bonus
+            _record(fact_id, "coverage", None, cov, COVERAGE_WEIGHT, bonus)
+
+    dropped: dict[str, str] = {}
 
     # Filter out noise-only hits on multi-term queries (preserving semantic & alias hits).
     # This check is lazy: a fact a strong signal already keeps is never re-tokenized.
@@ -845,6 +911,7 @@ def recall(
                 >= 2
             ):
                 kept[fact_id] = cand
+        dropped.update({fid: "noise_gate" for fid, cand in pool.items() if fid not in kept})
         pool = kept
         # Off-topic collision gate on non-trivial stores: if a 3+ specific-word query only
         # matched ONE single token anywhere in the entire store (e.g. "resep rendang padang"
@@ -867,10 +934,12 @@ def recall(
                 for fid in pool:
                     all_matched.update(matched_indices_by_fact.get(fid, ()))
                 if len(all_matched) <= 1:
+                    dropped.update(dict.fromkeys(pool, "off_topic_collision"))
                     pool = {}
         # When the store is non-trivial, drop weak single-term tail hits: those far below
         # the best hit of their own index and file, with nothing else speaking for them.
         if len(pool) > 1 and total_valid >= MIN_CORPUS_FOR_TAIL_GATE:
+            before_tail = dict(pool)
             pool = {
                 fid: cand
                 for fid, cand in pool.items()
@@ -884,34 +953,44 @@ def recall(
                     or lexical_strength.get(fid, 0.0) >= LEXICAL_TAIL_RATIO
                 )
             }
+            dropped.update({fid: "tail_ratio" for fid in before_tail if fid not in pool})
 
     # Optional cognitive category filter.
     if category is not None:
+        before_cat = dict(pool)
         pool = {
             fid: cand
             for fid, cand in pool.items()
             if ("category" in set(cand.row.keys()) and cand.row["category"] == category)
         }
+        dropped.update({fid: "category_filter" for fid in before_cat if fid not in pool})
 
     # Gentle priority boost for pinned facts, rules, and procedures.
+    role_boosts: dict[str, float] = {}
     for fact_id, cand in pool.items():
         keys = cand.row.keys()
         is_pinned = bool(cand.row["pinned"]) if "pinned" in keys else False
         cat = str(cand.row["category"]) if "category" in keys else "fact"
         if is_pinned or cat in ("rule", "procedure"):
             scores[fact_id] += ROLE_BOOST
+            role_boosts[fact_id] = ROLE_BOOST
 
     # Freshness: a bounded boost from the age of a volatile fact (see RECENCY_BOOST), plus a
     # gentle discount when a volatile fact is past its review date (`check first`).
     reference = timeutil.parse(time_param)
+    freshness: dict[str, float] = {}
+    overdue_factors: dict[str, float] = {}
     for fact_id, cand in pool.items():
-        scores[fact_id] *= _freshness_factor(cand.row, reference)
+        factor = _freshness_factor(cand.row, reference)
+        freshness[fact_id] = factor
+        scores[fact_id] *= factor
         if (
             resolved_as_of is None
             and cand.row["kind"] == "volatile"
             and cand.row["review_after"] is not None
             and cand.row["review_after"] < time_param
         ):
+            overdue_factors[fact_id] = OVERDUE_FACTOR
             scores[fact_id] *= OVERDUE_FACTOR
 
     # Usage: a bounded boost for what was recalled often and recently (see USAGE_BOOST). Not
@@ -920,10 +999,13 @@ def recall(
     # The same set gives every hit its `possible conflict` status below: one pass over the
     # open pairs instead of one lookup per fact shown.
     doubted = _open_conflict_ids(ctx) if resolved_as_of is None and pool else None
+    usage_factors: dict[str, float] = {}
     if doubted is not None and any(int(c.row["use_count"] or 0) > 0 for c in pool.values()):
         for fact_id, cand in pool.items():
             if fact_id not in doubted:
-                scores[fact_id] *= _usage_factor(cand.row, reference)
+                factor = _usage_factor(cand.row, reference)
+                usage_factors[fact_id] = factor
+                scores[fact_id] *= factor
 
     # ISO strings sort as text, so map them to ordinals for the tie-break below.
     stamps = sorted({c.row["valid_from"] for c in pool.values()})
@@ -932,8 +1014,20 @@ def recall(
 
     # Ties on score fall back to the newest fact, then the id.
     ordered = sorted(pool, key=lambda i: (-round(scores[i], 12), -recency[i], i))
+    moved: set[str] = set()
     if doubted:
+        before_pos = {fid: i for i, fid in enumerate(ordered)}
         ordered = _newer_of_a_pair_first(ctx, ordered, pool, doubted)
+        if explain:
+            # The hit a pair promotes is its newer member: visible to `explain` as the
+            # bumped one, as opposed to the older member that merely shifts one place.
+            for a, b in _open_conflict_pairs(ctx, set(before_pos)):
+                if str(pool[a].row["valid_from"]) >= str(pool[b].row["valid_from"]):
+                    newer, older = a, b
+                else:
+                    newer, older = b, a
+                if before_pos[newer] > before_pos[older]:
+                    moved.add(newer)
     ordered = ordered[:limit]
     for fact_id in ordered:
         pool[fact_id].score = scores[fact_id]
@@ -968,7 +1062,29 @@ def recall(
         if effective_notes > 0
         else []
     )
-    return RecallResult(facts=hits, notes=notes, related=related)
+    explanations: dict[str, RecallExplain] = {}
+    if explain:
+        for fact_id in ordered:
+            explanations[fact_id] = RecallExplain(
+                fact_id=fact_id,
+                final_score=scores[fact_id],
+                signals=details.get(fact_id, {}),
+                coverage_bonus=details.get(fact_id, {})
+                .get("coverage", SignalDetail(None, 0.0, 0.0, 0.0))
+                .rrf_delta,
+                role_boost=role_boosts.get(fact_id, 0.0),
+                freshness_factor=freshness.get(fact_id, 1.0),
+                overdue_factor=overdue_factors.get(fact_id, 1.0),
+                usage_factor=usage_factors.get(fact_id, 1.0),
+                conflict_reordered=fact_id in moved,
+            )
+    return RecallResult(
+        facts=hits,
+        notes=notes,
+        related=related,
+        explanations=explanations,
+        dropped=dropped if explain else {},
+    )
 
 
 def _newer_of_a_pair_first(
