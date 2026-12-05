@@ -245,3 +245,35 @@ def test_a_real_process_init_then_doctor_passes(make_ctx: MakeContext) -> None:
     checked = run_module("doctor")
     assert checked.returncode == 0, checked.stdout.decode("utf-8")
     assert "All checks passed." in checked.stdout.decode("utf-8")
+
+
+def test_help_lists_every_command(invoke: Invoke) -> None:
+    result = invoke("--help")
+    assert result.exit_code == 0, result.output
+    for name in (
+        "serve",
+        "init",
+        "setup",
+        "doctor",
+        "token",
+        "log",
+        "diff",
+        "undo",
+        "retract",
+        "proposals",
+        "forget",
+        "extract",
+        "ingest",
+        "import",
+        "move",
+        "conflicts",
+        "reindex",
+        "embeddings",
+        "alias",
+        "link",
+        "unlink",
+        "pin",
+        "unpin",
+        "hook",
+    ):
+        assert name in result.output, name

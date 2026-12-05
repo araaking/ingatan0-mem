@@ -40,7 +40,7 @@ from ingatan.db import fact_text_key, transaction
 from ingatan.errors import IngatanError
 from ingatan.extract import llm, prompt
 from ingatan.redact import redact
-from ingatan.scope import Context, EmbeddingConfig
+from ingatan.scope import Context, EmbeddingConfig, LlmConfig
 from ingatan.search import is_valid_sql
 from ingatan.search.stopwords import STOPWORDS
 
@@ -319,6 +319,131 @@ class _Unread(Exception):
     """The model answered, and the answer could not be used for this text."""
 
 
+@dataclass
+class _ExtractState:
+    """Mutable counters and context for one `extract_pending` pass (replaces 5 nonlocals)."""
+
+    ctx: Context
+    cfg: LlmConfig
+    label: str
+    dry_run: bool
+    proposed: int = 0
+    rejected: int = 0
+    errors: int = 0
+    known: int = 0
+    linked: int = 0
+    withdrawn: int = 0
+    last_error: str = ""
+    texts: list[str] = dataclasses.field(default_factory=list)
+    seen: set[str] = dataclasses.field(default_factory=set)
+    left_out: int = 0
+    read: int = 0
+    unanswered: int = 0
+    unreachable: bool = False
+
+
+def _select_readings(
+    ctx: Context, *, limit: int, documents: bool, retry_failed: bool
+) -> tuple[list[_Reading], int]:
+    """The texts this pass will read, plus the `left_out` count for the report."""
+    if retry_failed:
+        left_out = 0
+    elif documents:
+        left_out = _notes_left_out(ctx, MAX_READ_FAILURES)
+    else:
+        left_out = episodes.left_out(ctx, MAX_READ_FAILURES)
+    max_failures = None if retry_failed else MAX_READ_FAILURES
+    if documents:
+        return _note_readings(ctx, limit, max_failures), left_out
+    return _episode_readings(ctx, limit, max_failures), left_out
+
+
+def _process_extracted_item(
+    state: _ExtractState,
+    reading: _Reading,
+    item: Any,
+    links: dict[int, list[tuple[str, str]]],
+    stated: set[str],
+    index: int,
+    *,
+    kept: int,
+) -> bool:
+    """Decide what one model item counts as; True when it was kept (counts toward the cap)."""
+    ctx, label, dry_run = state.ctx, state.label, state.dry_run
+    text = item.get("text") if isinstance(item, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_FACT_CHARS:
+        state.rejected += 1
+        return False
+    clean = redact(text).strip()
+    if not numbers(clean) <= stated:
+        state.rejected += 1  # a value the text does not contain was made up
+        return False
+    key = fact_text_key(clean)
+    if key in state.seen or _is_stored(ctx, key):
+        state.known += 1
+        return False
+    ents = _strings(item.get("entities"))  # pyright: ignore[reportUnknownMemberType]
+    if facts.withdrawn_statement(ctx, clean, tier="business", entities=ents) is not None:
+        state.withdrawn += 1
+        return False
+    if kept >= MAX_FACTS_PER_EPISODE:
+        state.rejected += 1
+        return False
+    kind = item.get("kind")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    item_links = links.get(index, [])
+    if not dry_run:
+        try:
+            res = facts.remember(
+                ctx,
+                clean,
+                keywords=_strings(item.get("keywords")),  # pyright: ignore[reportUnknownMemberType]
+                entities=ents,
+                kind=kind if kind in _KINDS else None,  # pyright: ignore[reportUnknownArgumentType]
+                tier="business",
+                as_proposal=True,
+                episode=reading.episode,
+                mark_episode=False,
+                source={**reading.source, "extracted_by": label},
+                # A relation is reviewed like the fact it rides on: it becomes an
+                # edge only when the proposal is approved.
+                related_to=[t for t, r in item_links if r == "related_to"],
+                part_of=[t for t, r in item_links if r == "part_of"],
+            )
+        except IngatanError:
+            state.rejected += 1
+            return False
+        if res.proposal_id is None:
+            state.withdrawn += 1  # refused as a retracted tombstone under the lock
+            return False
+    state.seen.add(key)
+    state.proposed += 1
+    state.linked += len(item_links)
+    state.texts.append(clean)
+    return True
+
+
+def _read_one(state: _ExtractState, reading: _Reading) -> None:
+    """Let the model read `reading` and process every item of its answer."""
+    ctx, cfg = state.ctx, state.cfg
+    offered = _known_facts(ctx, reading.stated_text)
+    # Outside any transaction: nothing is locked while the model thinks.
+    answer = llm.chat(cfg, prompt.SYSTEM, reading.message + prompt.known_block(offered))
+    try:
+        items = prompt.parse_answer(answer)
+    except ValueError as exc:
+        raise _Unread(f"JSON: {exc}") from exc
+
+    stated = numbers(reading.stated_text)
+    links = _links(prompt.parse_relations(answer), len(items), {fid for fid, _ in offered})
+    kept = 0
+    for index, item in enumerate(items):
+        if _process_extracted_item(state, reading, item, links, stated, index, kept=kept):
+            kept += 1
+    if not state.dry_run:
+        # Mark processed only after all extracted items succeeded.
+        reading.mark_read()
+
+
 def extract_pending(
     ctx: Context,
     *,
@@ -346,136 +471,56 @@ def extract_pending(
     """
     cfg = ctx.scope.llm
     llm.ensure_configured(cfg)
-    label = llm.model_label(cfg)
-    proposed = rejected = errors = known = linked = withdrawn = 0
-    last_error = ""
-    texts: list[str] = []
-    seen = _known_keys(ctx)
-    max_failures = None if retry_failed else MAX_READ_FAILURES
-    if retry_failed:
-        left_out = 0
-    elif documents:
-        left_out = _notes_left_out(ctx, MAX_READ_FAILURES)
-    else:
-        left_out = episodes.left_out(ctx, MAX_READ_FAILURES)
-    if documents:
-        readings = _note_readings(ctx, limit, max_failures)
-    else:
-        readings = _episode_readings(ctx, limit, max_failures)
+    readings, left_out = _select_readings(
+        ctx, limit=limit, documents=documents, retry_failed=retry_failed
+    )
+    state = _ExtractState(ctx=ctx, cfg=cfg, label=llm.model_label(cfg), dry_run=dry_run)
+    state.seen = _known_keys(ctx)
+    state.left_out = left_out
 
-    def read_one(reading: _Reading) -> None:
-        nonlocal proposed, rejected, known, linked, withdrawn
-        offered = _known_facts(ctx, reading.stated_text)
-        # Outside any transaction: nothing is locked while the model thinks.
-        answer = llm.chat(cfg, prompt.SYSTEM, reading.message + prompt.known_block(offered))
-        try:
-            items = prompt.parse_answer(answer)
-        except ValueError as exc:
-            raise _Unread(f"JSON: {exc}") from exc
-
-        stated = numbers(reading.stated_text)
-        links = _links(prompt.parse_relations(answer), len(items), {fid for fid, _ in offered})
-        kept = 0
-        for index, item in enumerate(items):
-            text = item.get("text") if isinstance(item, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-            if not isinstance(text, str) or not text.strip() or len(text) > MAX_FACT_CHARS:
-                rejected += 1
-                continue
-            clean = redact(text).strip()
-            if not numbers(clean) <= stated:
-                rejected += 1  # a value the text does not contain was made up
-                continue
-            key = fact_text_key(clean)
-            if key in seen or _is_stored(ctx, key):
-                known += 1
-                continue
-            ents = _strings(item.get("entities"))  # pyright: ignore[reportUnknownMemberType]
-            if facts.withdrawn_statement(ctx, clean, tier="business", entities=ents) is not None:
-                withdrawn += 1
-                continue
-            if kept >= MAX_FACTS_PER_EPISODE:
-                rejected += 1
-                continue
-            kind = item.get("kind")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-            item_links = links.get(index, [])
-            if not dry_run:
-                try:
-                    res = facts.remember(
-                        ctx,
-                        clean,
-                        keywords=_strings(item.get("keywords")),  # pyright: ignore[reportUnknownMemberType]
-                        entities=ents,
-                        kind=kind if kind in _KINDS else None,  # pyright: ignore[reportUnknownArgumentType]
-                        tier="business",
-                        as_proposal=True,
-                        episode=reading.episode,
-                        mark_episode=False,
-                        source={**reading.source, "extracted_by": label},
-                        # A relation is reviewed like the fact it rides on: it becomes an
-                        # edge only when the proposal is approved.
-                        related_to=[t for t, r in item_links if r == "related_to"],
-                        part_of=[t for t, r in item_links if r == "part_of"],
-                    )
-                except IngatanError:
-                    rejected += 1
-                    continue
-                if res.proposal_id is None:
-                    withdrawn += 1  # refused as a retracted tombstone under the lock
-                    continue
-            seen.add(key)
-            kept += 1
-            proposed += 1
-            linked += len(item_links)
-            texts.append(clean)
-        if not dry_run:
-            # Mark processed only after all extracted items succeeded.
-            reading.mark_read()
-
-    read = unanswered = 0
-    unreachable = False
     for reading in readings:
-        read += 1
+        state.read += 1
         try:
-            read_one(reading)
-            unanswered = 0
+            _read_one(state, reading)
+            state.unanswered = 0
             continue
         except (llm.Unreachable, llm.TimedOut) as exc:
-            errors += 1
-            last_error = exc.message
+            state.errors += 1
+            state.last_error = exc.message
             # A timeout may be the text's doing: counted, so that a text too long for the
             # model is left out in the end. A model that could not be reached says nothing
             # about this text.
             if isinstance(exc, llm.TimedOut) and not dry_run:
                 with contextlib.suppress(sqlite3.Error, IngatanError):
                     reading.mark_failed()
-            unanswered += 1
-            if unanswered >= MAX_UNREACHABLE:
-                unreachable = True
+            state.unanswered += 1
+            if state.unanswered >= MAX_UNREACHABLE:
+                state.unreachable = True
                 break
             continue
         except (IngatanError, _Unread) as exc:
-            last_error = exc.message if isinstance(exc, IngatanError) else str(exc)
+            state.last_error = exc.message if isinstance(exc, IngatanError) else str(exc)
         except Exception as exc:  # whatever one text does, the next one is still read
-            last_error = f"{type(exc).__name__}: {exc}"
-        errors += 1
-        unanswered = 0
+            state.last_error = f"{type(exc).__name__}: {exc}"
+        state.errors += 1
+        state.unanswered = 0
         if not dry_run:
             # The count is bookkeeping: failing to write it must not end the pass either.
             with contextlib.suppress(sqlite3.Error, IngatanError):
                 reading.mark_failed()
 
     return ExtractReport(
-        episodes_read=0 if documents else read,
-        proposed=proposed,
-        rejected=rejected,
-        errors=errors,
-        known=known,
-        last_error=last_error,
-        texts=tuple(texts),
-        model=label,
-        notes_read=read if documents else 0,
-        relations=linked,
-        left_out=left_out,
-        unreachable=unreachable,
-        withdrawn=withdrawn,
+        episodes_read=0 if documents else state.read,
+        proposed=state.proposed,
+        rejected=state.rejected,
+        errors=state.errors,
+        known=state.known,
+        last_error=state.last_error,
+        texts=tuple(state.texts),
+        model=state.label,
+        notes_read=state.read if documents else 0,
+        relations=state.linked,
+        left_out=state.left_out,
+        unreachable=state.unreachable,
+        withdrawn=state.withdrawn,
     )
