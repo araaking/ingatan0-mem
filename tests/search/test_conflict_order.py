@@ -96,8 +96,7 @@ def test_the_newer_fact_just_beyond_limit_five_is_promoted(
         insert_fact(
             ctx.business,
             text=(
-                "Ongkir surabaya: ongkir surabaya ongkir surabaya ongkir surabaya "
-                "ongkir surabaya."
+                "Ongkir surabaya: ongkir surabaya ongkir surabaya ongkir surabaya ongkir surabaya."
             ),
             entities=["ongkir", "surabaya"],
             keywords=["ongkir", "surabaya"],

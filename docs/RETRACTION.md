@@ -77,14 +77,15 @@ Before the repeat check that `remember` already makes, and again under the write
 looks for a retracted fact that says the same thing:
 
 - same `text_key` (the text with case, spacing and trailing punctuation ignored),
-- same set of entities, same tier and category,
+- same tier and category (entity tags do not matter: they are indexing metadata, not
+  truth conditions, so an omitted or extra tag cannot resurrect a withdrawn statement),
 - visible to the caller, with the visibility clause every query uses.
 
-That is exactly the test `_find_duplicate` applies to open facts, pointed at retracted ones
-(its `state` argument: `open`, `retracted` or `superseded`). One index lookup, whatever the
-size of the store. `withdrawn_statement(ctx, text, ...)` makes the same lookup for a caller
-that wants to know before it writes: the dry run of `ingatan import`, which counts such a
-record as "retracted before".
+For open facts `_find_duplicate` also requires the exact entity set, so a short generic
+statement tagged to two different products is not deduplicated into one; for retracted
+ones the entity set is not required. `withdrawn_statement(ctx, text, ...)` makes the same
+lookup for a caller that wants to know before it writes: the dry run of `ingatan import`,
+which counts such a record as "retracted before".
 
 If one is found, nothing is saved, as a fact or as a proposal, and the result says so:
 
@@ -148,7 +149,8 @@ the case this catches. An agent that rewords it does not get caught.
 - `retract` closes the fact, sets both columns, resolves its pairs, writes one entry; a
   missing reason is refused; a closed fact cannot be retracted twice.
 - `remember` of the same text is answered and not saved; of a changed value is saved; of the
-  same text with other entities is saved; in another tier is saved.
+  same text with any entities (omitted or extra) is answered and not saved; in another tier
+  is saved.
 - Another agent's retracted private fact blocks nothing and is not mentioned.
 - `undo` of a `retract` reopens the fact and its pairs, and the text can then be remembered
   as a repeat of the open fact.
@@ -205,6 +207,10 @@ Each question had a recommendation, and each recommendation was taken.
 
 ## Built differently
 
+- **Retracted match ignores entities.** The open-fact repeat check requires the exact entity
+  set, but a tombstone is matched on text + tier + category alone: an agent that reads the
+  same wrong source and repeats it with omitted or extra entity tags restates the same
+  falsehood, and is refused the same way.
 - **Time travel.** The design did not say what `recall(as_of=...)` does with a retracted
   fact. It never returns it: a superseded fact was valid until it was replaced, but a
   retracted fact was never true, so it was valid at no moment (`is_valid_sql` adds

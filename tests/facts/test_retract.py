@@ -135,10 +135,23 @@ def test_remember_of_the_same_statement_is_answered_and_not_saved(
 
 
 @pytest.mark.parametrize(
+    "entities",
+    [[], ["kopi susu", "botol"], ["botol"]],
+)
+def test_retracted_statement_is_blocked_even_with_different_or_empty_entities(
+    ctx: Context, entities: list[str]
+) -> None:
+    wrong = rem(ctx)
+    facts.retract(ctx, wrong, REASON)
+    result = facts.remember(ctx, WRONG, tier="business", entities=entities, keywords=["harga"])
+    assert result.fact_id is None and result.proposal_id is None
+    assert result.similar[0]["id"] == wrong
+
+
+@pytest.mark.parametrize(
     "change",
     [
         {"text": RIGHT},
-        {"entities": ["kopi susu", "botol"]},
         {"tier": "agent"},
         {"tier": "global"},
         {"category": "rule"},
