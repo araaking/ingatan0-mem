@@ -36,7 +36,7 @@ from ingatan.scope import (
     open_context,
     open_context_with_retry,
 )
-from ingatan.search import unload_local_models
+from ingatan.search import clear_caches, drop_connection_caches, unload_local_models
 from ingatan.search.local import limit_math_threads
 from ingatan.tokens import TokenStore
 
@@ -171,6 +171,7 @@ class HTTPApp:
             sweep.cancel()
             await asyncio.gather(sweep, return_exceptions=True)
             backfill.stop_worker()
+            clear_caches()
             self._lock = None
             servers = list(self._servers.values())
             self._servers.clear()
@@ -204,6 +205,8 @@ class HTTPApp:
         # thread holds (a slow remote embedding, say). Off the event loop, so that wait does
         # not stop every other request of every scope.
         await asyncio.to_thread(server.context.close)
+        drop_connection_caches(server.context.business)
+        drop_connection_caches(server.context.glob)
 
     async def _get_or_start(self, scope: Scope, *, acquire: bool) -> _ScopeServer:
         key = (scope.business, scope.agent)

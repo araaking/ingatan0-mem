@@ -33,6 +33,8 @@ __all__ = [
     "FactHit",
     "NoteHit",
     "RecallResult",
+    "clear_caches",
+    "drop_connection_caches",
     "is_valid_sql",
     "open_conflict_ids",
     "recall",
@@ -1119,6 +1121,28 @@ _generic_cache: OrderedDict[
 ] = OrderedDict()
 # Rows `_touch` changed, per connection (the connection is kept so its id is not reused).
 _usage_writes: OrderedDict[int, tuple[sqlite3.Connection, int]] = OrderedDict()
+
+
+def drop_connection_caches(conn: sqlite3.Connection) -> None:
+    """Forget every cache entry that pins `conn` (call when a context is closed).
+
+    Long-lived HTTP processes open and close many contexts; without an explicit drop the
+    caches keep closed connections alive until evicted by newer entries.
+    """
+    with _cache_lock:
+        entry = _usage_writes.get(id(conn))
+        if entry is not None and entry[0] is conn:
+            _usage_writes.pop(id(conn), None)
+        for key in list(_generic_cache):
+            if conn in _generic_cache[key][0]:
+                _generic_cache.pop(key, None)
+
+
+def clear_caches() -> None:
+    """Drop both caches (call on server shutdown)."""
+    with _cache_lock:
+        _generic_cache.clear()
+        _usage_writes.clear()
 
 
 def _note_usage_writes(conn: sqlite3.Connection, rows: int) -> None:

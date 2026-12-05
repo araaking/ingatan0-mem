@@ -698,3 +698,29 @@ def test_related_never_includes_a_closed_or_invisible_fact(
     newer = rem(ctx, "Kaos sablon sekarang dicetak oleh toko-c.", ["cetak"], tier="business")
     facts.supersede(ctx, printer, newer)
     assert related_ids(ctx, "pesanan besar minggu ini") == []
+
+
+def test_drop_connection_caches_and_clear_caches_evict_closed_contexts(
+    make_ctx: Any, insert_fact: Any
+) -> None:
+    from ingatan import search
+    from ingatan.search import core
+
+    ctx = make_ctx()
+    for n in range(12):
+        insert_fact(
+            ctx.business,
+            text=f"Catatan gudang nomor {n} tentang rak {n % 7}.",
+            entities=["gudang"],
+            keywords=["gudang"],
+        )
+    search.recall(ctx, "gudang rak", touch=True)
+    assert core._generic_cache or core._usage_writes
+    search.drop_connection_caches(ctx.business)
+    search.drop_connection_caches(ctx.glob)
+    assert not any(ctx.business in conns for conns, _generic in core._generic_cache.values())
+    assert not any(entry[0] in (ctx.business, ctx.glob) for entry in core._usage_writes.values())
+    ctx.close()
+    search.clear_caches()
+    assert len(core._generic_cache) == 0
+    assert len(core._usage_writes) == 0

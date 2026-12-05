@@ -34,7 +34,12 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> None:
 
     A `business` or `global` fact needs `by_user=True` (the CLI); an agent gets `ScopeError`.
     Facts that pointed at this one through `superseded_by` stay closed (OQ-17).
+
+    A `global` fact can be forgotten here but linked elsewhere: its `edges`/`conflicts`
+    references in OTHER businesses' files are deliberately not touched (strict single-
+    business isolation — see docs/ARCHITECTURE.md: only fact ids, no content, so no leak).
     """
+
     found = find_fact(ctx, fact_id)
     if found is None:
         raise NotFoundError(f"No fact {fact_id}.")
