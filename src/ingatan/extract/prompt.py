@@ -48,10 +48,17 @@ object, where "fact" is the position of your fact in "facts", counted from 0, an
 """
 
 
-def user_message(user_text: str, assistant_text: str) -> str:
+CORRECTION_HINT = (
+    "Note: the user corrected something here; check whether a stored fact must be "
+    "superseded or retracted."
+)
+
+
+def user_message(user_text: str, assistant_text: str, *, signal: str | None = None) -> str:
     """The exchange, fenced so that it cannot be mistaken for part of the request."""
+    prefix = f"{CORRECTION_HINT}\n\n" if signal == "correction" else ""
     return (
-        "THE USER SAID:\n<<<\n"
+        f"{prefix}THE USER SAID:\n<<<\n"
         f"{user_text}\n"
         ">>>\n\nTHE ASSISTANT ANSWERED:\n<<<\n"
         f"{assistant_text}\n"

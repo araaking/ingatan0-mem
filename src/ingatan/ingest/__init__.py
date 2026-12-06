@@ -18,6 +18,7 @@ import re
 import sqlite3
 import stat
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -123,12 +124,17 @@ def _files(target: Path) -> tuple[list[Path], list[Skipped]]:
     return sorted(found), outside
 
 
-def _read(file: Path) -> bytes | str:
-    """The bytes of a regular file of at most `MAX_INGEST_BYTES`, or why it is skipped.
+def _read(file: Path, *, max_bytes: int = MAX_INGEST_BYTES) -> bytes | str:
+    """The bytes of a regular file of at most `max_bytes`, or why it is skipped.
 
     Opened without blocking and checked on the open handle: a FIFO or a device named
     `*.md` is never read from, and a file that grows after the check is still cut off.
     """
+    too_large = (
+        _TOO_LARGE
+        if max_bytes == MAX_INGEST_BYTES
+        else f"too large (over {max_bytes // 1024} KiB, skipped)"
+    )
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(file, flags)
@@ -139,17 +145,23 @@ def _read(file: Path) -> bytes | str:
             info = os.fstat(handle.fileno())
             if not stat.S_ISREG(info.st_mode):
                 return "not a regular file"
-            if info.st_size > MAX_INGEST_BYTES:
-                return _TOO_LARGE
-            raw = handle.read(MAX_INGEST_BYTES + 1)
+            if info.st_size > max_bytes:
+                return too_large
+            raw = handle.read(max_bytes + 1)
     except OSError as exc:
         return f"cannot read: {exc.strerror or exc}"
-    if len(raw) > MAX_INGEST_BYTES:
-        return _TOO_LARGE
+    if len(raw) > max_bytes:
+        return too_large
     return raw
 
 
-def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
+def ingest_path(
+    ctx: Context,
+    path: str | Path,
+    *,
+    max_bytes: int = MAX_INGEST_BYTES,
+    preprocess: Callable[[str, str], str] | None = None,
+) -> IngestReport:
     """Ingest one Markdown file, or every `.md` file under a folder (sorted order)."""
     target = Path(path).expanduser()
     if not target.exists():
@@ -162,7 +174,7 @@ def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
             break
         files += 1
         stored = file.resolve().as_posix()
-        raw = _read(file)
+        raw = _read(file, max_bytes=max_bytes)
         if isinstance(raw, str):
             skipped.append(Skipped(stored, raw))
             continue
@@ -171,6 +183,8 @@ def ingest_path(ctx: Context, path: str | Path) -> IngestReport:
         except UnicodeDecodeError:
             skipped.append(Skipped(stored, "not valid UTF-8"))
             continue
+        if preprocess is not None:
+            content = preprocess(content, file.name)
         digest = hashlib.sha256(raw).hexdigest()
         hashes = {
             r["file_hash"]

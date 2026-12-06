@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from ingatan import facts, proposals, search, timeutil
+from ingatan import episodes, facts, ingest, proposals, search, timeutil
 from ingatan.facts import backfill
 from ingatan.scope import Context, EmbeddingConfig, Scope, open_context
 
@@ -42,6 +42,7 @@ class Hit:
 class Remembered:
     fact_id: str | None
     proposal_id: str | None
+    message: str = ""
 
 
 @dataclass(frozen=True)
@@ -121,17 +122,20 @@ class InProcessDriver:
         home: Path,
         *,
         token_budget: int = 1000,
+        max_pinned: int = 20,
         require_approval: bool = False,
         embeddings: EmbeddingConfig | None = None,
     ) -> None:
         self.home = home
         self.token_budget = token_budget
+        self.max_pinned = max_pinned
         self.require_approval = require_approval
         self.embeddings = embeddings if embeddings is not None else EmbeddingConfig()
         self._contexts: dict[Actor, Context] = {}
         # The related facts the last `recall` returned beside its hits. The runner reads
         # this: they reach the caller like any result and are judged the same way.
         self.last_related: list[Hit] = []
+        self.last_notes: list[str] = []
 
     # -- plumbing ---------------------------------------------------------
 
@@ -147,6 +151,7 @@ class InProcessDriver:
                 agent=actor.agent,
                 home=self.home,
                 token_budget=self.token_budget,
+                max_pinned=self.max_pinned,
                 require_approval=self.require_approval,
                 embeddings=self.embeddings,
             )
@@ -171,7 +176,18 @@ class InProcessDriver:
         kind: str | None,
         review_after: str | None,
         category: str = "fact",
+        pinned: bool = False,
+        derived_from: list[str] | None = None,
+        slot: str | None = None,
+        episode: int | None = None,
     ) -> Remembered:
+        extra: dict[str, object] = {}
+        if derived_from is not None:
+            extra["derived_from"] = derived_from
+        if slot is not None:
+            extra["slot"] = slot
+        if episode is not None:
+            extra["episode"] = episode
         result = facts.remember(
             self.ctx(actor),
             text,
@@ -181,12 +197,14 @@ class InProcessDriver:
             kind=kind,
             review_after=review_after,
             category=category,
+            pinned=pinned,
+            **extra,  # type: ignore[arg-type]
         )
         if self.embeddings_enabled and self.embeddings.defer:
             # A server's background worker does this a moment after `remember` returns.
             # The harness has no worker, and its next step must see what a user would.
             backfill.fill_pending(self.ctx(actor))
-        return Remembered(result.fact_id, result.proposal_id)
+        return Remembered(result.fact_id, result.proposal_id, result.message)
 
     def supersede(self, actor: Actor, old_id: str, new_id: str) -> str | None:
         result = facts.supersede(self.ctx(actor), old_id, new_id)
@@ -213,22 +231,79 @@ class InProcessDriver:
         )
 
     def recall_in_category(
-        self, actor: Actor, query: str, *, limit: int, include_closed: bool, category: str | None
+        self,
+        actor: Actor,
+        query: str,
+        *,
+        limit: int,
+        include_closed: bool,
+        category: str | None,
+        between: tuple[str, str] | None = None,
     ) -> list[Hit]:
         """`recall` with its category filter. Optional for a driver: the runner calls it only
         for a step that sets `category`, and fails that step when the driver lacks it."""
+        extra: dict[str, object] = {}
+        if between is not None:
+            extra["between"] = between
         result = search.recall(
             self.ctx(actor),
             query,
             limit=limit,
             include_closed=include_closed,
             category=category,
+            **extra,  # type: ignore[arg-type]
         )
         self.last_related = [Hit(h.id, h.text, h.status, h.tier) for h in result.related]
+        self.last_notes = [n.text for n in result.notes]
         return [Hit(h.id, h.text, h.status, h.tier) for h in result.facts]
 
     def link(self, actor: Actor, src_id: str, dst_id: str, relation: str) -> None:
         facts.link_facts(self.ctx(actor), src_id, dst_id, relation=relation)
+
+    def ingest_doc(self, actor: Actor, rel_path: str, content: str) -> None:
+        docs_dir = self.home / "_eval_docs"
+        target = docs_dir / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        ingest.ingest_path(self.ctx(actor), target)
+
+    def add_alias(self, actor: Actor, term: str, expands_to: list[str]) -> None:
+        for canonical in expands_to:
+            search.add_alias(self.ctx(actor), term, canonical)
+
+    def set_pinned(self, actor: Actor, fact_id: str, pinned: bool) -> None:
+        facts.set_pinned(self.ctx(actor), fact_id, pinned)
+
+    def capture_turn(
+        self, actor: Actor, user: str, assistant: str, *, session: str | None = None
+    ) -> int:
+        return episodes.record(self.ctx(actor), user, assistant, session=session)
+
+    def pending_episodes(self, actor: Actor, limit: int = 10) -> list[episodes.Episode]:
+        return episodes.pending(self.ctx(actor), limit)
+
+    def rate_fact(
+        self,
+        actor: Actor,
+        fact_id: str,
+        outcome: str,
+        *,
+        reason: str = "",
+        session: str | None = None,
+    ) -> None:
+        rate_fn = getattr(facts, "rate", None)
+        if rate_fn is None:
+            raise RuntimeError("facts.rate is not available yet")
+        rate_fn(self.ctx(actor), fact_id, outcome, reason=reason, session=session)
+
+    def consolidate_action(self, actor: Actor, action: str, pass_id: int | None = None) -> object:
+        mod = importlib.import_module("ingatan.facts.consolidate")
+        if action == "due":
+            return mod.is_due(self.ctx(actor))
+        if action == "done":
+            assert pass_id is not None
+            return mod.finish_pass(self.ctx(actor), pass_id)
+        return mod.start_pass(self.ctx(actor))
 
     def brief(self, actor: Actor) -> BriefResult:
         try:

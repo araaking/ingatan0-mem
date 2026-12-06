@@ -46,6 +46,7 @@ def test_a_healthy_setup_passes_every_check_and_exits_zero(invoke: Invoke, healt
         "database global",
         "data folder",
         "tokens",
+        "capture",
     }
     assert "0 HTTP access token(s)" in result.stdout
     assert "All checks passed." in result.stdout
@@ -571,3 +572,15 @@ def test_gc_handles_errors_cleanly_and_skips_prompt_when_nothing_to_clean(
     )
     assert removed.exit_code == 0, removed.output
     assert "Removed 1 orphan edge(s) and 0 orphan conflict(s)." in removed.stdout
+
+
+def test_doctor_does_not_import_integrations_directly() -> None:
+    """`integrations` sits after `cli` in the module layering; doctor reaches it lazily."""
+    import ast
+
+    tree = ast.parse(Path(doctor_module.__file__).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            assert not node.module.startswith("ingatan.integrations"), node.module
+        elif isinstance(node, ast.Import):
+            assert not any(a.name.startswith("ingatan.integrations") for a in node.names)

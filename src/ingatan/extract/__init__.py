@@ -258,7 +258,9 @@ def _episode_readings(ctx: Context, limit: int, max_failures: int | None) -> lis
                 # Redacted once more: an episode written by an older version or another
                 # tool may hold what today's patterns would catch.
                 message=prompt.user_message(
-                    redact(episode.user_text), redact(episode.assistant_text)
+                    redact(episode.user_text),
+                    redact(episode.assistant_text),
+                    signal=episode.signal,
                 ),
                 stated_text=f"{episode.user_text}\n{episode.assistant_text}",
                 source={"session": episode.session},

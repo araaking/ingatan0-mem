@@ -13,9 +13,11 @@ from ingatan import audit, timeutil
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.redact import redact
+from ingatan.redact.tags import strip_blocks
 from ingatan.scope import Context, Scope, data_home, open_context, resolve_scope
 
 __all__ = [
+    "CORRECTION_SIGNAL",
     "MAX_OFFER",
     "MAX_OFFERS_PER_EPISODE",
     "REDACT_MARGIN",
@@ -25,6 +27,7 @@ __all__ = [
     "Episode",
     "capture",
     "count_failure",
+    "detect_signal",
     "find",
     "forget",
     "left_out",
@@ -47,6 +50,43 @@ MAX_OFFER = 3
 MAX_OFFERS_PER_EPISODE = 3
 
 ERROR_LOG_NAME = "capture-errors.log"
+CORRECTION_SIGNAL = "correction"
+
+# Anchored Indonesian & English user-correction patterns (F9). Favours missing a correction
+# over inventing one: phrases like "salah satu", "tidak salah", and "kalau tidak salah"
+# cannot match.
+_CORRECTION_RE = re.compile(
+    r"(?:^|[.!?\n]\s*)"
+    r"(?:(?:tidak|enggak|nggak|gak|no|nope|wait|eh|maaf|sorry)[,!]?\s+)?"
+    r"("
+    r"bukan\s+begitu\b|bukan\s+gitu\b|bukan\s+itu\b|"
+    r"itu\s+salah\b|salah\s+itu\b|"
+    r"keliru\b|ralat\b|"
+    r"maksud\s+saya\b|maksudku\b|"
+    r"yang\s+benar\b|yang\s+bener\b|"
+    r"that(?:'s|’s|\s+is)\s+wrong\b|you(?:'re|’re|\s+are)\s+wrong\b|"
+    r"no,\s+i\s+meant\b|i\s+meant\b|"
+    r"actually(?:,\s*|\s+)it(?:'s|’s|\s+is)\b|"
+    r"correction\s*:"
+    r")",
+    re.IGNORECASE,
+)
+_FALSE_CORRECTION_RE = re.compile(
+    r"\b(?:tidak\s+keliru|bukan\s+keliru|tak\s+keliru|kalau\s+tidak\s+salah|jika\s+tidak\s+salah)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_signal(user_text: str) -> str | None:
+    """Return `'correction'` when `user_text` clearly starts a sentence correcting something."""
+    text = (user_text or "").strip()
+    if not text:
+        return None
+    if _FALSE_CORRECTION_RE.search(text):
+        return None
+    if _CORRECTION_RE.search(text):
+        return CORRECTION_SIGNAL
+    return None
 
 
 @dataclass(frozen=True)
@@ -60,9 +100,11 @@ class Episode:
     status: str
     offered: int
     processed_at: str | None
+    signal: str | None = None
 
 
 def _episode(row: sqlite3.Row) -> Episode:
+    keys = row.keys()
     return Episode(
         id=row["id"],
         agent=row["agent"],
@@ -73,29 +115,39 @@ def _episode(row: sqlite3.Row) -> Episode:
         status=row["status"],
         offered=row["offered"],
         processed_at=row["processed_at"],
+        signal=row["signal"] if "signal" in keys else None,
     )
 
 
 def _clean(text: str, limit: int = TRUNCATE_AT) -> str:
-    # Redact before cutting: a cut in the middle of a key would hide it from the patterns.
-    # Only the part that can be kept, plus a margin, is redacted at all.
-    return redact(text[: limit + REDACT_MARGIN])[:limit]
+    # Strip private/injected blocks first, then redact before cutting: a cut in the middle of
+    # a key would hide it from the patterns. Only the part that can be kept, plus a margin,
+    # is redacted at all.
+    stripped, _ = strip_blocks(text)
+    return redact(stripped[: limit + REDACT_MARGIN])[:limit]
 
 
 def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | None = None) -> int:
     """Store one turn for the calling agent and return its id. Raises on any failure."""
-    if not user_text.strip() and not assistant_text.strip():
+    stripped_user, user_had_blocks = strip_blocks(user_text)
+    stripped_assistant, _ = strip_blocks(assistant_text)
+    if user_had_blocks and not stripped_user.strip():
+        raise ValidationError("The user message is empty after removing private or context blocks.")
+    if not stripped_user.strip() and not stripped_assistant.strip():
         raise ValidationError("Both messages are empty; there is nothing to record.")
+    signal = detect_signal(stripped_user)
     with transaction(ctx.business):
         cursor = ctx.business.execute(
-            "INSERT INTO episodes (agent, session, user_text, assistant_text, created_at, status) "
-            "VALUES (?, ?, ?, ?, ?, 'pending')",
+            "INSERT INTO episodes "
+            "(agent, session, user_text, assistant_text, created_at, status, signal) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
             (
                 ctx.scope.agent,
                 None if session is None else _clean(session, SESSION_MAX),
-                _clean(user_text),
-                _clean(assistant_text),
+                redact(stripped_user[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
+                redact(stripped_assistant[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
                 timeutil.iso(timeutil.now()),
+                signal,
             ),
         )
     assert cursor.lastrowid is not None
@@ -126,6 +178,12 @@ def capture(
     session: str | None = None,
 ) -> bool:
     """Record a turn without ever raising. Returns False (and logs) on any failure."""
+    stripped_user, user_had_blocks = strip_blocks(user_text)
+    stripped_assistant, _ = strip_blocks(assistant_text)
+    # A turn whose user text is empty after stripping private/context blocks is silently skipped
+    # without touching the database or logging an error.
+    if user_had_blocks and not stripped_user.strip():
+        return False
     home: Path | None = None
     try:
         scope = (
@@ -134,9 +192,11 @@ def capture(
             else resolve_scope(report_project_choice=False)
         )
         home = scope.home
+        if getattr(scope, "read_only", False):
+            return False
         ctx = open_context(scope)
         try:
-            record(ctx, user_text, assistant_text, session=session)
+            record(ctx, stripped_user, stripped_assistant, session=session)
         finally:
             ctx.close()
         return True
@@ -154,7 +214,8 @@ def offer(ctx: Context, limit: int = MAX_OFFER) -> list[Episode]:
     now = timeutil.iso(timeutil.now())
     with transaction(ctx.business):
         rows = ctx.business.execute(
-            "SELECT * FROM episodes WHERE agent = ? AND status = 'pending' ORDER BY id ASC LIMIT ?",
+            "SELECT * FROM episodes WHERE agent = ? AND status = 'pending' "
+            "ORDER BY CASE WHEN signal = 'correction' THEN 0 ELSE 1 END, id ASC LIMIT ?",
             (ctx.scope.agent, max(limit, 0)),
         ).fetchall()
         offered: list[Episode] = []
@@ -185,7 +246,8 @@ def pending(ctx: Context, limit: int, *, max_failures: int | None = None) -> lis
     """
     rows = ctx.business.execute(
         "SELECT * FROM episodes WHERE agent = :agent AND status = 'pending' "
-        "AND (:max IS NULL OR extract_failures < :max) ORDER BY id ASC LIMIT :limit",
+        "AND (:max IS NULL OR extract_failures < :max) "
+        "ORDER BY CASE WHEN signal = 'correction' THEN 0 ELSE 1 END, id ASC LIMIT :limit",
         {"agent": ctx.scope.agent, "max": max_failures, "limit": max(limit, 0)},
     ).fetchall()
     return [_episode(row) for row in rows]

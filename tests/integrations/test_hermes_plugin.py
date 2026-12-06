@@ -143,8 +143,9 @@ def test_system_prompt_block_is_the_brief_and_built_once(
 
     monkeypatch.setattr("ingatan.brief.build", fake_build, raising=False)
     provider = started(agent_context="primary")
-    assert provider.system_prompt_block() == "# Ingatan brief: tokoku / hermes"
-    assert provider.system_prompt_block(extra=1) == "# Ingatan brief: tokoku / hermes"
+    expected = "<ingatan-context>\n# Ingatan brief: tokoku / hermes\n</ingatan-context>"
+    assert provider.system_prompt_block() == expected
+    assert provider.system_prompt_block(extra=1) == expected
     assert calls == [("hermes", True)]
     provider.on_session_switch("sess-2")
     provider.system_prompt_block()
@@ -162,7 +163,7 @@ def test_no_digest_offer_for_subagents_and_resumed_sessions(
         return "brief"
 
     monkeypatch.setattr("ingatan.brief.build", fake_build, raising=False)
-    assert started(**kwargs).system_prompt_block() == "brief"
+    assert started(**kwargs).system_prompt_block() == "<ingatan-context>\nbrief\n</ingatan-context>"
     assert flags == [False]
 
 
@@ -343,8 +344,8 @@ def test_pre_compress_needs_a_transcript(make_ctx: Any, monkeypatch: pytest.Monk
     monkeypatch.setattr("ingatan.brief.build", fake_build, raising=False)
     provider = started(agent_context="primary")
     assert provider.on_pre_compress([]) == ""
-    assert (
-        provider.on_pre_compress([{"role": "user", "content": "halo"}]) == "brief untuk ringkasan"
+    assert provider.on_pre_compress([{"role": "user", "content": "halo"}]) == (
+        "<ingatan-context>\nbrief untuk ringkasan\n</ingatan-context>"
     )
 
 

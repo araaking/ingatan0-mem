@@ -77,6 +77,13 @@ def fact_dict(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any]:
     data: Any = row
     keys = data.keys()
     out: dict[str, Any] = {k: data[k] for k in keys if k not in _INTERNAL_COLUMNS}
+    # Omit default/empty optional extension columns so audit entries stay compact.
+    if out.get("basis") == "stated":
+        out.pop("basis", None)
+    if out.get("sources_changed_at") is None:
+        out.pop("sources_changed_at", None)
+    if out.get("slot") is None:
+        out.pop("slot", None)
     out["entities"] = loads_list(out["entities"])
     out["keywords"] = loads_list(out["keywords"])
     out["source"] = loads_dict(out["source"])
@@ -181,3 +188,49 @@ def reload_open(conn: sqlite3.Connection, fact_id: str, what: str = "Fact") -> s
     if is_closed(row):
         raise ValidationError(f"{what} {fact_id} is already closed (superseded or expired).")
     return row
+
+
+def mark_derived_sources_changed(
+    ctx: Context, source_id: str, now: str
+) -> tuple[list[str], list[str]]:
+    """Mark every direct open dependant (`src_id --derived_from--> source_id`) with
+    `sources_changed_at = now` (if not already marked).
+
+    Returns `(all_marked_ids, visible_dependant_ids)` where `all_marked_ids` is what was
+    newly stamped (for `undo`) and `visible_dependant_ids` is every direct open dependant
+    the caller is allowed to see (for replies).
+    """
+    rows = ctx.business.execute(
+        "SELECT src_id FROM edges WHERE dst_id = ? AND relation = 'derived_from' ORDER BY id ASC",
+        (source_id,),
+    ).fetchall()
+    if not rows:
+        return [], []
+    marked: list[str] = []
+    visible: list[str] = []
+    seen: set[str] = set()
+    for edge in rows:
+        dep_id = str(edge["src_id"])
+        if dep_id in seen:
+            continue
+        seen.add(dep_id)
+        for conn in ctx.connections():
+            fact = conn.execute("SELECT * FROM facts WHERE id = ?", (dep_id,)).fetchone()
+            if fact is None:
+                continue
+            if is_closed(fact):
+                break
+            if fact["sources_changed_at"] is None:
+                conn.execute("UPDATE facts SET sources_changed_at = ? WHERE id = ?", (now, dep_id))
+                marked.append(dep_id)
+            can_see = (
+                conn.execute(
+                    f"SELECT 1 FROM facts WHERE id = :id AND {ctx.visible_sql(conn)}",
+                    {"id": dep_id, **ctx.params},
+                ).fetchone()
+                is not None
+            )
+            if can_see:
+                visible.append(dep_id)
+            break
+    return marked, visible

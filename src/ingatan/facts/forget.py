@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from ingatan import audit, timeutil
 from ingatan.db import fact_text_key, normalize_fact_text, transaction
 from ingatan.errors import IngatanError, NotFoundError, ScopeError
-from ingatan.facts._util import now_iso
+from ingatan.facts._util import mark_derived_sources_changed, now_iso
 from ingatan.scope import Context, find_fact
 from ingatan.search import is_valid_sql
 
@@ -38,9 +38,11 @@ class ForgetResult:
     `same_text_facts`: ids of open facts the caller can see that say the same thing as the
     forgotten one (for example the private original of a promoted copy). The statement
     still exists under those ids; forget removes one fact, not every copy of its words.
+    `derived_facts`: ids of visible open facts derived from this one (marked 'check first').
     """
 
     same_text_facts: tuple[str, ...] = ()
+    derived_facts: tuple[str, ...] = ()
 
 
 def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult:
@@ -76,6 +78,7 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
     # A user's forget clears every agent's same-text proposals; an agent only its own.
     twin_agent = None if by_user else ctx.scope.agent
     dirty: list[sqlite3.Connection] = []
+    visible_derived: list[str] = []
     # One atomic unit over both files, business first (the repo's lock order): a lock
     # timeout anywhere rolls everything back, so the fact is never left alive without its
     # edges, pairs or episode while its proposals are already closed. The purge below must
@@ -84,6 +87,7 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
         for other in ctx.connections():
             if other is not conn and _scrub_proposals(other, fact_id, normalized, twin_agent):
                 dirty.append(other)
+        _, visible_derived = mark_derived_sources_changed(ctx, fact_id, now_iso())
         ctx.business.execute(
             "DELETE FROM conflicts WHERE fact_a = ? OR fact_b = ?", (fact_id, fact_id)
         )
@@ -92,6 +96,8 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
         _delete_episodes_by_text(ctx, row, by_user)
         _scrub_proposals(conn, fact_id, normalized, twin_agent)
         audit.scrub(conn, fact_id)
+        conn.execute("DELETE FROM fact_dates WHERE fact_seq = ?", (int(row["seq"]),))
+        conn.execute("DELETE FROM fact_feedback WHERE fact_id = ?", (fact_id,))
         conn.execute("DELETE FROM fact_embeddings WHERE fact_id = ?", (fact_id,))
         conn.execute("DELETE FROM embed_queue WHERE fact_id = ?", (fact_id,))
         conn.execute("DELETE FROM facts WHERE id = ?", (fact_id,))
@@ -112,7 +118,7 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
     if ctx.business not in dirty:
         dirty.append(ctx.business)
     _purge_all(dirty)
-    return ForgetResult(same_text_facts=remaining)
+    return ForgetResult(same_text_facts=remaining, derived_facts=tuple(visible_derived))
 
 
 def _same_text_facts(ctx: Context, text: str, fact_id: str) -> tuple[str, ...]:

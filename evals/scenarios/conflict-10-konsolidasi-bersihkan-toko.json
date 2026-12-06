@@ -1,0 +1,83 @@
+{
+  "id": "conflict-10-konsolidasi-bersihkan-toko",
+  "title": "Pass konsolidasi mendeteksi konflik, slot ganda, dan grup entitas lalu merapikannya dengan fakta turunan",
+  "category": "conflict",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "s1",
+      "text": "Harga paket B adalah Rp 40.000.",
+      "keywords": ["harga", "paket"],
+      "tier": "business",
+      "slot": "harga:paket-b"
+    },
+    {
+      "op": "remember",
+      "key": "s2",
+      "text": "Harga paket B naik menjadi Rp 45.000.",
+      "keywords": ["harga", "paket"],
+      "tier": "business",
+      "slot": "harga:paket-b"
+    },
+    {
+      "op": "remember",
+      "key": "g1",
+      "text": "Pelanggan Rina suka kopi sangrai medium.",
+      "keywords": ["kopi", "sangrai", "rina"],
+      "entities": ["Rina"],
+      "tier": "business"
+    },
+    {
+      "op": "remember",
+      "key": "g2",
+      "text": "Pelanggan Rina selalu pesan kirim pagi.",
+      "keywords": ["kirim", "pagi", "rina"],
+      "entities": ["Rina"],
+      "tier": "business"
+    },
+    {
+      "op": "remember",
+      "key": "g3",
+      "text": "Pelanggan Rina bayar lewat transfer bank.",
+      "keywords": ["bayar", "transfer", "rina"],
+      "entities": ["Rina"],
+      "tier": "business"
+    },
+    {
+      "op": "consolidate",
+      "action": "start",
+      "pass_key": "p1",
+      "expect_conflicts": 1,
+      "expect_twins": 1,
+      "expect_groups": 1
+    },
+    { "op": "supersede", "old": "s1", "new": "s2" },
+    {
+      "op": "remember",
+      "key": "sum",
+      "text": "Profil pelanggan Rina: kopi sangrai medium, kirim pagi, transfer bank.",
+      "keywords": ["profil", "rina", "kopi"],
+      "entities": ["Rina"],
+      "tier": "business",
+      "derived_from": ["g1", "g2", "g3"]
+    },
+    { "op": "consolidate", "action": "done", "pass_key": "p1" },
+    {
+      "op": "recall",
+      "query": "harga paket B",
+      "expect_top5": ["s2"],
+      "expect_absent": ["s1"],
+      "expect_status": { "s2": "valid" }
+    },
+    {
+      "op": "recall",
+      "query": "profil pelanggan Rina",
+      "expect_top5": ["sum"],
+      "expect_status": { "sum": "valid" }
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "id": "usage-03-umpan-balik-fakta",
+  "title": "Dua penilaian 'misleading' menandai fakta sebagai 'check first' tanpa menghapusnya",
+  "category": "usage",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "f1",
+      "text": "Batas kirim paket harian adalah jam 21.00 WIB.",
+      "keywords": ["batas", "kirim", "paket", "harian"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "rate",
+      "key": "f1",
+      "outcome": "misleading",
+      "reason": "kurir sudah tutup jam 17",
+      "session": "s1"
+    },
+    {
+      "op": "rate",
+      "key": "f1",
+      "outcome": "misleading",
+      "reason": "paket tertunda karena ikut jam 21",
+      "session": "s2"
+    },
+    {
+      "op": "recall",
+      "query": "batas kirim paket harian",
+      "expect_top5": ["f1"],
+      "expect_status": { "f1": "check first" }
+    }
+  ]
+}

@@ -1,85 +1,89 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="602" viewBox="0 0 720 602" role="img" aria-label="Eval scenarios per category · Skenario eval per kategori" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="650" viewBox="0 0 720 650" role="img" aria-label="Eval scenarios per category · Skenario eval per kategori" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
 <title>Eval scenarios per category · Skenario eval per kategori</title>
-<rect x="0.5" y="0.5" width="719" height="601" rx="8" fill="#191919" stroke="#30363d"/>
+<rect x="0.5" y="0.5" width="719" height="649" rx="8" fill="#191919" stroke="#30363d"/>
 <text x="24.0" y="34.0" fill="#efefef" font-size="16" font-weight="600">Eval scenarios per category · Skenario eval per kategori</text>
-<text x="24.0" y="54.0" fill="#9c9c9c" font-size="13">67 scenarios (7 from anonymized incidents): 66 pass, 1 skipped</text>
-<text x="24.0" y="74.0" fill="#9c9c9c" font-size="13">67 skenario (7 dari insiden teranonimisasi): 66 lulus, 1 dilewati</text>
+<text x="24.0" y="54.0" fill="#9c9c9c" font-size="13">79 scenarios (7 from anonymized incidents): 76 pass, 1 skipped, 2 fail or xfail</text>
+<text x="24.0" y="74.0" fill="#9c9c9c" font-size="13">79 skenario (7 dari insiden teranonimisasi): 76 lulus, 1 dilewati, 2 gagal atau xfail</text>
 <rect x="24.0" y="90.0" width="12" height="12" rx="2" fill="#338ced"/>
 <text x="42.0" y="100.0" fill="#9c9c9c" font-size="12">pass: pattern · lulus: pola</text>
 <rect x="228.0" y="90.0" width="12" height="12" rx="2" fill="#e76624"/>
 <text x="246.0" y="100.0" fill="#9c9c9c" font-size="12">pass: incident · lulus: insiden</text>
 <rect x="456.0" y="90.0" width="12" height="12" rx="2" fill="#666666"/>
 <text x="474.0" y="100.0" fill="#9c9c9c" font-size="12">skipped · dilewati</text>
-<line x1="164.0" y1="118.0" x2="164.0" y2="550.0" stroke="#474747" stroke-width="1"/>
-<text x="164.0" y="566.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">0</text>
-<line x1="263.2" y1="118.0" x2="263.2" y2="550.0" stroke="#303030" stroke-width="1"/>
-<text x="263.2" y="566.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">2</text>
-<line x1="362.4" y1="118.0" x2="362.4" y2="550.0" stroke="#303030" stroke-width="1"/>
-<text x="362.4" y="566.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">4</text>
-<line x1="461.6" y1="118.0" x2="461.6" y2="550.0" stroke="#303030" stroke-width="1"/>
-<text x="461.6" y="566.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">6</text>
-<line x1="560.8" y1="118.0" x2="560.8" y2="550.0" stroke="#303030" stroke-width="1"/>
-<text x="560.8" y="566.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">8</text>
-<line x1="660.0" y1="118.0" x2="660.0" y2="550.0" stroke="#303030" stroke-width="1"/>
-<text x="660.0" y="566.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">10</text>
-<text x="660.0" y="584.0" fill="#9c9c9c" font-size="11" text-anchor="end">scenarios · skenario</text>
+<rect x="606.0" y="90.0" width="12" height="12" rx="2" fill="#dc3c3d"/>
+<text x="624.0" y="100.0" fill="#9c9c9c" font-size="12">fail or xfail · gagal atau xfail</text>
+<line x1="164.0" y1="118.0" x2="164.0" y2="598.0" stroke="#474747" stroke-width="1"/>
+<text x="164.0" y="614.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">0</text>
+<line x1="329.3" y1="118.0" x2="329.3" y2="598.0" stroke="#303030" stroke-width="1"/>
+<text x="329.3" y="614.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">5</text>
+<line x1="494.7" y1="118.0" x2="494.7" y2="598.0" stroke="#303030" stroke-width="1"/>
+<text x="494.7" y="614.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">10</text>
+<line x1="660.0" y1="118.0" x2="660.0" y2="598.0" stroke="#303030" stroke-width="1"/>
+<text x="660.0" y="614.0" fill="#9c9c9c" font-size="11" text-anchor="middle" font-variant-numeric="tabular-nums">15</text>
+<text x="660.0" y="632.0" fill="#9c9c9c" font-size="11" text-anchor="end">scenarios · skenario</text>
 <text x="152.0" y="134.0" fill="#efefef" font-size="12" text-anchor="end">conflict</text>
-<rect x="164.0" y="123.0" width="394.8" height="14" fill="#338ced"/>
-<path d="M560.8,123.0H656.0Q660.0,123.0 660.0,127.0V133.0Q660.0,137.0 656.0,137.0H560.8Z" fill="#e76624"/>
-<text x="666.0" y="134.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">10</text>
+<rect x="164.0" y="123.0" width="361.7" height="14" fill="#338ced"/>
+<path d="M527.7,123.0H589.9Q593.9,123.0 593.9,127.0V133.0Q593.9,137.0 589.9,137.0H527.7Z" fill="#e76624"/>
+<text x="599.9" y="134.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">13</text>
 <text x="152.0" y="158.0" fill="#efefef" font-size="12" text-anchor="end">inflection</text>
-<path d="M164.0,147.0H656.0Q660.0,147.0 660.0,151.0V157.0Q660.0,161.0 656.0,161.0H164.0Z" fill="#338ced"/>
-<text x="666.0" y="158.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">10</text>
+<path d="M164.0,147.0H490.7Q494.7,147.0 494.7,151.0V157.0Q494.7,161.0 490.7,161.0H164.0Z" fill="#338ced"/>
+<text x="500.7" y="158.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">10</text>
 <text x="152.0" y="182.0" fill="#efefef" font-size="12" text-anchor="end">brief</text>
-<rect x="164.0" y="171.0" width="246.0" height="14" fill="#338ced"/>
-<path d="M412.0,171.0H507.2Q511.2,171.0 511.2,175.0V181.0Q511.2,185.0 507.2,185.0H412.0Z" fill="#e76624"/>
-<text x="517.2" y="182.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">7</text>
-<text x="152.0" y="206.0" fill="#efefef" font-size="12" text-anchor="end">proposal</text>
-<path d="M164.0,195.0H408.0Q412.0,195.0 412.0,199.0V205.0Q412.0,209.0 408.0,209.0H164.0Z" fill="#338ced"/>
-<text x="418.0" y="206.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">5</text>
-<text x="152.0" y="230.0" fill="#efefef" font-size="12" text-anchor="end">leak-agent</text>
-<path d="M164.0,219.0H358.4Q362.4,219.0 362.4,223.0V229.0Q362.4,233.0 358.4,233.0H164.0Z" fill="#338ced"/>
-<text x="368.4" y="230.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
+<rect x="164.0" y="171.0" width="229.5" height="14" fill="#338ced"/>
+<path d="M395.5,171.0H457.6Q461.6,171.0 461.6,175.0V181.0Q461.6,185.0 457.6,185.0H395.5Z" fill="#e76624"/>
+<text x="467.6" y="182.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">9</text>
+<text x="152.0" y="206.0" fill="#efefef" font-size="12" text-anchor="end">leak-agent</text>
+<path d="M164.0,195.0H325.3Q329.3,195.0 329.3,199.0V205.0Q329.3,209.0 325.3,209.0H164.0Z" fill="#338ced"/>
+<text x="335.3" y="206.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">5</text>
+<text x="152.0" y="230.0" fill="#efefef" font-size="12" text-anchor="end">proposal</text>
+<path d="M164.0,219.0H325.3Q329.3,219.0 329.3,223.0V229.0Q329.3,233.0 325.3,233.0H164.0Z" fill="#338ced"/>
+<text x="335.3" y="230.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">5</text>
 <text x="152.0" y="254.0" fill="#efefef" font-size="12" text-anchor="end">leak-business</text>
-<path d="M164.0,243.0H358.4Q362.4,243.0 362.4,247.0V253.0Q362.4,257.0 358.4,257.0H164.0Z" fill="#338ced"/>
-<text x="368.4" y="254.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
+<path d="M164.0,243.0H292.3Q296.3,243.0 296.3,247.0V253.0Q296.3,257.0 292.3,257.0H164.0Z" fill="#338ced"/>
+<text x="302.3" y="254.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
 <text x="152.0" y="278.0" fill="#efefef" font-size="12" text-anchor="end">partial-word</text>
-<rect x="164.0" y="267.0" width="146.8" height="14" fill="#338ced"/>
-<path d="M312.8,267.0H358.4Q362.4,267.0 362.4,271.0V277.0Q362.4,281.0 358.4,281.0H312.8Z" fill="#e76624"/>
-<text x="368.4" y="278.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
+<rect x="164.0" y="267.0" width="97.2" height="14" fill="#338ced"/>
+<path d="M263.2,267.0H292.3Q296.3,267.0 296.3,271.0V277.0Q296.3,281.0 292.3,281.0H263.2Z" fill="#e76624"/>
+<text x="302.3" y="278.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
 <text x="152.0" y="302.0" fill="#efefef" font-size="12" text-anchor="end">stale</text>
-<path d="M164.0,291.0H358.4Q362.4,291.0 362.4,295.0V301.0Q362.4,305.0 358.4,305.0H164.0Z" fill="#338ced"/>
-<text x="368.4" y="302.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
-<text x="152.0" y="326.0" fill="#efefef" font-size="12" text-anchor="end">forget</text>
-<path d="M164.0,315.0H308.8Q312.8,315.0 312.8,319.0V325.0Q312.8,329.0 308.8,329.0H164.0Z" fill="#338ced"/>
-<text x="318.8" y="326.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">3</text>
-<text x="152.0" y="350.0" fill="#efefef" font-size="12" text-anchor="end">supersede</text>
-<path d="M164.0,339.0H308.8Q312.8,339.0 312.8,343.0V349.0Q312.8,353.0 308.8,353.0H164.0Z" fill="#338ced"/>
-<text x="318.8" y="350.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">3</text>
-<text x="152.0" y="374.0" fill="#efefef" font-size="12" text-anchor="end">usage</text>
-<rect x="164.0" y="363.0" width="97.2" height="14" fill="#338ced"/>
-<path d="M263.2,363.0H308.8Q312.8,363.0 312.8,367.0V373.0Q312.8,377.0 308.8,377.0H263.2Z" fill="#e76624"/>
-<text x="318.8" y="374.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">3</text>
-<text x="152.0" y="398.0" fill="#efefef" font-size="12" text-anchor="end">noise</text>
-<rect x="164.0" y="387.0" width="47.6" height="14" fill="#338ced"/>
-<path d="M213.6,387.0H259.2Q263.2,387.0 263.2,391.0V397.0Q263.2,401.0 259.2,401.0H213.6Z" fill="#e76624"/>
-<text x="269.2" y="398.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">2</text>
-<text x="152.0" y="422.0" fill="#efefef" font-size="12" text-anchor="end">ranking</text>
-<path d="M164.0,411.0H259.2Q263.2,411.0 263.2,415.0V421.0Q263.2,425.0 259.2,425.0H164.0Z" fill="#338ced"/>
-<text x="269.2" y="422.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">2</text>
-<text x="152.0" y="446.0" fill="#efefef" font-size="12" text-anchor="end">retract</text>
-<path d="M164.0,435.0H259.2Q263.2,435.0 263.2,439.0V445.0Q263.2,449.0 259.2,449.0H164.0Z" fill="#338ced"/>
-<text x="269.2" y="446.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">2</text>
-<text x="152.0" y="470.0" fill="#efefef" font-size="12" text-anchor="end">accent</text>
-<path d="M164.0,459.0H209.6Q213.6,459.0 213.6,463.0V469.0Q213.6,473.0 209.6,473.0H164.0Z" fill="#338ced"/>
-<text x="219.6" y="470.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">1</text>
-<text x="152.0" y="494.0" fill="#efefef" font-size="12" text-anchor="end">filter</text>
-<path d="M164.0,483.0H209.6Q213.6,483.0 213.6,487.0V493.0Q213.6,497.0 209.6,497.0H164.0Z" fill="#338ced"/>
-<text x="219.6" y="494.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">1</text>
-<text x="152.0" y="518.0" fill="#efefef" font-size="12" text-anchor="end">graph</text>
-<path d="M164.0,507.0H209.6Q213.6,507.0 213.6,511.0V517.0Q213.6,521.0 209.6,521.0H164.0Z" fill="#338ced"/>
-<text x="219.6" y="518.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">1</text>
-<text x="152.0" y="542.0" fill="#efefef" font-size="12" text-anchor="end">semantic</text>
-<path d="M164.0,531.0H209.6Q213.6,531.0 213.6,535.0V541.0Q213.6,545.0 209.6,545.0H164.0Z" fill="#666666"/>
-<text x="219.6" y="542.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">1</text>
+<path d="M164.0,291.0H292.3Q296.3,291.0 296.3,295.0V301.0Q296.3,305.0 292.3,305.0H164.0Z" fill="#338ced"/>
+<text x="302.3" y="302.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
+<text x="152.0" y="326.0" fill="#efefef" font-size="12" text-anchor="end">usage</text>
+<rect x="164.0" y="315.0" width="97.2" height="14" fill="#338ced"/>
+<path d="M263.2,315.0H292.3Q296.3,315.0 296.3,319.0V325.0Q296.3,329.0 292.3,329.0H263.2Z" fill="#e76624"/>
+<text x="302.3" y="326.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">4</text>
+<text x="152.0" y="350.0" fill="#efefef" font-size="12" text-anchor="end">forget</text>
+<path d="M164.0,339.0H259.2Q263.2,339.0 263.2,343.0V349.0Q263.2,353.0 259.2,353.0H164.0Z" fill="#338ced"/>
+<text x="269.2" y="350.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">3</text>
+<text x="152.0" y="374.0" fill="#efefef" font-size="12" text-anchor="end">supersede</text>
+<path d="M164.0,363.0H259.2Q263.2,363.0 263.2,367.0V373.0Q263.2,377.0 259.2,377.0H164.0Z" fill="#338ced"/>
+<text x="269.2" y="374.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">3</text>
+<text x="152.0" y="398.0" fill="#efefef" font-size="12" text-anchor="end">graph</text>
+<path d="M164.0,387.0H226.1Q230.1,387.0 230.1,391.0V397.0Q230.1,401.0 226.1,401.0H164.0Z" fill="#338ced"/>
+<text x="236.1" y="398.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">2</text>
+<text x="152.0" y="422.0" fill="#efefef" font-size="12" text-anchor="end">noise</text>
+<rect x="164.0" y="411.0" width="31.1" height="14" fill="#338ced"/>
+<path d="M197.1,411.0H226.1Q230.1,411.0 230.1,415.0V421.0Q230.1,425.0 226.1,425.0H197.1Z" fill="#e76624"/>
+<text x="236.1" y="422.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">2</text>
+<text x="152.0" y="446.0" fill="#efefef" font-size="12" text-anchor="end">paraphrase</text>
+<path d="M164.0,435.0H226.1Q230.1,435.0 230.1,439.0V445.0Q230.1,449.0 226.1,449.0H164.0Z" fill="#dc3c3d"/>
+<text x="236.1" y="446.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">2</text>
+<text x="152.0" y="470.0" fill="#efefef" font-size="12" text-anchor="end">ranking</text>
+<path d="M164.0,459.0H226.1Q230.1,459.0 230.1,463.0V469.0Q230.1,473.0 226.1,473.0H164.0Z" fill="#338ced"/>
+<text x="236.1" y="470.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">2</text>
+<text x="152.0" y="494.0" fill="#efefef" font-size="12" text-anchor="end">retract</text>
+<path d="M164.0,483.0H226.1Q230.1,483.0 230.1,487.0V493.0Q230.1,497.0 226.1,497.0H164.0Z" fill="#338ced"/>
+<text x="236.1" y="494.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">2</text>
+<text x="152.0" y="518.0" fill="#efefef" font-size="12" text-anchor="end">temporal</text>
+<path d="M164.0,507.0H226.1Q230.1,507.0 230.1,511.0V517.0Q230.1,521.0 226.1,521.0H164.0Z" fill="#338ced"/>
+<text x="236.1" y="518.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">2</text>
+<text x="152.0" y="542.0" fill="#efefef" font-size="12" text-anchor="end">accent</text>
+<path d="M164.0,531.0H193.1Q197.1,531.0 197.1,535.0V541.0Q197.1,545.0 193.1,545.0H164.0Z" fill="#338ced"/>
+<text x="203.1" y="542.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">1</text>
+<text x="152.0" y="566.0" fill="#efefef" font-size="12" text-anchor="end">filter</text>
+<path d="M164.0,555.0H193.1Q197.1,555.0 197.1,559.0V565.0Q197.1,569.0 193.1,569.0H164.0Z" fill="#338ced"/>
+<text x="203.1" y="566.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">1</text>
+<text x="152.0" y="590.0" fill="#efefef" font-size="12" text-anchor="end">semantic</text>
+<path d="M164.0,579.0H193.1Q197.1,579.0 197.1,583.0V589.0Q197.1,593.0 193.1,593.0H164.0Z" fill="#666666"/>
+<text x="203.1" y="590.0" fill="#efefef" font-size="12" font-variant-numeric="tabular-nums">1</text>
 </svg>

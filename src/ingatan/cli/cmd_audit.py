@@ -35,12 +35,19 @@ from ingatan.scope import (
 def log_command(
     limit: Annotated[int, typer.Option("--limit", "-n", min=1, help="How many entries.")] = 20,
     fact: Annotated[str | None, typer.Option("--fact", help="Only this fact or proposal.")] = None,
+    pass_id: Annotated[
+        int | None, typer.Option("--pass", min=1, help="Only entries from this consolidation pass.")
+    ] = None,
     agent: AgentOption = None,
     business: BusinessOption = None,
 ) -> None:
     """List log entries, newest first."""
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
-        if fact is not None and fact.startswith("f_"):
+        if pass_id is not None:
+            found = audit.entries(ctx, pass_id=pass_id, limit=limit, newest_first=True)
+            if not found:
+                raise NotFoundError(f"No log entries for consolidation pass {pass_id}.")
+        elif fact is not None and fact.startswith("f_"):
             found = list(reversed(facts.history(ctx, fact)))[:limit]
         elif fact is not None:
             found = audit.entries(ctx, fact_id=fact, limit=limit, newest_first=True)
@@ -70,12 +77,43 @@ def diff(
 @app.command()
 @cli_command
 def undo(
-    log_id: Annotated[int, typer.Argument(help="Log entry id, as shown by `ingatan log`.")],
+    log_id: Annotated[
+        int | None, typer.Argument(help="Log entry id, as shown by `ingatan log`.")
+    ] = None,
+    pass_id: Annotated[
+        int | None,
+        typer.Option(
+            "--pass", min=1, help="Undo every change written during consolidation pass N."
+        ),
+    ] = None,
     agent: AgentOption = None,
     business: BusinessOption = None,
 ) -> None:
-    """Reverse one log entry (create, supersede, confirm, approve, retract, link, pin...)."""
+    """Reverse one log entry or a whole consolidation pass (`--pass N`)."""
+    if pass_id is not None and log_id is not None:
+        raise ValidationError("Pass either a log entry id or --pass N, not both.")
+    if pass_id is None and log_id is None:
+        raise ValidationError("Provide a log entry id or --pass N.")
     with open_ctx(business=business, agent=agent) as ctx:
+        if pass_id is not None:
+            result = audit.undo_pass(ctx, pass_id)
+            undone = result.undone
+            if undone:
+                typer.echo(
+                    f"Undid consolidation pass #{pass_id} ({len(undone)} entry/entries). "
+                    f"New log entries: {', '.join(str(i) for i in undone)}."
+                )
+            else:
+                typer.echo(f"Nothing to undo in consolidation pass #{pass_id}.")
+            if result.skipped:
+                total = sum(result.skipped.values())
+                ops = ", ".join(f"{op} x{n}" for op, n in sorted(result.skipped.items()))
+                typer.echo(
+                    f"{total} entries of this pass cannot be undone ({ops}): "
+                    "review proposals with `ingatan proposals`."
+                )
+            return
+        assert log_id is not None
         entry = audit.get(ctx, log_id)
         new_id = audit.undo(ctx, log_id)
     typer.echo(f"Undid entry {log_id} ({entry.op} of {entry.fact_id}). New log entry: {new_id}.")
@@ -139,6 +177,13 @@ def forget(
             "that episode too, in this business.",
         ),
     ] = None,
+    cascade: Annotated[
+        bool,
+        typer.Option(
+            "--cascade",
+            help="Also forget facts derived from this one (each is shown and confirmed).",
+        ),
+    ] = False,
     agent: AgentOption = None,
     business: BusinessOption = None,
 ) -> None:
@@ -192,16 +237,44 @@ def forget(
                 raise typer.Exit(1)
         purge_note: str | None = None
         same_text: tuple[str, ...] = ()
+        derived_facts: tuple[str, ...] = ()
         try:
-            same_text = facts.forget(ctx, fact_id, by_user=True).same_text_facts
+            fres = facts.forget(ctx, fact_id, by_user=True)
+            same_text = fres.same_text_facts
+            derived_facts = fres.derived_facts
         except IngatanError as exc:
             # `forget` raises its "database busy" note AFTER the fact is gone. The deletion
             # of the other episode that was asked for must still happen: say the note last.
             if find_fact(ctx, fact_id) is not None:
                 raise
             purge_note = exc.message
+        cascaded: list[str] = []
+        if cascade and derived_facts:
+            for dep_id in derived_facts:
+                dep = find_fact(ctx, dep_id)
+                if dep is None:
+                    continue
+                dep_row = dep[1]
+                should_delete = yes
+                if not yes:
+                    typer.echo(safe(f"{dep_id}  [{dep_row['tier']}]  (derived from {fact_id})"))
+                    typer.echo(f"    {shorten(str(dep_row['text']), 300)}")
+                    should_delete = typer.confirm(
+                        f"Also forget derived fact {dep_id} for good? This cannot be undone."
+                    )
+                if should_delete:
+                    facts.forget(ctx, dep_id, by_user=True)
+                    cascaded.append(dep_id)
         other_scope = dataclasses.replace(ctx.scope, business=target) if target else None
     typer.echo(f"Forgotten {fact_id}. Its content is gone from the database and the log.")
+    if cascaded:
+        typer.echo(f"Also forgotten derived fact(s): {', '.join(cascaded)}.")
+    remaining_derived = [d for d in derived_facts if d not in cascaded]
+    if remaining_derived:
+        typer.echo(
+            f"Derived fact(s) marked 'check first' (may still restate it): "
+            f"{', '.join(remaining_derived)}. Use `ingatan forget --cascade` or forget them too."
+        )
     if same_text:
         typer.echo(
             f"The same statement is still stored as {', '.join(same_text)} (not removed): "

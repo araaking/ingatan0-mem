@@ -17,6 +17,7 @@ from ingatan import timeutil
 from ingatan.facts.review import open_pairs
 from ingatan.scope import Context
 from ingatan.search import is_valid_sql
+from ingatan.search.feedback import misleading_fact_ids
 
 __all__ = ["MemoryStatus", "OverdueFact", "memory_status", "overdue_facts"]
 
@@ -58,7 +59,9 @@ def overdue_facts(ctx: Context, *, limit: int | None = None) -> list[OverdueFact
     `ingatan proposals`, not here.
     """
     now = timeutil.iso(timeutil.now())
+    misleading = misleading_fact_ids(ctx, reference=timeutil.parse(now))
     found: list[OverdueFact] = []
+    seen: set[str] = set()
     for conn in ctx.connections():
         rows = conn.execute(
             f"SELECT id, text, tier, category, review_after, valid_from FROM facts "
@@ -66,17 +69,39 @@ def overdue_facts(ctx: Context, *, limit: int | None = None) -> list[OverdueFact
             f"AND {ctx.visible_sql(conn)}",
             {"now": now, **ctx.params},
         ).fetchall()
-        found.extend(
-            OverdueFact(
-                id=str(row["id"]),
-                text=str(row["text"]),
-                tier=str(row["tier"]),
-                category=str(row["category"]),
-                review_after=str(row["review_after"]),
-                valid_from=str(row["valid_from"]),
+        for row in rows:
+            fid = str(row["id"])
+            seen.add(fid)
+            found.append(
+                OverdueFact(
+                    id=fid,
+                    text=str(row["text"]),
+                    tier=str(row["tier"]),
+                    category=str(row["category"]),
+                    review_after=str(row["review_after"]),
+                    valid_from=str(row["valid_from"]),
+                )
             )
-            for row in rows
-        )
+        if misleading:
+            for fid in sorted(misleading - seen):
+                row = conn.execute(
+                    f"SELECT id, text, tier, category, review_after, valid_from FROM facts "
+                    f"WHERE id = :id AND {is_valid_sql()} AND pending_proposal IS NULL "
+                    f"AND {ctx.visible_sql(conn)}",
+                    {"id": fid, "now": now, **ctx.params},
+                ).fetchone()
+                if row is not None:
+                    seen.add(fid)
+                    found.append(
+                        OverdueFact(
+                            id=fid,
+                            text=str(row["text"]),
+                            tier=str(row["tier"]),
+                            category=str(row["category"]),
+                            review_after=str(row["review_after"] or row["valid_from"]),
+                            valid_from=str(row["valid_from"]),
+                        )
+                    )
     found.sort(key=lambda fact: (fact.review_after, fact.id))
     return found if limit is None else found[:limit]
 

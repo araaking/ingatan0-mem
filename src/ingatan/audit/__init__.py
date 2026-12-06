@@ -10,10 +10,25 @@ from dataclasses import dataclass
 from typing import Any
 
 from ingatan import timeutil
-from ingatan.errors import NotFoundError
+from ingatan.errors import IngatanError, NotFoundError, ValidationError
 from ingatan.scope import Context
 
-__all__ = ["OPS", "Diff", "LogEntry", "diff", "entries", "get", "scrub", "undo", "write"]
+__all__ = [
+    "OPS",
+    "PASS_OPEN_TTL_SECONDS",
+    "Diff",
+    "LogEntry",
+    "PassUndo",
+    "active_pass_id",
+    "diff",
+    "entries",
+    "get",
+    "pass_kwargs",
+    "scrub",
+    "undo",
+    "undo_pass",
+    "write",
+]
 
 # `conflict` records pairs opened after the fact was saved (see `facts.backfill`).
 OPS = frozenset(
@@ -32,8 +47,13 @@ OPS = frozenset(
         "undo",
         "conflict",
         "retract",
+        "rate",
     }
 )
+
+# An open consolidation pass that is older than this is treated as closed: a session that
+# ended without `consolidate_done` must not keep `remember` locked for the agent.
+PASS_OPEN_TTL_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -47,6 +67,14 @@ class LogEntry:
     owner: str | None
     # {"before": {...} | None, "after": {...} | None}, or None for a content-free entry
     change: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class PassUndo:
+    """What `undo_pass` did: the new undo entries, and the entries that can never be undone."""
+
+    undone: list[int]
+    skipped: dict[str, int]  # op -> count, e.g. {"propose": 2}
 
 
 @dataclass(frozen=True)
@@ -78,6 +106,52 @@ def _next_ord() -> int:
         return _last_ord
 
 
+def _open_pass_id(conn: sqlite3.Connection, agent: str) -> int | None:
+    try:
+        row = conn.execute(
+            "SELECT id, started_at FROM passes WHERE agent = ? AND status = 'open' "
+            "ORDER BY id DESC LIMIT 1",
+            (agent,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is None:
+        return None
+    age = (timeutil.now() - timeutil.parse(str(row["started_at"]))).total_seconds()
+    return int(row["id"]) if age <= PASS_OPEN_TTL_SECONDS else None
+
+
+def active_pass_id(ctx: Context) -> int | None:
+    """Id of the calling agent's currently open consolidation pass, or None."""
+    return _open_pass_id(ctx.business, ctx.scope.agent)
+
+
+def pass_kwargs(ctx: Context) -> dict[str, Any]:
+    """`write` keywords that tag an entry with the caller's open pass (any file), or `{}`.
+
+    A pass id counts one business file, so the tag carries the business name too.
+    """
+    pass_id = active_pass_id(ctx)
+    if pass_id is None:
+        return {}
+    return {"pass_id": pass_id, "pass_business": ctx.scope.business}
+
+
+def _pass_sql(is_global: bool) -> str:
+    """SQL that keeps the entries of pass `:pass_id` written by business `:pass_business`.
+
+    In a business file an entry without a business name is that business's own (the lookup
+    on the connection tags no name); `global.db` is shared, so there the name must match.
+    """
+    match = "json_extract(change, '$.pass_business')"
+    own = (
+        f"{match} = :pass_business"
+        if is_global
+        else (f"({match} IS NULL OR {match} = :pass_business)")
+    )
+    return f"json_extract(change, '$.pass_id') = :pass_id AND {own}"
+
+
 def write(
     conn: sqlite3.Connection,
     *,
@@ -88,20 +162,36 @@ def write(
     owner: str | None,
     before: dict[str, Any] | None,
     after: dict[str, Any] | None,
+    pass_id: int | None = None,
+    pass_business: str | None = None,
 ) -> int:
     """Append one entry and return its id. Must run inside `db.transaction`.
 
     `before` and `after` both None gives a content-free entry (`change` is NULL).
+    When an agent has an open consolidation pass (or `pass_id` is passed), `pass_id` is
+    recorded inside the `change` JSON, with `pass_business` (the business that numbers the
+    pass) when given, so `ingatan log --pass N` and `undo --pass N` can inspect and reverse
+    the whole pass. Pass ids restart at 1 in every business, so a write into the shared
+    `global.db` must name the business (`pass_kwargs`).
     """
     if not conn.in_transaction:
         raise RuntimeError("audit.write must be called inside db.transaction(conn)")
     if op not in OPS:
         raise ValueError(f"Unknown log op '{op}'. Known ops: {', '.join(sorted(OPS))}")
-    change = (
-        None
-        if before is None and after is None
-        else json.dumps({"before": before, "after": after}, ensure_ascii=False)
-    )
+    if before is None and after is None:
+        change = None
+    else:
+        resolved_pass = (
+            pass_id
+            if pass_id is not None
+            else (_open_pass_id(conn, agent) if op != "undo" else None)
+        )
+        payload: dict[str, Any] = {"before": before, "after": after}
+        if resolved_pass is not None:
+            payload["pass_id"] = int(resolved_pass)
+            if pass_business is not None:
+                payload["pass_business"] = pass_business
+        change = json.dumps(payload, ensure_ascii=False)
     cursor = conn.execute(
         "INSERT INTO log (ts, agent, op, fact_id, tier, owner, change, ord) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -130,6 +220,7 @@ def entries(
     *,
     fact_id: str | None = None,
     fact_ids: list[str] | None = None,
+    pass_id: int | None = None,
     limit: int | None = None,
     newest_first: bool = False,
 ) -> list[LogEntry]:
@@ -146,7 +237,11 @@ def entries(
         if wanted is not None:
             sql += " AND fact_id IN (SELECT value FROM json_each(:ids))"
             params["ids"] = json.dumps(wanted)
-        sql += f" ORDER BY ts {direction}, id {direction}"
+        if pass_id is not None:
+            sql += f" AND {_pass_sql(conn is ctx.glob)}"
+            params["pass_id"] = int(pass_id)
+            params["pass_business"] = ctx.scope.business
+        sql += f" ORDER BY ts {direction}, ord {direction}, id {direction}"
         if limit is not None:
             sql += " LIMIT :limit"
             params["limit"] = limit
@@ -195,3 +290,50 @@ def undo(ctx: Context, log_id: int) -> int:
     from ingatan.audit._undo import undo_entry  # lazy: _undo imports this package
 
     return undo_entry(ctx, log_id)
+
+
+def undo_pass(ctx: Context, pass_id: int) -> PassUndo:
+    """Reverse every undoable entry written during consolidation `pass_id`, newest first.
+
+    Entries that were already undone are skipped, so a run that stopped can be repeated.
+    Entries of an op that has no undo (a proposal) are skipped and counted in `skipped`. When
+    an entry that should be undoable fails, the error names what was undone before it.
+    """
+    # lazy: _undo imports this package
+    from ingatan.audit._undo import can_undo_op, undone_by
+
+    # Fetch newest-first ordered by `ord DESC, id DESC` across both files so dependent
+    # writes (e.g. create then supersede) unwind cleanly in reverse execution order.
+    rows: list[tuple[int, int, str]] = []
+    for conn in ctx.connections():
+        where = ctx.visible_sql(conn, owner_column="owner")
+        for r in conn.execute(
+            f"SELECT id, ord, op FROM log WHERE {where} "
+            f"AND op != 'undo' AND {_pass_sql(conn is ctx.glob)} "
+            "ORDER BY ord DESC, id DESC",
+            {"pass_id": int(pass_id), "pass_business": ctx.scope.business, **ctx.params},
+        ).fetchall():
+            rows.append((int(r["ord"]), int(r["id"]), str(r["op"])))
+    if not rows:
+        raise NotFoundError(f"No log entries found for consolidation pass {pass_id}.")
+    rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    undone_ids: list[int] = []
+    skipped: dict[str, int] = {}
+    for _, log_id, op in rows:
+        if not can_undo_op(op):
+            skipped[op] = skipped.get(op, 0) + 1
+            continue
+        if undone_by(ctx, log_id) is not None:
+            continue
+        try:
+            undone_ids.append(undo(ctx, log_id))
+        except IngatanError as exc:
+            if not undone_ids:
+                raise
+            done = ", ".join(str(i) for i in undone_ids)
+            raise ValidationError(
+                f"Undid {len(undone_ids)} entry/entries of consolidation pass {pass_id} "
+                f"(undo entries {done}), then stopped: {exc} "
+                f"Fix that and run `ingatan undo --pass {pass_id}` again to continue."
+            ) from exc
+    return PassUndo(undone_ids, skipped)

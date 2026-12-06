@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -14,7 +15,8 @@ from ingatan.scope import EmbeddingConfig, load_embeddings
 from ingatan.search import embed, local
 
 from .driver import InProcessDriver, MemoryDriver
-from .report import exit_reasons, format_metrics, format_table, write_report
+from .metrics import compare_metrics
+from .report import exit_reasons, format_metrics, format_table, metrics_to_json, write_report
 from .runner import DriverFactory, ScenarioResult, default_driver_factory, run_all
 from .scenarios import Scenario, ScenarioError, load_dir
 
@@ -93,7 +95,43 @@ def main(
         "latest-semantic.md with --embeddings local, latest-semantic-defer.md with --defer; "
         "a --scenario run writes none unless this is given)",
     )
+    parser.add_argument(
+        "--json",
+        dest="json_out",
+        type=Path,
+        default=None,
+        help="write metrics snapshot as JSON to this path",
+    )
+    parser.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("OLD_JSON", "NEW_JSON"),
+        type=Path,
+        default=None,
+        help="compare two --json snapshots and exit non-zero on regression beyond --margin",
+    )
+    parser.add_argument(
+        "--margin",
+        type=float,
+        default=0.02,
+        help="allowed regression margin for --compare (default 0.02 = 2pp)",
+    )
     args = parser.parse_args(argv)
+    if args.compare is not None:
+        old_path, new_path = args.compare
+        try:
+            old_data = json.loads(old_path.read_text(encoding="utf-8"))
+            new_data = json.loads(new_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"evals: cannot read comparison files: {exc}", file=sys.stderr)
+            return 2
+        lines, regressions = compare_metrics(old_data, new_data, margin=args.margin)
+        print("\n".join(lines))
+        if regressions:
+            print("\nREGRESSION: " + "; ".join(regressions), file=sys.stderr)
+            return 1
+        print("\nOK")
+        return 0
     if args.defer and args.embeddings != "local":
         print("evals: --defer needs --embeddings local", file=sys.stderr)
         return 2
@@ -114,6 +152,7 @@ def main(
             return InProcessDriver(
                 home,
                 token_budget=scenario.token_budget,
+                max_pinned=scenario.max_pinned,
                 require_approval=scenario.require_approval,
                 embeddings=cfg,
             )
@@ -171,6 +210,14 @@ def main(
     if report is not None:
         write_report(report, run, embeddings=embeddings_label)
         print(f"\nreport written to {report}")
+    if args.json_out is not None:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(
+            json.dumps(metrics_to_json(run, embeddings=embeddings_label), indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        print(f"metrics written to {args.json_out}")
 
     reasons = exit_reasons(run)
     if reasons:

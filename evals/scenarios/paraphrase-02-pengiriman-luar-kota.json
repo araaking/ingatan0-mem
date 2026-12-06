@@ -1,0 +1,25 @@
+{
+  "id": "paraphrase-02-pengiriman-luar-kota",
+  "title": "Paraphrase tanpa kata bersama: ekspedisi kargo vs kurir antar provinsi",
+  "category": "paraphrase",
+  "source": "pattern",
+  "suite": "paraphrase",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "f1",
+      "text": "Peti besar diantar memakai angkutan darat Nusantara Cargo setiap Selasa.",
+      "keywords": ["peti", "angkutan", "nusantara"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "ekspedisi pengiriman luar kota",
+      "expect_top5": ["f1"]
+    }
+  ]
+}

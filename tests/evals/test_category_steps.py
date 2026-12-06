@@ -118,9 +118,15 @@ def test_the_filter_scenario_fails_when_the_category_is_not_applied(tmp_path: Pa
             limit: int,
             include_closed: bool,
             category: str | None,
+            between: tuple[str, str] | None = None,
         ) -> list[Hit]:
             return super().recall_in_category(
-                actor, query, limit=limit, include_closed=include_closed, category=None
+                actor,
+                query,
+                limit=limit,
+                include_closed=include_closed,
+                category=None,
+                between=between,
             )
 
     def ignoring(home: Path, scenario: Scenario) -> MemoryDriver:

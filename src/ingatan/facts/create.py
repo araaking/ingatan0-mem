@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from typing import Any
 
 from ingatan import audit, timeutil
 from ingatan.db import fact_text_key, normalize_fact_text, transaction
+from ingatan.db._dates import extract_fact_dates
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts import backfill
 from ingatan.facts._util import (
@@ -25,12 +27,15 @@ from ingatan.facts._util import (
     strip_controls,
 )
 from ingatan.facts._util import clean_text as _clean_text
-from ingatan.facts.links import link_facts
+from ingatan.facts.links import link_facts, pin_cap_message, pinned_in_tier
 from ingatan.redact import MARKER
+from ingatan.redact.tags import strip_private
 from ingatan.scope import Context, find_fact
 from ingatan.search import (
     CATEGORIES,
     FactHit,
+    entity_counts,
+    find_entity_drift_hints,
     is_valid_sql,
     similar_facts,
     similar_facts_after_seq,
@@ -39,10 +44,33 @@ from ingatan.search import (
 from ingatan.search import embed as embed_store
 from ingatan.search.stopwords import extract_auto_keywords
 
-__all__ = ["RememberResult", "create_fact", "insert_proposal", "remember"]
+__all__ = [
+    "SLOT_PATTERN",
+    "RememberResult",
+    "create_fact",
+    "insert_proposal",
+    "remember",
+    "validate_slot",
+]
 
 TIERS = ("agent", "business", "global")
 KINDS = ("stable", "volatile")
+SLOT_PATTERN = re.compile(r"^[a-z0-9:_-]{1,80}$")
+
+
+def validate_slot(slot: str | None) -> str | None:
+    """Validate an optional exact slot key (`[a-z0-9:_-]{1,80}`, lowercase)."""
+    if slot is None:
+        return None
+    cleaned = slot.strip()
+    if not cleaned:
+        return None
+    if not SLOT_PATTERN.match(cleaned):
+        raise ValidationError(
+            f"Invalid slot '{slot}'. Use 1-80 lowercase characters from [a-z0-9:_-]."
+        )
+    return cleaned
+
 
 # Bounds against DoS via a single huge fact (M3). 8k chars is ~2k tokens,
 # generous for a one-sentence fact yet far below a document dump.
@@ -57,6 +85,7 @@ class RememberResult:
     proposal_id: str | None
     similar: list[dict[str, str]] = field(default_factory=lambda: [])
     message: str = ""
+    entity_hints: tuple[str, ...] = ()
 
 
 def create_fact(
@@ -79,7 +108,8 @@ def create_fact(
     now = now_iso()
     fact_id = str(fields.get("id") or new_id("f_"))
     kind = str(fields["kind"])
-    safe_text = _clean_text(str(fields["text"]))
+    stripped_raw, _ = strip_private(str(fields["text"]))
+    safe_text = _clean_text(stripped_raw)
     if not safe_text:
         raise ValidationError("The fact text is empty.")
     safe_entities = clean_list(fields.get("entities") or [])  # type: ignore[arg-type]
@@ -92,6 +122,10 @@ def create_fact(
     valid_from = str(fields.get("valid_from") or now)
     category = str(fields.get("category") or "fact")
     pinned = 1 if fields.get("pinned") else 0
+    basis = str(fields.get("basis") or "stated")
+    if basis not in ("stated", "inferred"):
+        raise ValidationError(f"Unknown basis '{basis}'. Use stated or inferred.")
+    slot = validate_slot(fields.get("slot"))
     row: dict[str, Any] = {
         "id": fact_id,
         "text": safe_text,
@@ -102,6 +136,8 @@ def create_fact(
         "kind": kind,
         "category": category,
         "pinned": pinned,
+        "basis": basis,
+        "slot": slot,
         "valid_from": valid_from,
         "review_after": review_after,
         "review_interval_days": interval,
@@ -113,6 +149,16 @@ def create_fact(
     marks = ", ".join(f":{k}" for k in row)
     conn.execute(f"INSERT INTO facts ({names}) VALUES ({marks})", row)
     stored = conn.execute("SELECT * FROM facts WHERE id = ?", (fact_id,)).fetchone()
+    # Index date mentions inside the fact text for date-aware recall (F8).
+    ref_dt = timeutil.parse(valid_from)
+    tz = timeutil.resolve_timezone(ctx.scope.timezone)
+    date_spans = extract_fact_dates(safe_text, reference=ref_dt, tz=tz)
+    if date_spans:
+        fact_seq = int(stored["seq"])
+        conn.executemany(
+            "INSERT INTO fact_dates (fact_seq, d_start, d_end) VALUES (?, ?, ?)",
+            [(fact_seq, d_start, d_end) for d_start, d_end in date_spans],
+        )
     after = fact_dict(stored)
     after["conflicts_with"] = record_conflicts(ctx, fact_id, fields.get("similar") or [])
     after.update(fields.get("_extra") or {})
@@ -126,6 +172,7 @@ def create_fact(
             owner=str(fields["agent"]),
             before=None,
             after=after,
+            **audit.pass_kwargs(ctx),
         )
     return fact_id
 
@@ -453,7 +500,18 @@ def _refresh_duplicate(
             new_review = next_review(int(existing["review_interval_days"]))
         old_kw = loads_list(str(existing["keywords"]))
         merged_kw = clean_list([*old_kw, *keywords])[:MAX_FIELDS_PER_CALL]
-        new_pinned = bool(pinned or existing["pinned"])
+        pin_note = ""
+        if pinned and not existing["pinned"]:
+            current_pins = pinned_in_tier(ctx, tier)
+            if len(current_pins) >= ctx.scope.max_pinned:
+                new_pinned = False
+                pin_note = pin_cap_message(
+                    tier, current_pins, ctx.scope.max_pinned, saved_unpinned=True
+                )
+            else:
+                new_pinned = True
+        else:
+            new_pinned = bool(pinned or existing["pinned"])
         conn.execute(
             "UPDATE facts SET review_after = ?, last_used = ?, keywords = ?, "
             "pinned = ? WHERE id = ?",
@@ -468,6 +526,7 @@ def _refresh_duplicate(
         audit.write(
             conn,
             agent=ctx.scope.agent,
+            **audit.pass_kwargs(ctx),
             op="confirm",
             fact_id=fact_id,
             tier=str(existing["tier"]),
@@ -492,7 +551,9 @@ def _refresh_duplicate(
                 link_facts(ctx, fact_id, tid, relation=relation)
         if mark_episode:
             _mark_episode(ctx, episode)
-    return RememberResult(fact_id, None, [], f"Already remembered as {fact_id} (refreshed).")
+    return RememberResult(
+        fact_id, None, [], f"Already remembered as {fact_id} (refreshed)." + pin_note
+    )
 
 
 MAX_REVIEW_INTERVAL_DAYS = 36500
@@ -535,13 +596,19 @@ class _Prepared:
     links: list[tuple[str, str]]
     episode: int | None
     mark_episode: bool
+    basis: str = "stated"
+    slot: str | None = None
     redacted: bool = False  # cleaning replaced part of the text with the redaction marker
+    had_private: bool = False  # balanced <private>...</private> blocks were stripped
 
     @property
     def redaction_note(self) -> str:
-        if not self.redacted:
-            return ""
-        return f" Part of the text looked like a secret and was stored as {MARKER}."
+        parts: list[str] = []
+        if self.had_private:
+            parts.append(" Part of the text was marked private and was not stored.")
+        if self.redacted:
+            parts.append(f" Part of the text looked like a secret and was stored as {MARKER}.")
+        return "".join(parts)
 
     @property
     def link_targets(self) -> list[str]:
@@ -567,6 +634,10 @@ class _Prepared:
             "review_interval_days": self.interval,
             "source": self.source,
         }
+        if self.basis != "stated":
+            content["basis"] = self.basis
+        if self.slot is not None:
+            content["slot"] = self.slot
         if self.valid_from is not None:
             content["valid_from"] = self.valid_from
         if with_links and self.links:
@@ -621,17 +692,25 @@ def _review_interval(
 
 
 def _resolve_links(
-    ctx: Context, related_to: Sequence[str] | None, part_of: Sequence[str] | None
+    ctx: Context,
+    related_to: Sequence[str] | None,
+    part_of: Sequence[str] | None,
+    derived_from: Sequence[str] | None = None,
 ) -> list[tuple[str, str]]:
     """`(target, relation)` for every distinct target; each must be a fact the caller sees."""
     links: list[tuple[str, str]] = []
-    for relation, targets in (("related_to", related_to), ("part_of", part_of)):
+    for relation, targets in (
+        ("related_to", related_to),
+        ("part_of", part_of),
+        ("derived_from", derived_from),
+    ):
         for target_id in dict.fromkeys(targets or []):
             tid = str(target_id).strip()
-            if not tid or any(tid == linked for linked, _ in links):
+            if not tid or any(tid == linked and rel == relation for linked, rel in links):
                 continue
             if find_fact(ctx, tid) is None:
-                raise NotFoundError(f"No related fact {tid}.")
+                label = "source" if relation == "derived_from" else "related"
+                raise NotFoundError(f"No {label} fact {tid}.")
             links.append((tid, relation))
     return links
 
@@ -654,6 +733,9 @@ def _prepare(
     valid_from: str | None,
     related_to: Sequence[str] | None,
     part_of: Sequence[str] | None,
+    derived_from: Sequence[str] | None = None,
+    basis: str | None = None,
+    slot: str | None = None,
     as_proposal: bool,
 ) -> _Prepared:
     """Check every argument of `remember` and put it in its stored form."""
@@ -670,9 +752,17 @@ def _prepare(
         raise ValidationError(
             f"Unknown category '{category}'. Use one of: {', '.join(CATEGORIES)}."
         )
-    clean_text = _clean_text(text or "")
+    stripped_text, had_private = strip_private(text or "")
+    clean_text = _clean_text(stripped_text)
+    if had_private and not clean_text:
+        raise ValidationError("The fact text is empty after removing private blocks.")
     _check_sizes(
-        clean_text, keywords=keywords, entities=entities, related_to=related_to, part_of=part_of
+        clean_text,
+        keywords=keywords,
+        entities=entities,
+        related_to=related_to,
+        part_of=part_of,
+        derived_from=derived_from,
     )
     entity_list = clean_list([entities] if isinstance(entities, str) else entities)
     keyword_list = clean_list([keywords] if isinstance(keywords, str) else keywords)
@@ -684,6 +774,22 @@ def _prepare(
     interval = _review_interval(resolved_kind, explicit_review, review_interval_days)
     _check_episode(ctx, episode)
     resolved_source = _source(ctx, source, episode)
+    resolved_links = _resolve_links(ctx, related_to, part_of, derived_from)
+    has_derived = any(rel == "derived_from" for _, rel in resolved_links)
+    resolved_basis = basis or ("inferred" if has_derived else "stated")
+    if resolved_basis not in ("stated", "inferred"):
+        raise ValidationError(f"Unknown basis '{resolved_basis}'. Use stated or inferred.")
+    # F13: while a consolidation pass is open for this agent, any new fact written during
+    # the pass must cite its sources with `derived_from`. A fact digested from a captured
+    # episode is a stated fact and is exempt (the work list itself asks for those).
+    open_pass = audit.active_pass_id(ctx)
+    if open_pass is not None and not has_derived and episode is None:
+        raise ValidationError(
+            f"Consolidation pass #{open_pass} is open: any fact saved during a pass must cite "
+            f"its sources with `derived_from=[...]`. Call `consolidate_done(pass_id={open_pass})` "
+            "first, or pass derived_from=[...]."
+        )
+    resolved_slot = validate_slot(slot)
     return _Prepared(
         tier=tier,
         category=category,
@@ -696,11 +802,14 @@ def _prepare(
         valid_from=resolved_valid_from,
         interval=interval,
         source=resolved_source,
-        links=_resolve_links(ctx, related_to, part_of),
+        links=resolved_links,
         episode=episode,
         mark_episode=mark_episode,
+        basis=resolved_basis,
+        slot=resolved_slot,
         # More markers than the caller sent: cleaning added one (the text is never echoed).
-        redacted=clean_text.count(MARKER) > strip_controls(text or "").count(MARKER),
+        redacted=clean_text.count(MARKER) > strip_controls(stripped_text).count(MARKER),
+        had_private=had_private,
     )
 
 
@@ -802,6 +911,21 @@ def _entity_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> sql
     return None
 
 
+def _same_slot_rows(
+    ctx: Context, conn: sqlite3.Connection, tier: str, slot: str | None
+) -> list[sqlite3.Row]:
+    """Open facts holding `slot` in the same tier (and same agent for agent tier)."""
+    if not slot:
+        return []
+    params: dict[str, Any] = {"tier": tier, "slot": slot, "now": now_iso(), **ctx.params}
+    owner_sql = " AND agent = :agent" if tier == "agent" else ""
+    return conn.execute(
+        f"SELECT * FROM facts WHERE tier = :tier{owner_sql} AND slot = :slot "
+        f"AND {is_valid_sql()} ORDER BY valid_from DESC, seq DESC",
+        params,
+    ).fetchall()
+
+
 def _save_direct(
     ctx: Context,
     conn: sqlite3.Connection,
@@ -833,6 +957,11 @@ def _save_direct(
         if check_conflicts
         else {}
     )
+    entity_hints = (
+        tuple(find_entity_drift_hints(ctx, prep.entities, entity_counts(ctx)))
+        if prep.entities
+        else ()
+    )
     similar = (
         similar_facts(
             ctx,
@@ -859,6 +988,8 @@ def _save_direct(
         new_fact["_extra"] = {
             "links": {"created": [[tid, rel] for tid, rel in prep.links], "skipped": []}
         }
+    slot_view: list[dict[str, str]] = []
+    twin_view: list[dict[str, str]] = []
     with transaction(ctx.business), transaction(conn):
         refused = _refuse_withdrawn(ctx, conn, prep)
         if refused is not None:
@@ -888,7 +1019,6 @@ def _save_direct(
                 new_fact["similar"] = [h.id for h in similar]
                 note = _similar_note(ctx, conn, prep, similar)
         twin = _entity_twin(ctx, conn, prep) if check_conflicts else None
-        twin_view: list[dict[str, str]] = []
         if twin is not None:
             # The same words under other entity tags are not merged (that would hide a real
             # difference in scope), but they are never saved silently: the pair is opened
@@ -902,6 +1032,39 @@ def _save_direct(
                 "entities: both read 'possible conflict' until one is resolved."
                 + _similar_note(ctx, conn, prep, similar)
             )
+        # Exact slot key check (F11, D5): list open facts holding the same slot first and
+        # open conflict pairs with them; never auto-close.
+        slot_rows = _same_slot_rows(ctx, conn, prep.tier, prep.slot)
+        if slot_rows:
+            slot_ids = [str(r["id"]) for r in slot_rows]
+            slot_id_set = set(slot_ids)
+            similar = [h for h in similar if h.id not in slot_id_set]
+            twin_view = [item for item in twin_view if item["id"] not in slot_id_set]
+            existing_sim = [sid for sid in new_fact["similar"] if sid not in slot_id_set]
+            new_fact["similar"] = slot_ids + existing_sim
+            slot_view = [
+                {
+                    "id": str(r["id"]),
+                    "text": str(r["text"]),
+                    "status": status_of(ctx, r),
+                    "reason": "same slot",
+                }
+                for r in slot_rows
+            ]
+            note = (
+                f" Same slot '{prep.slot}' is already held by {', '.join(slot_ids)} "
+                "(same slot: call supersede(old, new) to replace it)." + note
+            )
+        if prep.pinned:
+            current_pins = pinned_in_tier(ctx, prep.tier)
+            if len(current_pins) >= ctx.scope.max_pinned:
+                new_fact["pinned"] = False
+                note = (
+                    pin_cap_message(
+                        prep.tier, current_pins, ctx.scope.max_pinned, saved_unpinned=True
+                    )
+                    + note
+                )
         fact_id = create_fact(conn, ctx, new_fact)
         if new_vec:
             embed_store.store_fact_embedding(
@@ -926,11 +1089,13 @@ def _save_direct(
                 else " The embedding model did not answer, so the meaning-based check waits in "
                 "a queue and runs in the background of a running server."
             )
+    hint_note = (" " + " ".join(entity_hints)) if entity_hints else ""
     return RememberResult(
         fact_id,
         None,
-        twin_view + _similar_view(similar),
-        f"Saved as {fact_id}." + prep.redaction_note + note,
+        slot_view + twin_view + _similar_view(similar),
+        f"Saved as {fact_id}." + prep.redaction_note + note + hint_note,
+        entity_hints=entity_hints,
     )
 
 
@@ -985,9 +1150,31 @@ def _queue_proposal(
         if check_conflicts
         else []
     )
-    similar_ids = [h.id for h in similar]
+    entity_hints = (
+        tuple(find_entity_drift_hints(ctx, prep.entities, entity_counts(ctx)))
+        if prep.entities
+        else ()
+    )
+    slot_rows = _same_slot_rows(ctx, conn, prep.tier, prep.slot)
+    slot_ids = [str(r["id"]) for r in slot_rows]
+    slot_id_set = set(slot_ids)
+    similar = [h for h in similar if h.id not in slot_id_set]
+    similar_ids = slot_ids + [h.id for h in similar]
+    slot_view = [
+        {
+            "id": str(r["id"]),
+            "text": str(r["text"]),
+            "status": status_of(ctx, r),
+            "reason": "same slot",
+        }
+        for r in slot_rows
+    ]
     content = prep.content(with_links=True)
     note = _similar_note(ctx, conn, prep, similar)
+    if slot_ids:
+        note = (
+            f" Same slot '{prep.slot}' is already held by {', '.join(slot_ids)} (same slot)." + note
+        )
     refused: RememberResult | None = None
     proposal_id = ""
     # Only the proposal's own file is locked. A `global` proposal writes to `global.db`
@@ -1038,12 +1225,14 @@ def _queue_proposal(
         _mark_episode(ctx, prep.episode)
     if refused is not None:
         return refused
+    hint_note = (" " + " ".join(entity_hints)) if entity_hints else ""
     return RememberResult(
         None,
         proposal_id,
-        _similar_view(similar),
+        slot_view + _similar_view(similar),
         f"Proposal {proposal_id} for the {prep.tier} tier is waiting for the user's approval. "
-        "It is not a fact until approved." + prep.redaction_note + note,
+        "It is not a fact until approved." + prep.redaction_note + note + hint_note,
+        entity_hints=entity_hints,
     )
 
 
@@ -1079,6 +1268,9 @@ def remember(
     check_conflicts: bool = True,
     related_to: Sequence[str] | None = None,
     part_of: Sequence[str] | None = None,
+    derived_from: Sequence[str] | None = None,
+    basis: str | None = None,
+    slot: str | None = None,
     dedup: bool = True,
     as_proposal: bool = False,
 ) -> RememberResult:
@@ -1119,6 +1311,9 @@ def remember(
         valid_from=valid_from,
         related_to=related_to,
         part_of=part_of,
+        derived_from=derived_from,
+        basis=basis,
+        slot=slot,
         as_proposal=as_proposal,
     )
     needs_approval = as_proposal or (tier != "agent" and ctx.scope.require_approval)

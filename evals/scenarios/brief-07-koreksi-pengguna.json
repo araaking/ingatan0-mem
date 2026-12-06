@@ -1,0 +1,29 @@
+{
+  "id": "brief-07-koreksi-pengguna",
+  "title": "Episode yang memuat koreksi pengguna ditawarkan lebih dulu daripada obrolan biasa",
+  "category": "brief",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "capture",
+      "key": "smalltalk",
+      "user": "Halo, tolong bantu cek jadwal besok.",
+      "assistant": "Baik, jadwal besok masih kosong."
+    },
+    {
+      "op": "capture",
+      "key": "koreksi",
+      "user": "Bukan begitu, harga paket kopi sekarang Rp 85.000 bukan Rp 75.000.",
+      "assistant": "Baik, saya catat harga barunya Rp 85.000."
+    },
+    {
+      "op": "digest",
+      "key": "koreksi",
+      "expect_first": "koreksi",
+      "expect_signal": "correction"
+    }
+  ]
+}

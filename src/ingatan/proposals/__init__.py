@@ -18,6 +18,7 @@ from ingatan.facts import RELATIONS, create_fact, link_facts
 from ingatan.facts._util import is_closed, new_id, now_iso, resolve_conflicts
 from ingatan.facts.create import _find_duplicate, _find_withdrawn
 from ingatan.facts.forget import purge_freed_bytes
+from ingatan.facts.links import pinned_in_tier
 from ingatan.facts.retract import apply_retraction
 from ingatan.scope import Context, find_fact
 from ingatan.search import embed as embed_store
@@ -29,6 +30,7 @@ __all__ = [
     "approve_all",
     "pending",
     "pending_count",
+    "pin_capped",
     "purge",
     "purge_rejected",
     "reject",
@@ -276,6 +278,16 @@ def approve(ctx: Context, proposal_id: str) -> str:
                 "created": [[target_id, relation] for target_id, relation in wanted_links],
                 "skipped": skipped_links,
             }
+        if fields.get("pinned"):
+            current_pins = pinned_in_tier(ctx, proposal.tier)
+            if len(current_pins) >= ctx.scope.max_pinned:
+                fields["pinned"] = False
+                # Numbers only: no text of other facts may end up in the log (`forget`).
+                extra["pin_capped"] = {
+                    "tier": proposal.tier,
+                    "pinned": len(current_pins),
+                    "limit": ctx.scope.max_pinned,
+                }
         fields["_extra"] = extra
         create_fact(conn, ctx, fields, op="approve")
         for target_id, relation in wanted_links:
@@ -317,6 +329,21 @@ def _refuse_repeat(ctx: Context, conn: sqlite3.Connection, proposal: Proposal, t
             f"Proposal {proposal.id} is already saved as {existing['id']}. "
             f"Reject it with `ingatan proposals reject {proposal.id}`."
         )
+
+
+def pin_capped(ctx: Context, fact_id: str) -> str | None:
+    """Why approving `fact_id` saved it unpinned (tier at `max_pinned`), or None if it did not."""
+    for entry in audit.entries(ctx, fact_id=fact_id):
+        if entry.op == "approve" and entry.change is not None:
+            capped = (entry.change.get("after") or {}).get("pin_capped")
+            if not capped:
+                return None
+            return (
+                f"Saved unpinned because the {capped['tier']} tier already has "
+                f"{capped['pinned']} pinned fact(s) (limit {capped['limit']}). Unpin one with "
+                "`ingatan unpin <id>` and pin this fact if it should be pinned."
+            )
+    return None
 
 
 def skipped_links(ctx: Context, fact_id: str) -> list[str]:

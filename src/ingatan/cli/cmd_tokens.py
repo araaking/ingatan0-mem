@@ -23,10 +23,19 @@ def token_add(
     business: Annotated[str, typer.Option(help="Business the token gives access to.")],
     agent: Annotated[str, typer.Option(help="Agent name the token acts as.")],
     label: Annotated[str, typer.Option(help="Free text to tell tokens apart.")] = "",
+    read_only: Annotated[
+        bool,
+        typer.Option(
+            "--read-only", help="Restrict the token to read-only tools (brief, recall, history)."
+        ),
+    ] = False,
 ) -> None:
     """Create a token. It is shown once and only its hash is stored."""
-    raw, record = token_store.add(data_home(), business, agent, label)
-    typer.echo(f"Created token {record.id} for business {record.business}, agent {record.agent}.")
+    raw, record = token_store.add(data_home(), business, agent, label, read_only=read_only)
+    mode = " (read-only)" if record.read_only else ""
+    typer.echo(
+        f"Created token {record.id} for business {record.business}, agent {record.agent}{mode}."
+    )
     typer.echo("Copy it now. It cannot be shown again:")
     typer.echo(raw)
 
@@ -39,7 +48,8 @@ def token_list() -> None:
     if not records:
         typer.echo("No tokens. Create one with `ingatan token add`.")
     for r in records:
-        typer.echo(safe(f"{r.id}  {r.business}  {r.agent}  {r.created}  {r.label}".rstrip()))
+        mode = "  [read-only]" if r.read_only else ""
+        typer.echo(safe(f"{r.id}  {r.business}  {r.agent}  {r.created}{mode}  {r.label}".rstrip()))
 
 
 @token_app.command("revoke")

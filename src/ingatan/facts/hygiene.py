@@ -8,16 +8,37 @@ forgotten from a different business than the one that linked or paired it (see
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import timedelta
 
 from ingatan import timeutil
 from ingatan.db import transaction
 from ingatan.facts._util import is_closed
 from ingatan.facts.forget import purge_freed_bytes
+from ingatan.facts.overdue import OverdueFact
 from ingatan.scope import Context
 from ingatan.search import is_valid_sql
+from ingatan.search.core import RECALL_MISS_RETENTION_DAYS
 
-__all__ = ["GcReport", "HygieneReport", "collect_garbage", "inspect_hygiene"]
+__all__ = [
+    "COLD_DAYS",
+    "HOT_DAYS",
+    "HOT_MIN_USES",
+    "GcReport",
+    "HygieneReport",
+    "RecallGap",
+    "UsageBands",
+    "clear_gaps",
+    "cold_facts",
+    "collect_garbage",
+    "inspect_hygiene",
+    "list_gaps",
+    "usage_bands",
+]
+
+HOT_MIN_USES = 3
+HOT_DAYS = 14
+COLD_DAYS = 60
 
 # `extract.MAX_READ_FAILURES`; this module must not import `extract` (layering order), so
 # the threshold is kept here as a literal.
@@ -35,6 +56,7 @@ class HygieneReport:
     retracted_tombstones: int = 0
     left_out_episodes: int = 0
     left_out_notes: int = 0
+    tiers_over_pin_cap: dict[str, int] = field(default_factory=lambda: {})
 
 
 @dataclass(frozen=True)
@@ -118,6 +140,21 @@ def inspect_hygiene(ctx: Context) -> HygieneReport:
         "SELECT count(*) FROM notes WHERE extracted_at IS NULL AND extract_failures >= ?",
         (_LEFT_OUT_THRESHOLD,),
     ).fetchone()[0]
+    cap = ctx.scope.max_pinned
+    tiers_over_pin_cap: dict[str, int] = {}
+    for tier_name in ("agent", "business", "global"):
+        conn = ctx.conn_for_tier(tier_name)
+        where = f"{is_valid_sql()} AND pinned = 1 AND tier = :tier AND {ctx.visible_sql(conn)}"
+        if tier_name == "agent":
+            where += " AND agent = :agent"
+        count = int(
+            conn.execute(
+                f"SELECT count(*) FROM facts WHERE {where}",
+                {"now": now, "tier": tier_name, **ctx.params},
+            ).fetchone()[0]
+        )
+        if count > cap:
+            tiers_over_pin_cap[tier_name] = count
     return HygieneReport(
         orphan_edges=orphan_edges,
         orphan_conflicts=orphan_conflicts,
@@ -126,6 +163,7 @@ def inspect_hygiene(ctx: Context) -> HygieneReport:
         retracted_tombstones=int(tombstones),
         left_out_episodes=int(left_out_episodes),
         left_out_notes=int(left_out_notes),
+        tiers_over_pin_cap=tiers_over_pin_cap,
     )
 
 
@@ -159,3 +197,120 @@ def collect_garbage(ctx: Context, *, dry_run: bool = True) -> GcReport:
     if removed_edges or removed_conflicts:
         purge_freed_bytes(ctx.business, what="Orphan metadata")
     return GcReport(dry_run=False, removed_edges=removed_edges, removed_conflicts=removed_conflicts)
+
+
+@dataclass(frozen=True)
+class UsageBands:
+    """Open visible facts grouped by recall usage (F14)."""
+
+    hot: int
+    warm: int
+    cold: int
+
+
+@dataclass(frozen=True)
+class RecallGap:
+    """One recorded zero-result recall query (F14, opt-in)."""
+
+    words: str
+    count: int
+    first_at: str
+    last_at: str
+
+
+# A fact never recalled is cold once it is older than COLD_DAYS (a fact saved a minute ago is
+# not); a recalled fact is cold when its last recall is older than COLD_DAYS.
+_COLD_SQL = (
+    "CASE WHEN use_count = 0 OR last_used IS NULL THEN valid_from < :cold_cut "
+    "ELSE last_used < :cold_cut END"
+)
+
+
+def usage_bands(ctx: Context) -> UsageBands:
+    """Count open visible facts in hot, warm, and cold usage bands using SQL."""
+    now_dt = timeutil.now()
+    now = timeutil.iso(now_dt)
+    hot_cutoff = timeutil.iso(now_dt - timedelta(days=HOT_DAYS))
+    cold_cutoff = timeutil.iso(now_dt - timedelta(days=COLD_DAYS))
+    hot = warm = cold = 0
+    for conn in ctx.connections():
+        row = conn.execute(
+            "SELECT "
+            "  coalesce(sum(CASE WHEN use_count >= :hot_n AND last_used IS NOT NULL "
+            "    AND last_used >= :hot_cut THEN 1 ELSE 0 END), 0) AS hot_c, "
+            f"  coalesce(sum(CASE WHEN {_COLD_SQL} THEN 1 ELSE 0 END), 0) AS cold_c, "
+            "  count(*) AS total_c "
+            f"FROM facts WHERE {is_valid_sql()} AND {ctx.visible_sql(conn)}",
+            {
+                "now": now,
+                "hot_n": HOT_MIN_USES,
+                "hot_cut": hot_cutoff,
+                "cold_cut": cold_cutoff,
+                **ctx.params,
+            },
+        ).fetchone()
+        h = int(row["hot_c"])
+        c = int(row["cold_c"])
+        t = int(row["total_c"])
+        hot += h
+        cold += c
+        warm += max(0, t - h - c)
+    return UsageBands(hot=hot, warm=warm, cold=cold)
+
+
+def cold_facts(ctx: Context, *, limit: int | None = None) -> list[OverdueFact]:
+    """Open visible facts never recalled or not recalled in `COLD_DAYS` (never auto-deleted)."""
+    now_dt = timeutil.now()
+    now = timeutil.iso(now_dt)
+    cold_cutoff = timeutil.iso(now_dt - timedelta(days=COLD_DAYS))
+    found: list[OverdueFact] = []
+    for conn in ctx.connections():
+        rows = conn.execute(
+            "SELECT id, text, tier, category, review_after, valid_from, last_used "
+            f"FROM facts WHERE {is_valid_sql()} AND {ctx.visible_sql(conn)} "
+            f"AND ({_COLD_SQL}) "
+            "ORDER BY coalesce(last_used, '') ASC, valid_from ASC, id ASC",
+            {"now": now, "cold_cut": cold_cutoff, **ctx.params},
+        ).fetchall()
+        for row in rows:
+            found.append(
+                OverdueFact(
+                    id=str(row["id"]),
+                    text=str(row["text"]),
+                    tier=str(row["tier"]),
+                    category=str(row["category"]),
+                    review_after=str(row["last_used"] or row["valid_from"]),
+                    valid_from=str(row["valid_from"]),
+                )
+            )
+    found.sort(key=lambda f: (f.review_after, f.id))
+    return found if limit is None else found[:limit]
+
+
+def list_gaps(ctx: Context, *, limit: int = 50) -> list[RecallGap]:
+    """Return recorded zero-result queries ordered by frequency (excluding expired rows)."""
+    cutoff = timeutil.iso(timeutil.now() - timedelta(days=RECALL_MISS_RETENTION_DAYS))
+    rows = ctx.business.execute(
+        "SELECT words, n, first_at, last_at FROM recall_misses "
+        "WHERE last_at >= ? ORDER BY n DESC, last_at DESC LIMIT ?",
+        (cutoff, max(1, limit)),
+    ).fetchall()
+    return [
+        RecallGap(
+            words=str(r["words"]),
+            count=int(r["n"]),
+            first_at=str(r["first_at"]),
+            last_at=str(r["last_at"]),
+        )
+        for r in rows
+    ]
+
+
+def clear_gaps(ctx: Context) -> int:
+    """Empty the `recall_misses` table and scrub freed pages. Returns number of deleted rows."""
+    with transaction(ctx.business):
+        cur = ctx.business.execute("DELETE FROM recall_misses")
+        removed = int(cur.rowcount or 0)
+    if removed:
+        purge_freed_bytes(ctx.business, what="Recall misses")
+    return removed

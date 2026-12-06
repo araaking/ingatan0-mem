@@ -96,13 +96,14 @@ All of B is verified (web) from https://code.claude.com/docs/en/hooks (fetched i
 - Inject context, two ways: plain text on stdout with exit 0 is added as context Claude sees; or JSON `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"..."}}`. Other output fields: `initialUserMessage`, `sessionTitle`, `watchPaths`, `reloadSkills`.
 - Cannot block. Exit 2 only shows stderr to the user.
 - claude-mem runs its context hook on `startup|clear|compact`, not on `resume` (`hooks.json` lines 35-48: verified (local)). That is a choice, not a rule.
-- Whether injected context is capped in size: **not verified**.
+- Whether injected context is capped in size: Claude Code drops `SessionStart` `additionalContext` past ~10,000 characters without an error; Ingatan caps its `SessionStart` output at `HOOK_OUTPUT_MAX_CHARS` (9,000 characters) by rebuilding the brief with a smaller budget.
 
 ### B2. UserPromptSubmit
 
 - Stdin JSON: common fields plus `prompt` (the submitted text), `session_title` if set. Example in the doc has `session_id`, `transcript_path`, `cwd`, `permission_mode`, `hook_event_name`, `prompt`.
 - Also fires for turns Claude Code starts on its own, so `prompt` may not be typed by a human (web). How to tell the two apart: **not verified**.
 - Can block (exit 2, or `decision: "block"`). Can inject with stdout or `additionalContext`. Default timeout 30 s for command hooks on this event.
+- Ingatan strips balanced `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks before writing `pending/` or capturing, and supports opt-in per-prompt recall injection via `[hooks] inject_recall = true` in `<INGATAN_HOME>/config.toml` or `INGATAN_INJECT_RECALL=1` (never accepted from project `.ingatan.toml`).
 
 - Observed 2026-12-05 (Claude Code 2.1.330, one real headless turn): the `UserPromptSubmit` payload and the `Stop` payload carried the same `prompt_id`. One turn only; Ingatan pairs by it when it is present and falls back to the session when it is not.
 
@@ -212,6 +213,11 @@ Nothing contradicts DESIGN.md's lines 90-101; its claims are now verified. Refin
 - Settings file locations and merge order for hooks.
 - Transcript guarantees beyond the one local file (one block per line, shape of injected user lines).
 
-## Addendum: implemented hybrid provider (2026-12-02)
+## Addendum: implemented hybrid provider (2026-12-02) and later hook hardening
 
-The recommended mapping above is now implemented in `src/ingatan/integrations/hermes/` (hybrid: capture + brief injection + per-turn prefetch + built-in-write mirroring on the provider, seven tools on the MCP server). Implemented hooks: `initialize`, `system_prompt_block`, `prefetch`, `queue_prefetch`, `sync_turn`, `on_turn_start`, `on_session_switch`, `on_session_end`, `on_pre_compress`, `on_memory_write`, `shutdown`, `get_config_schema`, `save_config` (+ `read_config_fields`/`write_config_fields`, `unavailable_reason`, `recall_status`). `docs/setup-hermes.md` describes the installer and scope resolution (env > `.ingatan.toml` > `$HERMES_HOME/ingatan.json` > `<INGATAN_HOME>/config.toml`). Marks: **implemented (local tests)**, still **not verified against a running Hermes install** — the "Not verified" summary above stands until a real Hermes session records episodes and receives the brief.
+The recommended mapping above is now implemented in `src/ingatan/integrations/hermes/` (hybrid: capture + brief injection + per-turn prefetch + built-in-write mirroring on the provider, eight MCP tools on the server). Implemented hooks: `initialize`, `system_prompt_block`, `prefetch`, `queue_prefetch`, `sync_turn`, `on_turn_start`, `on_session_switch`, `on_session_end`, `on_pre_compress`, `on_memory_write`, `shutdown`, `get_config_schema`, `save_config` (+ `read_config_fields`/`write_config_fields`, `unavailable_reason`, `recall_status`). `docs/setup-hermes.md` describes the installer and scope resolution (env > `.ingatan.toml` > `$HERMES_HOME/ingatan.json` > `<INGATAN_HOME>/config.toml`). Marks: **implemented (local tests)**, still **not verified against a running Hermes install** — the "Not verified" summary above stands until a real Hermes session records episodes and receives the brief.
+
+Subsequent hardening in `integrations/claude_code/` and `integrations/hermes/`:
+- Balanced `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks are stripped in one linear pass before pending-file writes, capture, redaction, and storage; brief and recall/prefetch injections are wrapped in `<ingatan-context>`.
+- `SessionStart` builds the brief once with a budget capped so the output fits `HOOK_OUTPUT_MAX_CHARS` (9,000 chars), `capture-errors.log` is capped at 256 KiB, and `ingatan hooks status` / `ingatan doctor` inspect capture health read-only. The per-session ledger of fact ids already shown is `pending/<session>.served` (pruned after seven days like pending prompts, and not counted as a prompt file).
+- `ingatan ingest --claude-memory` imports `~/.claude/projects/<encoded-cwd>/memory/*.md` (64 KiB cap, YAML frontmatter headings; the folder name encodes every non-ASCII-alphanumeric character of the path as `-`, as Claude Code does).

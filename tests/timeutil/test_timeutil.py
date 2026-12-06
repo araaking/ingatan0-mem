@@ -53,3 +53,16 @@ def test_frozen_clock_fixture_is_frozen_then_reset(frozen_clock: object) -> None
 def test_clock_is_unfrozen_after_the_fixture_test() -> None:
     # Pytest runs tests in file order, so this follows the fixture test above.
     assert timeutil.iso(timeutil.now()) != "2026-11-11T09:00:00Z"
+
+
+@pytest.mark.parametrize("name", ["/etc/passwd", "Asia", "../Asia/Jakarta"])
+def test_malformed_zone_keys_are_a_validation_error(name: str) -> None:
+    with pytest.raises(ValidationError, match="Unknown timezone"):
+        timeutil.resolve_timezone(name)
+
+
+def test_missing_zone_data_message_names_the_two_ways_out() -> None:
+    with pytest.raises(ValidationError) as info:
+        timeutil.resolve_timezone("Asia/Jakrta")
+    assert "tzdata" in info.value.message
+    assert "+07:00" in info.value.message

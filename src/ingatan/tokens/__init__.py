@@ -28,12 +28,20 @@ from ingatan import timeutil
 from ingatan.errors import ConfigError, NotFoundError
 from ingatan.scope import (
     DEFAULT_EPISODE_SHARE,
+    DEFAULT_MAX_PINNED,
     DEFAULT_TOKEN_BUDGET,
+    ConsolidateConfig,
     Scope,
     load_home_config,
     parse_bool,
+    parse_consolidate,
     parse_embeddings,
     parse_episode_share,
+    parse_feedback_enabled,
+    parse_max_pinned,
+    parse_recall_token_budget,
+    parse_record_misses,
+    parse_timezone,
     validate_agent,
     validate_business,
 )
@@ -54,6 +62,7 @@ _T = TypeVar("_T")
 TOKEN_PREFIX = "igt_"
 FILE_NAME = "tokens.json"
 LOCK_NAME = ".tokens.lock"
+FILE_VERSION = 2
 
 # Windows refuses access for a moment to a file that was just replaced (a virus scanner or
 # the indexer still has it open), where POSIX never does: there a read or a replace that
@@ -148,6 +157,7 @@ class Token:
     agent: str
     label: str
     created: str
+    read_only: bool = False
 
 
 def tokens_path(home: Path) -> Path:
@@ -177,6 +187,9 @@ def _record(item: object) -> Token:
     label = data.get("label", "")
     if not all(isinstance(v, str) for v in (*values.values(), label)):
         raise ConfigError("A record in tokens.json has a field that is not text.")
+    read_only = data.get("read_only", False)
+    if not isinstance(read_only, bool):
+        raise ConfigError("A record in tokens.json has a 'read_only' field that is not a boolean.")
     # `hash_token` gives 64 lowercase hex digits. Anything else (also a non-ASCII value,
     # which makes `hmac.compare_digest` raise TypeError) can never match a token.
     if not _HASH_FORMAT.fullmatch(values["hash"]):
@@ -184,7 +197,7 @@ def _record(item: object) -> Token:
             f"The record {values['id']!r} in tokens.json has a 'hash' that is not 64 "
             "lowercase hex digits."
         )
-    return Token(label=label, **values)
+    return Token(label=label, read_only=read_only, **values)
 
 
 def _with_access_retries(action: Callable[[], _T]) -> _T:
@@ -212,21 +225,48 @@ def _read(path: Path) -> list[Token]:
         document = json.loads(text)
     except ValueError as exc:
         raise ConfigError(f"{path} is not valid JSON: {exc}") from exc
-    items = document.get("tokens") if isinstance(document, dict) else None  # pyright: ignore[reportUnknownVariableType]
+    if not isinstance(document, dict):
+        raise ConfigError(f'{path} must hold an object with a "tokens" list.')
+    version = document.get("version", 1)  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ConfigError(f"{path} has an invalid version {version!r}.")
+    if version > FILE_VERSION:
+        raise ConfigError(
+            f"{path} is at format version {version}, newer than this Ingatan supports "
+            f"({FILE_VERSION}). Upgrade Ingatan."
+        )
+    if version >= 2 and "entries" in document:
+        items = document.get("entries")  # pyright: ignore[reportUnknownVariableType]
+    else:
+        items = document.get("tokens")  # pyright: ignore[reportUnknownVariableType]
     if not isinstance(items, list):
         raise ConfigError(f'{path} must hold an object with a "tokens" list.')
     return [_record(item) for item in items]  # pyright: ignore[reportUnknownVariableType]
+
+
+def _serialize_record(record: Token) -> dict[str, Any]:
+    data = asdict(record)
+    if not record.read_only:
+        data.pop("read_only", None)
+    return data
 
 
 def _write(path: Path, records: list[Token]) -> None:
     """Atomic rewrite: a temp file in the same folder, then `os.replace`.
 
     `mkstemp` creates the file with mode 0600 on POSIX; Windows has no such mode bits.
+    When any record is `read_only`, writes format version 2 (`"version": 2, "entries": [...]`)
+    so an older Ingatan (which ignores unknown keys under `"tokens"`) refuses the file instead
+    of granting write access to a read-only token.
     """
     _private_folder(path.parent)
-    payload = json.dumps(
-        {"tokens": [asdict(r) for r in records]}, ensure_ascii=False, indent=2, sort_keys=True
+    serialized = [_serialize_record(r) for r in records]
+    doc: dict[str, Any] = (
+        {"version": FILE_VERSION, "entries": serialized}
+        if any(r.read_only for r in records)
+        else {"tokens": serialized}
     )
+    payload = json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True)
     fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=".tokens-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
@@ -248,7 +288,9 @@ def new_secret() -> str:
     return TOKEN_PREFIX + body
 
 
-def add(home: Path, business: str, agent: str, label: str = "") -> tuple[str, Token]:
+def add(
+    home: Path, business: str, agent: str, label: str = "", *, read_only: bool = False
+) -> tuple[str, Token]:
     """Create a token for a scope. Returns the raw token (shown once) and its stored record."""
     business = validate_business(business)
     agent = validate_agent(agent)
@@ -267,6 +309,7 @@ def add(home: Path, business: str, agent: str, label: str = "") -> tuple[str, To
             agent=agent,
             label=label.strip(),
             created=timeutil.iso(timeutil.now()),
+            read_only=bool(read_only),
         )
         _write(path, [*records, record])
         return raw, record
@@ -328,6 +371,34 @@ class TokenStore:
         """Currently authorized `(business, agent)` pairs from `tokens.json`."""
         self._refresh()
         return {(r.business, r.agent) for r in self._records}
+
+    def server_read_only(self) -> bool:
+        """Server-wide read-only: `INGATAN_READ_ONLY`, else `[server] read_only` of the home config.
+
+        The same precedence as stdio and the CLI. A read-only token is read-only whatever
+        this says; callers combine the two.
+        """
+        raw_env = (os.environ.get("INGATAN_READ_ONLY") or "").strip()
+        if raw_env:
+            return parse_bool(raw_env, label="INGATAN_READ_ONLY")
+        home_cfg = self._refresh_home_config()
+        server_section = home_cfg.get("server")
+        if isinstance(server_section, dict) and "read_only" in server_section:
+            return parse_bool(
+                server_section["read_only"],
+                label=f"[server] read_only in {self.home / 'config.toml'}",
+            )
+        return False
+
+    def active_scope_keys(self) -> set[tuple[str, str, bool]]:
+        """Currently authorized `(business, agent, effective read_only)` triples.
+
+        `read_only` is the token's own flag combined with the server-wide setting
+        (`server_read_only`), so it matches `Scope.read_only` of a looked-up token.
+        """
+        self._refresh()
+        server_ro = self.server_read_only()
+        return {(r.business, r.agent, r.read_only or server_ro) for r in self._records}
 
     def _refresh(self) -> None:
         path = tokens_path(self.home)
@@ -394,6 +465,12 @@ class TokenStore:
             require_approval = False
         embeddings = parse_embeddings(os.environ, {}, home_cfg, home_origin=home_origin)
         share = parse_episode_share(home_cfg, home_origin)
+        max_pinned = parse_max_pinned(home_cfg, home_origin)
+        recall_budget = parse_recall_token_budget(home_cfg, home_origin)
+        tz_name = parse_timezone(home_cfg, home_origin) or ""
+        fb_enabled = bool(parse_feedback_enabled(home_cfg, home_origin))
+        cons_cfg = parse_consolidate(home_cfg, home_origin) or ConsolidateConfig()
+        rec_misses = bool(parse_record_misses(home_cfg, home_origin))
         return Scope(
             business=business,
             agent=agent,
@@ -402,4 +479,11 @@ class TokenStore:
             require_approval=require_approval,
             embeddings=embeddings,
             episode_share=DEFAULT_EPISODE_SHARE if share is None else share,
+            read_only=match.read_only or self.server_read_only(),
+            max_pinned=DEFAULT_MAX_PINNED if max_pinned is None else max_pinned,
+            recall_token_budget=recall_budget,
+            timezone=tz_name,
+            feedback_enabled=fb_enabled,
+            consolidate=cons_cfg,
+            record_misses=rec_misses,
         )

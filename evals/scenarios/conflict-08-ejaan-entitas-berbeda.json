@@ -1,0 +1,42 @@
+{
+  "id": "conflict-08-ejaan-entitas-berbeda",
+  "title": "Petunjuk ejaan entitas (Pak Budi vs Bapak Budi) membantu agen menyamakan ejaan sehingga konflik terdeteksi",
+  "category": "conflict",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "f1",
+      "text": "Ongkir pengiriman untuk Pak Budi Rp 15.000 per paket.",
+      "keywords": ["ongkir", "pengiriman", "budi"],
+      "entities": ["Pak Budi"],
+      "tier": "business"
+    },
+    {
+      "op": "remember",
+      "key": "f2",
+      "text": "Bapak Budi minta kirim pakai kurir sore.",
+      "keywords": ["kurir", "sore", "budi"],
+      "entities": ["Bapak Budi"],
+      "tier": "business",
+      "expect_hint": "Pak Budi"
+    },
+    {
+      "op": "remember",
+      "key": "f3",
+      "text": "Ongkir pengiriman untuk Pak Budi naik menjadi Rp 20.000 per paket.",
+      "keywords": ["ongkir", "pengiriman", "budi"],
+      "entities": ["Pak Budi"],
+      "tier": "business"
+    },
+    {
+      "op": "recall",
+      "query": "ongkir pengiriman Pak Budi",
+      "expect_top5": ["f3", "f1"],
+      "expect_status": { "f3": "possible conflict", "f1": "possible conflict" }
+    }
+  ]
+}
