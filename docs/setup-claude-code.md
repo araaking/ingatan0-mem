@@ -133,7 +133,7 @@ returns: about one second on the Windows test machine (the UserPromptSubmit hook
 before each prompt at about the same cost).
 
 **Coming from 0.1.0:** that version wrote the Stop hook with `"async": true`, and in a
-headless run it captured nothing. Upgrade Ingatan, then run `ingatan hooks install` again
+headless run it captured nothing. The fix is in 0.1.1: upgrade Ingatan to 0.1.1 or later, then run `ingatan hooks install` again
 (with `--user` if you installed it there). It removes `async` from an Ingatan Stop hook that
 has it, says why, and keeps everything else in the file; a second run reports nothing to
 change. A hook of someone else keeps its own settings.
