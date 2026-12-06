@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-06
+
+A fix for the capture of headless Claude Code runs, found by running the hooks in real sessions.
+
 ### Fixed
 - **Turns of a headless Claude Code run are captured (`integrations/claude_code/install.py`)**: the Stop hook is no longer installed as a background hook (`"async": true`). Claude Code ends a headless run (`claude -p`) without waiting for a background hook and kills it, so 0.1.0 captured nothing there and logged nothing; measured on Claude Code 2.1.330 on Windows 11, where three turns (a new session, the same session resumed, another new session) were captured with the right prompt and reply once Stop ran in the foreground. Interactive sessions, the compact and clear flows, and macOS and Linux were not tested.
 
