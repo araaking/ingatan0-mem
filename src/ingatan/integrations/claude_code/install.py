@@ -51,6 +51,8 @@ class ConfigChange:
     path: Path
     before: str
     after: str
+    # One line for the user about why the change is made, when it is not self-evident.
+    note: str = ""
 
 
 def _read(project_dir: Path) -> tuple[Path, str, dict[str, Any], dict[str, Any]]:
@@ -190,6 +192,9 @@ HOOK_ENTRIES: dict[str, dict[str, Any]] = {
             }
         ]
     },
+    # Not `"async": true`: Claude Code kills a background hook when a headless run
+    # (`claude -p`) ends, and the capture never finishes. Stop now holds up the end of a
+    # turn until the hook returns, which `hooks.run` keeps short and always exit 0.
     "Stop": {
         "hooks": [
             {
@@ -197,11 +202,14 @@ HOOK_ENTRIES: dict[str, dict[str, Any]] = {
                 "command": "ingatan",
                 "args": ["hook", "stop"],
                 "timeout": 30,
-                "async": True,
             }
         ]
     },
 }
+_MIGRATION_NOTE = (
+    "The capture hook (Stop) is no longer run in the background: Claude Code cuts a "
+    "background hook off when a headless run ends, so nothing was captured there."
+)
 _HOOKS_BY_HAND = "Add the hooks yourself as docs/setup-claude-code.md shows."
 
 
@@ -216,6 +224,13 @@ def _runs_ingatan_hook(handler: Any) -> bool:
         words += [str(arg) for arg in args]  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
     line = " ".join(words)
     return "ingatan" in line and " hook " in f" {line} "
+
+
+def _runs_stop_hook(handler: Any) -> bool:
+    """Whether one hook handler runs `ingatan hook stop`, in whatever spelling."""
+    return _runs_ingatan_hook(handler) and " hook stop" in " " + " ".join(
+        [str(handler.get("command") or ""), *map(str, handler.get("args") or [])]  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportUnknownVariableType]
+    )
 
 
 def _has_ingatan_hook(entries: Any) -> bool:
@@ -264,11 +279,26 @@ def hooks_change(settings_path: Path) -> ConfigChange | None:
         elif not _has_ingatan_hook(current):
             current.append(json.loads(json.dumps(entry)))  # pyright: ignore[reportUnknownMemberType]
             changed = True
-    if not changed:
+    # Migration: older installs wrote the Stop hook with `"async": true`. Only Ingatan's own
+    # Stop handler loses that key; anyone else's hook keeps theirs.
+    migrated = False
+    stop_entries = hooks.get("Stop")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+    for entry in stop_entries if isinstance(stop_entries, list) else []:  # pyright: ignore[reportUnknownVariableType]
+        handlers = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        for handler in handlers if isinstance(handlers, list) else []:  # pyright: ignore[reportUnknownVariableType]
+            if _runs_stop_hook(handler) and handler.get("async") is True:  # pyright: ignore[reportUnknownMemberType]
+                del handler["async"]  # pyright: ignore[reportUnknownMemberType]
+                migrated = True
+    if not changed and not migrated:
         return None
     indent_match = _FIRST_INDENT.search(before)
     indent: str | int = indent_match.group(1) if indent_match else 2
     after = json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
     if "\r\n" in before:
         after = after.replace("\n", "\r\n")
-    return ConfigChange(path=settings_path, before=before, after=after)
+    return ConfigChange(
+        path=settings_path,
+        before=before,
+        after=after,
+        note=_MIGRATION_NOTE if migrated else "",
+    )

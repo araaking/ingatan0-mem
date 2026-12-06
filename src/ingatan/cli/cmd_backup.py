@@ -256,7 +256,12 @@ def hooks_install(
     if change is None:
         typer.echo(f"{base / relative} already runs the Ingatan hooks. Nothing to change.")
         return
-    typer.echo(f"This adds the Ingatan hooks to {change.path}:")
+    typer.echo(
+        f"This {'changes' if change.note else 'adds'} the Ingatan hooks "
+        f"{'in' if change.note else 'to'} {change.path}:"
+    )
+    if change.note:
+        typer.echo(change.note)
     for line in _import(module, "diff_lines")(change):
         typer.echo(safe(line))
     if not yes:

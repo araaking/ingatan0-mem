@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **Turns of a headless Claude Code run are captured (`integrations/claude_code/install.py`)**: the Stop hook is no longer installed as a background hook (`"async": true`). Claude Code ends a headless run (`claude -p`) without waiting for a background hook and kills it, so 0.1.0 captured nothing there and logged nothing; measured on Claude Code 2.1.330 on Windows 11, where three turns (a new session, the same session resumed, another new session) were captured with the right prompt and reply once Stop ran in the foreground. Interactive sessions, the compact and clear flows, and macOS and Linux were not tested.
+
+### Changed
+- **`ingatan hooks install` run again removes the old key and says why (`integrations/claude_code/install.py`, `cli/cmd_backup.py`)**: an Ingatan Stop hook that has `"async": true` loses that key (nothing else in the file changes, and another tool's hook keeps its own settings), with a line explaining it; a second run reports nothing to change. Stop now holds up the end of a turn until the capture returns, about a second on the Windows test machine (the UserPromptSubmit hook already runs before each prompt at about the same cost).
 ## [0.1.0] - 2026-12-05
 
 First release on PyPI (`uv tool install ingatan`).

@@ -113,6 +113,11 @@ All of B is verified (web) from https://code.claude.com/docs/en/hooks (fetched i
 - Hand work back: yes. `{"decision":"block","reason":"..."}` on stdout (exit 0), or exit 2 with the reason on stderr, keeps Claude working; `hookSpecificOutput.additionalContext` also continues the turn but is labelled as hook feedback, not an error (doc lines 276-295). Loop protection: after 8 consecutive continuations Claude Code overrides the block (cap changeable with `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`; resets when Claude calls a tool). Check `stop_hook_active` to avoid blocking forever.
 - SessionEnd: stdin has `reason` (`clear`, `resume`, `logout`, `prompt_input_exit`, `other`). It cannot block and cannot hand work back; exit 2 only shows stderr to the user. Its hooks share a 1.5 second budget by default; a per-hook `timeout` raises it, up to 60 s. It does not run reliably on a crash or kill: **not verified** (no statement read either way).
 
+- Observed 2026-12-06 (A, with the published 0.1.0 package whose Stop hook was installed with `"async": true`): real headless sessions (`claude -p`) on Claude Code 2.1.330, Windows 11, a scratch data folder. The SessionStart hook injected the brief and the model answered a question from it; the UserPromptSubmit hook stored the prompt in `pending/<session>.<prompt_id>.json`; the Stop hook captured nothing in two of two turns and logged nothing. A probe hook installed the same way wrote a line when it started and never reached the line after a three-second sleep: when a headless run ends, Claude Code exits and a background hook is killed with it. One `ingatan hook stop` call took about 1.1 seconds on that machine.
+- Observed 2026-12-06 (B, Stop installed without `async`): three turns (a new session, the same session resumed, another new session) were all captured with the right prompt and the right reply; the pending folder was empty afterwards; the third session's brief listed the two earlier episodes under "Episodes to digest"; `capture-errors.log` had no line. The installer, run over a settings file holding the old async entry and another setting, removed only that key and kept the rest; a second run reported nothing to change.
+- Not tested: an interactive (non-headless) session (the process stays alive between turns, so an async hook probably finishes there, but that was not observed), the compact and clear flows, macOS and Linux sessions, and the MCP server started by Claude Code in the same session.
+- Consequence: `async: true` is not used for Stop. Stop now holds up the end of each turn until the capture returns, about a second on the Windows test machine.
+
 ### B4. Transcript JSONL, last assistant text
 
 Verified (local) by counting block types in one real transcript from this project (`~/.claude/projects/<project>/<session>.jsonl`, current Claude Code version; format can change):
@@ -177,7 +182,7 @@ Answered: partly, and it is the wrong tool.
 
 Claude Code:
 - Inject: `SessionStart`, matcher `startup|clear|compact` (add `resume` if the brief should refresh on resume; claude-mem skips it). Print the brief, plus at most three pending episodes to digest, as `additionalContext` (or plain stdout).
-- Capture: `UserPromptSubmit` stores the prompt (or spools it keyed by `session_id`); `Stop` stores the reply from `last_assistant_message` and pairs it with the spooled prompt. Run `Stop` with `async: true` and always exit 0. Transcript is a fallback only (it may lag at Stop time).
+- Capture: `UserPromptSubmit` stores the prompt (or spools it keyed by `session_id`); `Stop` stores the reply from `last_assistant_message` and pairs it with the spooled prompt. Run `Stop` without `async` (see the 2026-12-06 observations in B3: a background hook is killed when a headless run ends) and always exit 0. Transcript is a fallback only (it may lag at Stop time).
 - Never block, never exit 2.
 
 Hermes:
