@@ -10,10 +10,19 @@ from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts._util import is_closed, now_iso, reload_open, resolve_conflicts
 from ingatan.scope import Context, find_fact
+from ingatan.search import is_valid_sql
 
-__all__ = ["RELATIONS", "link_facts", "related_ids", "set_pinned", "unlink_facts"]
+__all__ = [
+    "RELATIONS",
+    "link_facts",
+    "pin_cap_message",
+    "pinned_in_tier",
+    "related_ids",
+    "set_pinned",
+    "unlink_facts",
+]
 
-RELATIONS = ("related_to", "part_of")
+RELATIONS = ("related_to", "part_of", "derived_from")
 
 
 def _edge_log_scope(ctx: Context, src_row: sqlite3.Row, dst_row: sqlite3.Row) -> tuple[str, str]:
@@ -75,6 +84,7 @@ def link_facts(
             audit.write(
                 ctx.business,
                 agent=ctx.scope.agent,
+                **audit.pass_kwargs(ctx),
                 op="link",
                 fact_id=src_id,
                 tier=log_tier,
@@ -153,6 +163,7 @@ def unlink_facts(
             audit.write(
                 ctx.business,
                 agent=ctx.scope.agent,
+                **audit.pass_kwargs(ctx),
                 op="unlink",
                 fact_id=src_id,
                 tier=log_tier,
@@ -177,6 +188,42 @@ def related_ids(ctx: Context, fact_id: str) -> list[tuple[str, str]]:
     return [(str(r["other"]), str(r["relation"])) for r in rows]
 
 
+def pinned_in_tier(ctx: Context, tier: str) -> list[sqlite3.Row]:
+    """Open pinned facts in `tier` visible to `ctx`, least used first."""
+    conn = ctx.conn_for_tier(tier)
+    where = f"{is_valid_sql()} AND pinned = 1 AND tier = :tier AND {ctx.visible_sql(conn)}"
+    if tier == "agent":
+        where += " AND agent = :agent"
+    return list(
+        conn.execute(
+            f"SELECT id, text, use_count, last_used, seq FROM facts WHERE {where} "
+            "ORDER BY use_count ASC, coalesce(last_used, '') ASC, seq ASC",
+            {"now": now_iso(), "tier": tier, **ctx.params},
+        ).fetchall()
+    )
+
+
+def pin_cap_message(
+    tier: str, rows: list[sqlite3.Row], cap: int, *, saved_unpinned: bool = False
+) -> str:
+    """Explain that `tier` reached `max_pinned`, listing the least-used pinned fact ids."""
+    examples = ", ".join(f"{r['id']} ({' '.join(str(r['text']).split())[:50]})" for r in rows[:5])
+    if saved_unpinned:
+        base = (
+            f" Saved unpinned because the {tier} tier already has {len(rows)} pinned fact(s) "
+            f"(limit {cap}). Ask the user to unpin one with `ingatan unpin <id>` rather than "
+            "retrying."
+        )
+    else:
+        base = (
+            f"Tier '{tier}' already has {len(rows)} pinned fact(s) (limit {cap}). "
+            "Unpin one first with `ingatan unpin <id>`."
+        )
+    if examples:
+        base += f" Least used pinned: {examples}."
+    return base
+
+
 def set_pinned(ctx: Context, fact_id: str, pinned: bool, *, _audit: bool = True) -> None:
     """Pin or unpin an open visible fact so it stays prioritized in `brief` and `recall`."""
     found = find_fact(ctx, fact_id)
@@ -194,11 +241,18 @@ def set_pinned(ctx: Context, fact_id: str, pinned: bool, *, _audit: bool = True)
         prev = bool(row["pinned"])
         if prev == nxt:
             return
+        if nxt:
+            tier = str(row["tier"])
+            cap = ctx.scope.max_pinned
+            current = pinned_in_tier(ctx, tier)
+            if len(current) >= cap:
+                raise ValidationError(pin_cap_message(tier, current, cap, saved_unpinned=False))
         conn.execute("UPDATE facts SET pinned = ? WHERE id = ?", (1 if nxt else 0, fact_id))
         if _audit:
             audit.write(
                 conn,
                 agent=ctx.scope.agent,
+                **audit.pass_kwargs(ctx),
                 op="pin",
                 fact_id=fact_id,
                 tier=str(row["tier"]),

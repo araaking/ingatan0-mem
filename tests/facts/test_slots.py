@@ -1,0 +1,123 @@
+"""Tests for F11: slot keys (one current value per named thing, D5)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from ingatan import audit, facts, search
+from ingatan.cli.commands import app as cli_app
+from ingatan.errors import ValidationError
+from ingatan.facts.export import export_facts
+from ingatan.scope import Context, Scope, open_context
+
+
+def test_invalid_slots_are_refused(ctx: Context) -> None:
+    for bad in ("Harga:Paket-A", "harga paket", "a" * 81, "harga/paket", "harga@a"):
+        with pytest.raises(ValidationError):
+            facts.remember(ctx, "Harga Rp 10.000", keywords=["harga"], slot=bad)
+
+
+def test_same_slot_surfaces_first_opens_conflict_and_never_auto_closes(ctx: Context) -> None:
+    r1 = facts.remember(
+        ctx,
+        "Harga paket A adalah Rp 50.000.",
+        keywords=["harga", "paket"],
+        tier="business",
+        slot="harga:paket-a",
+    )
+    r2 = facts.remember(
+        ctx,
+        "Biaya baru paket A menjadi Rp 60.000.",
+        keywords=["biaya", "paket"],
+        tier="business",
+        slot="harga:paket-a",
+    )
+    assert r1.fact_id and r2.fact_id
+    assert r2.similar[0]["id"] == r1.fact_id
+    assert r2.similar[0].get("reason") == "same slot"
+    assert "same slot" in r2.message.lower()
+
+    # Neither fact was auto-closed (D5): both are open with 'possible conflict'.
+    res = search.recall(ctx, "paket A", limit=5)
+    by_id = {h.id: h for h in res.facts}
+    assert by_id[r1.fact_id].slot == "harga:paket-a"
+    assert by_id[r2.fact_id].slot == "harga:paket-a"
+    assert by_id[r1.fact_id].status == "possible conflict"
+    assert by_id[r2.fact_id].status == "possible conflict"
+
+    # Superseding r1 with r2 closes r1 cleanly; undo reopens it.
+    facts.supersede(ctx, r1.fact_id, r2.fact_id)
+    res_after = search.recall(ctx, "paket A", limit=5)
+    assert [h.id for h in res_after.facts] == [r2.fact_id]
+    assert res_after.facts[0].status == "valid"
+
+    supersede_log = [e for e in audit.entries(ctx) if e.op == "supersede"][-1]
+    audit.undo(ctx, supersede_log.id)
+    res_undone = search.recall(ctx, "paket A", limit=5)
+    assert {h.id for h in res_undone.facts} == {r1.fact_id, r2.fact_id}
+
+
+def test_slot_isolation_across_tiers_and_agents(ingatan_home: Path) -> None:
+    ctx_a = open_context(Scope("tokoku", "agent-a", ingatan_home))
+    ctx_b = open_context(Scope("tokoku", "agent-b", ingatan_home))
+    try:
+        # Agent A private slot vs business slot vs Agent B private slot.
+        ra = facts.remember(
+            ctx_a, "Catatan privat A.", keywords=["catatan"], tier="agent", slot="status:stok"
+        )
+        rb = facts.remember(
+            ctx_b, "Catatan privat B.", keywords=["catatan"], tier="agent", slot="status:stok"
+        )
+        rbiz = facts.remember(
+            ctx_a, "Status bisnis.", keywords=["status"], tier="business", slot="status:stok"
+        )
+        assert ra.fact_id and rb.fact_id and rbiz.fact_id
+        # None of these cross-reported each other.
+        assert rb.similar == []
+        assert rbiz.similar == []
+    finally:
+        ctx_a.close()
+        ctx_b.close()
+
+
+def test_slot_export_import_and_cli_slots_command(ingatan_home: Path, tmp_path: Path) -> None:
+    scope = Scope("tokoku", "claude-a", ingatan_home)
+    with open_context(scope) as ctx:
+        facts.remember(
+            ctx,
+            "Tarif paket A Rp 50.000.",
+            keywords=["tarif"],
+            tier="business",
+            slot="harga:paket-a",
+        )
+        facts.remember(
+            ctx,
+            "Tarif paket A Rp 55.000.",
+            keywords=["tarif"],
+            tier="business",
+            slot="harga:paket-a",
+        )
+        exported = export_facts(ctx)
+        assert all(rec.get("slot") == "harga:paket-a" for rec in exported)
+
+    runner = CliRunner()
+    res = runner.invoke(cli_app, ["slots", "--business", "tokoku", "--agent", "claude-a"])
+    assert res.exit_code == 0
+    assert "harga:paket-a" in res.output
+    assert "2 open facts" in res.output
+
+    # Round-trip import into a second business.
+    dump = tmp_path / "dump.jsonl"
+    dump.write_text("\n".join(json.dumps(r) for r in exported), encoding="utf-8")
+    imp = runner.invoke(
+        cli_app, ["import", str(dump), "--business", "toko-b", "--agent", "claude-a"]
+    )
+    assert imp.exit_code == 0, imp.output
+    with open_context(Scope("toko-b", "claude-a", ingatan_home)) as ctx2:
+        hits = search.recall(ctx2, "tarif paket A", limit=5).facts
+        assert len(hits) == 2
+        assert all(h.slot == "harga:paket-a" for h in hits)

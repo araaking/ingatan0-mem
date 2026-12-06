@@ -12,12 +12,15 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from ingatan.errors import SchemaError
+from ingatan import timeutil
+from ingatan.db._dates import extract_fact_dates
+from ingatan.errors import ConfigError, SchemaError
 
 __all__ = [
     "GLOBAL_LOG_OFFSET",
     "LATEST_VERSION",
     "Migration",
+    "backfill_fact_dates",
     "check_capabilities",
     "connect",
     "fact_text_key",
@@ -262,6 +265,49 @@ def _fill_text_keys(conn: sqlite3.Connection, batch: int = 500) -> None:
             raise
 
 
+def backfill_fact_dates(conn: sqlite3.Connection, batch: int = 500) -> int:
+    """Populate `fact_dates` for facts predating schema version 11. Returns inserted rows."""
+    inserted = 0
+    last_seq = 0
+    # Mentions are calendar dates; the zone only decides the year of a mention without one.
+    tz = timeutil.resolve_timezone("")
+    while True:
+        rows = conn.execute(
+            "SELECT f.seq, f.text, f.valid_from FROM facts f "
+            "WHERE f.seq > ? "
+            "AND NOT EXISTS (SELECT 1 FROM fact_dates fd WHERE fd.fact_seq = f.seq) "
+            "ORDER BY f.seq LIMIT ?",
+            (last_seq, batch),
+        ).fetchall()
+        if not rows:
+            return inserted
+        last_seq = int(rows[-1][0])
+        to_insert: list[tuple[int, str, str]] = []
+        for row in rows:
+            seq = int(row[0])
+            text = str(row[1])
+            ref_raw = str(row[2] or "")
+            try:
+                ref_dt = timeutil.parse(ref_raw) if ref_raw else timeutil.now()
+            except Exception:
+                ref_dt = timeutil.now()
+            for d_start, d_end in extract_fact_dates(text, reference=ref_dt, tz=tz):
+                to_insert.append((seq, d_start, d_end))
+        if to_insert:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.executemany(
+                    "INSERT INTO fact_dates (fact_seq, d_start, d_end) VALUES (?, ?, ?)",
+                    to_insert,
+                )
+                conn.execute("COMMIT")
+                inserted += len(to_insert)
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+
 def _harden_file(path: Path) -> None:
     """Make a database file readable only by its owner (POSIX).
 
@@ -274,10 +320,41 @@ def _harden_file(path: Path) -> None:
             path.chmod(0o600)
 
 
-def connect(path: str | Path) -> sqlite3.Connection:
-    """Open (and create) a database file, set the pragmas and run `migrate`."""
+def connect(path: str | Path, *, read_only: bool = False) -> sqlite3.Connection:
+    """Open (and create) a database file, set the pragmas and run `migrate`.
+
+    With `read_only=True`, never creates or migrates the file, sets `PRAGMA query_only = ON`,
+    and raises if the file is missing or not at the current schema version.
+    """
     check_capabilities()
     target = Path(path)
+    if read_only:
+        if not target.is_file():
+            raise ConfigError(
+                f"Database {target.name} does not exist yet. Run any `ingatan` command once "
+                "before starting in read-only mode."
+            )
+        conn = sqlite3.connect(str(target), isolation_level=None, check_same_thread=False)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 10000")
+            conn.execute("PRAGMA query_only = ON")
+            current = _user_version(conn)
+            if current < LATEST_VERSION:
+                raise SchemaError(
+                    f"Database {target.name} is at schema version {current} (needs "
+                    f"{LATEST_VERSION}) and cannot be migrated in read-only mode. "
+                    "Run any `ingatan` command once to migrate it."
+                )
+            if current > LATEST_VERSION:
+                raise SchemaError(
+                    f"This database is at schema version {current}, but this Ingatan only knows "
+                    f"version {LATEST_VERSION}. Upgrade Ingatan."
+                )
+        except BaseException:
+            conn.close()
+            raise
+        return conn
     target.parent.mkdir(parents=True, exist_ok=True)
     with suppress(OSError):
         target.parent.chmod(0o700)
@@ -289,8 +366,10 @@ def connect(path: str | Path) -> sqlite3.Connection:
         _enable_wal(conn)
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA secure_delete = ON")
-        migrate(conn)
+        applied = migrate(conn)
         _fill_text_keys(conn)
+        if 11 in applied:
+            backfill_fact_dates(conn)
         if target.stem == "global":
             _seed_global_log_ids(conn)
     except BaseException:

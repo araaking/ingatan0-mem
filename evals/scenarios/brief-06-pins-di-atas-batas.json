@@ -1,0 +1,50 @@
+{
+  "id": "brief-06-pins-di-atas-batas",
+  "title": "Pin melebihi batas max_pinned disimpan tanpa pin dan brief membatasi jumlah pin",
+  "category": "brief",
+  "source": "pattern",
+  "max_pinned": 2,
+  "actors": {
+    "a": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "p1",
+      "text": "Aturan pembayaran wajib lunas sebelum kirim.",
+      "keywords": ["aturan", "bayar", "lunas"],
+      "tier": "business",
+      "kind": "stable",
+      "pinned": true
+    },
+    {
+      "op": "remember",
+      "key": "p2",
+      "text": "Aturan retur maksimal tiga hari sejak barang tiba.",
+      "keywords": ["aturan", "retur", "barang"],
+      "tier": "business",
+      "kind": "stable",
+      "pinned": true
+    },
+    {
+      "op": "remember",
+      "key": "p3",
+      "text": "Aturan komplain harus disertai foto paket utuh.",
+      "keywords": ["aturan", "komplain", "foto"],
+      "tier": "business",
+      "kind": "stable",
+      "pinned": true,
+      "expect_unpinned": true
+    },
+    {
+      "op": "pin",
+      "key": "p3",
+      "pinned": true,
+      "expect_error": "ValidationError"
+    },
+    {
+      "op": "brief",
+      "expect_in_section": { "business": ["p1", "p2", "p3"] }
+    }
+  ]
+}

@@ -20,11 +20,14 @@ On the server machine:
 ```
 uv tool install ingatan          # or: pip install ingatan
 ingatan token add --business kopi --agent claude-mac --label "MacBook"
+ingatan token add --business kopi --agent support-bot --label "Support" --read-only
 ```
 
 `token add` prints the token once, on its own line. Copy it then. Only its SHA-256 hash is
 stored, in `<INGATAN_HOME>/tokens.json` (default `~/.ingatan/tokens.json`), which is not part
-of any business database and is never returned by a tool.
+of any business database and is never returned by a tool. Whenever any token is created with
+`--read-only`, `tokens.json` is written in format version 2 (`{"version": 2, "entries": [...]}`)
+so older Ingatan builds fail closed instead of ignoring `read_only` and granting write access.
 
 A token maps to exactly one business and one agent. It is the HTTP equivalent of
 `.ingatan.toml`: the client cannot choose or change its scope. Make one token per device or
@@ -43,6 +46,7 @@ tokens exist (zero is fine).
 
 ```
 ingatan serve --http                                    # 127.0.0.1:8765, this machine only
+ingatan serve --http --read-only                        # read-only tools only (brief, recall, history)
 ingatan serve --http --host 0.0.0.0 --port 9000         # all interfaces
 ingatan serve --http --forwarded-allow-ips 10.0.0.0/8   # trust X-Forwarded-For from a non-loopback proxy
 ```
@@ -61,10 +65,22 @@ ingatan serve --http --forwarded-allow-ips 10.0.0.0/8   # trust X-Forwarded-For 
   not encrypted unless a reverse proxy or a private network is in front.
 - HTTP mode does not read `.ingatan.toml`, `INGATAN_BUSINESS` or `INGATAN_AGENT`. The scope of
   each request comes from its token, while shared defaults (`[brief].token_budget`,
-  `[brief].episode_share`, `require_approval`, `[embeddings]`) are inherited from `<INGATAN_HOME>/config.toml` and
-  reloaded automatically when that file changes. `INGATAN_REQUIRE_APPROVAL` from the environment
-  overrides `require_approval` in `config.toml` (matching stdio and CLI precedence), and
-  `INGATAN_HOME` still selects the data folder.
+  `[brief].episode_share`, `require_approval`, `[server].read_only`, `[embeddings]`) are inherited from `<INGATAN_HOME>/config.toml` and
+  reloaded automatically when that file changes. `INGATAN_REQUIRE_APPROVAL` and `INGATAN_READ_ONLY`
+  from the environment override `require_approval` and `[server] read_only` in `config.toml`
+  (matching stdio and CLI precedence), and `INGATAN_HOME` still selects the data folder.
+- **Read-only mode (`--read-only`, `[server] read_only = true`, `INGATAN_READ_ONLY=1`, or a
+  `--read-only` token; the environment variable overrides the config file, while a read-only token
+  and `--read-only` always force read-only):** exposes only `brief`, `recall`, and `history`, hides all write tools,
+  opens existing SQLite files with `PRAGMA query_only = ON` without creating or migrating them
+  (run an `ingatan` command once first if a database needs initialization), forces `touch=False`
+  on `recall`, and disables episode offers/purging on `brief`.
+- **Per-session recall ledger (`Mcp-Session-Id` / `X-Ingatan-Session`):** when clients use
+  `recall(skip_served=True)`, HTTP mode isolates the in-memory session recall ledger per
+  `(token, session_id)` using the `Mcp-Session-Id` or `X-Ingatan-Session` request header (up to
+  512 active ledgers). The server is stateless: requests without either header get a fresh empty
+  ledger per request, so `skip_served` has nothing to skip. Send one of the headers on every
+  request to use it.
 - **Shared embedding model (low RAM):** when the optional local embedding provider is
   enabled, all businesses and agents served by one HTTP process share a single loaded
   model (automatically unloaded after `idle_unload_seconds`, default 300s), instead of

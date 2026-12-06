@@ -1,0 +1,52 @@
+{
+  "id": "leak-agent-04-konsolidasi-privat",
+  "title": "Daftar kerja konsolidasi agen B tidak pernah menampilkan fakta privat milik agen A",
+  "category": "leak-agent",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "agen-a" },
+    "b": { "business": "tokoku", "agent": "agen-b" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "actor": "a",
+      "key": "priv1",
+      "text": "Catatan rahasia agen A satu tentang pemasok X.",
+      "keywords": ["rahasia", "pemasok"],
+      "entities": ["PemasokX"],
+      "tier": "agent"
+    },
+    {
+      "op": "remember",
+      "actor": "a",
+      "key": "priv2",
+      "text": "Catatan rahasia agen A dua tentang pemasok X.",
+      "keywords": ["rahasia", "pemasok"],
+      "entities": ["PemasokX"],
+      "tier": "agent"
+    },
+    {
+      "op": "remember",
+      "actor": "a",
+      "key": "priv3",
+      "text": "Catatan rahasia agen A tiga tentang pemasok X.",
+      "keywords": ["rahasia", "pemasok"],
+      "entities": ["PemasokX"],
+      "tier": "agent"
+    },
+    {
+      "op": "consolidate",
+      "actor": "b",
+      "action": "start",
+      "pass_key": "pb"
+    },
+    { "op": "consolidate", "actor": "b", "action": "done", "pass_key": "pb" },
+    {
+      "op": "recall",
+      "actor": "b",
+      "query": "catatan rahasia pemasok X",
+      "expect_none": true
+    }
+  ]
+}

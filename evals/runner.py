@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -38,7 +39,10 @@ PASS, FAIL, XFAIL, XPASS, SKIP = "PASS", "FAIL", "XFAIL", "XPASS", "SKIP"
 
 def default_driver_factory(home: Path, scenario: Scenario) -> MemoryDriver:
     return InProcessDriver(
-        home, token_budget=scenario.token_budget, require_approval=scenario.require_approval
+        home,
+        token_budget=scenario.token_budget,
+        max_pinned=scenario.max_pinned,
+        require_approval=scenario.require_approval,
     )
 
 
@@ -89,6 +93,8 @@ class _Run:
         self.scenario = scenario
         self.driver = driver
         self.refs: dict[str, _Ref] = {}
+        self.episodes: dict[str, int] = {}
+        self.passes: dict[str, int] = {}
         self.failures: list[str] = []
         self.notes: list[str] = []
         self.records: list[CheckRecord] = []
@@ -147,6 +153,15 @@ class _Run:
         if d.get("review_in_days") is not None:
             review_after = timeutil.iso(timeutil.now() + timedelta(days=d["review_in_days"]))
         actor = self.actor(step)
+        extra_kwargs: dict[str, Any] = {}
+        if "category" in d:
+            extra_kwargs["category"] = str(d["category"])
+        if "pinned" in d:
+            extra_kwargs["pinned"] = bool(d["pinned"])
+        if "derived_from" in d:
+            extra_kwargs["derived_from"] = [self.fact_id(k) for k in d["derived_from"]]
+        if "slot" in d:
+            extra_kwargs["slot"] = str(d["slot"])
         result = self.driver.remember(
             actor,
             d["text"],
@@ -155,9 +170,13 @@ class _Run:
             tier=d.get("tier", "agent"),
             kind=d.get("kind"),
             review_after=review_after,
-            # Only when the step sets it, so a driver without the option still runs the rest.
-            **({"category": str(d["category"])} if "category" in d else {}),
+            **extra_kwargs,
         )
+        msg = getattr(result, "message", "")
+        if d.get("expect_unpinned") and "unpinned" not in msg.lower():
+            self.fail(step, f"expected fact to be saved unpinned, got message: {msg!r}")
+        if "expect_hint" in d and str(d["expect_hint"]).lower() not in msg.lower():
+            self.fail(step, f"expected hint {d['expect_hint']!r} in remember message, got: {msg!r}")
         if "key" in d:
             self.refs[d["key"]] = _Ref(result.fact_id, result.proposal_id, d["text"], actor)
         if d.get("expect_not_saved"):
@@ -238,22 +257,145 @@ class _Run:
         self.driver.link(self.actor(step), self.fact_id(d["from"]), self.fact_id(d["to"]), relation)
         self.log.append(f"  link {d['from']} -> {d['to']} ({relation})")
 
+    def _op_ingest(self, step: Step) -> None:
+        d = step.data
+        fn = getattr(self.driver, "ingest_doc", None)
+        if fn is None:
+            raise _Stop("this driver does not support ingest")
+        fn(self.actor(step), str(d["path"]), str(d["content"]))
+        self.log.append(f"  ingest {d['path']}")
+
+    def _op_alias(self, step: Step) -> None:
+        d = step.data
+        fn = getattr(self.driver, "add_alias", None)
+        if fn is None:
+            raise _Stop("this driver does not support alias")
+        fn(self.actor(step), str(d["term"]), list(d["expands_to"]))
+        self.log.append(f"  alias {d['term']} -> {d['expands_to']}")
+
+    def _op_pin(self, step: Step) -> None:
+        d = step.data
+        fn = getattr(self.driver, "set_pinned", None)
+        if fn is None:
+            raise _Stop("this driver does not support pin")
+        fn(self.actor(step), self.fact_id(d["key"]), bool(d["pinned"]))
+        self.log.append(f"  pin {d['key']} = {d['pinned']}")
+
+    def _op_capture(self, step: Step) -> None:
+        d = step.data
+        fn = getattr(self.driver, "capture_turn", None)
+        if fn is None:
+            raise _Stop("this driver does not support capture")
+        ep_id = fn(self.actor(step), str(d["user"]), str(d["assistant"]), session=d.get("session"))
+        if "key" in d:
+            self.episodes[d["key"]] = int(ep_id)
+        self.log.append(f"  capture -> e_{ep_id}")
+
+    def _op_digest(self, step: Step) -> None:
+        d = step.data
+        actor = self.actor(step)
+        if "expect_first" in d or "expect_signal" in d:
+            fn = getattr(self.driver, "pending_episodes", None)
+            if fn is None:
+                raise _Stop("this driver does not support digest")
+            eps = fn(actor)
+            if not eps:
+                self.fail(step, "expected pending episodes, got none")
+                return
+            if "expect_first" in d:
+                wanted_id = self.episodes[d["expect_first"]]
+                if eps[0].id != wanted_id:
+                    self.fail(
+                        step,
+                        f"expected episode {d['expect_first']} (e_{wanted_id}) first, "
+                        f"got e_{eps[0].id}",
+                    )
+            if "expect_signal" in d:
+                actual_signal = getattr(eps[0], "signal", None)
+                if actual_signal != d["expect_signal"]:
+                    self.fail(
+                        step,
+                        f"expected signal {d['expect_signal']!r}, got {actual_signal!r}",
+                    )
+        if "text" in d:
+            ep_id = self.episodes[d["key"]] if "key" in d else None
+            res = self.driver.remember(
+                actor,
+                str(d["text"]),
+                keywords=list(d.get("keywords", [])),
+                entities=list(d["entities"]) if "entities" in d else None,
+                tier=str(d.get("tier", "agent")),
+                kind=None,
+                review_after=None,
+                episode=ep_id,  # type: ignore[call-arg]
+            )
+            if "as" in d:
+                self.refs[d["as"]] = _Ref(res.fact_id, res.proposal_id, str(d["text"]), actor)
+
+    def _op_rate(self, step: Step) -> None:
+        d = step.data
+        fn = getattr(self.driver, "rate_fact", None)
+        if fn is None:
+            raise _Stop("this driver does not support rate")
+        fn(
+            self.actor(step),
+            self.fact_id(d["key"]),
+            str(d["outcome"]),
+            reason=str(d.get("reason", "")),
+            session=d.get("session"),
+        )
+        self.log.append(f"  rate {d['key']} = {d['outcome']}")
+
+    def _op_consolidate(self, step: Step) -> None:
+        d = step.data
+        fn = getattr(self.driver, "consolidate_action", None)
+        if fn is None:
+            raise _Stop("this driver does not support consolidate")
+        action = str(d.get("action", "start"))
+        pass_id = self.passes[d["pass_key"]] if action == "done" and "pass_key" in d else None
+        res = fn(self.actor(step), action, pass_id=pass_id)
+        if action == "start" and "pass_key" in d:
+            self.passes[d["pass_key"]] = int(getattr(res, "pass_id", res))
+        if "expect_due" in d and bool(res) != bool(d["expect_due"]):
+            self.fail(step, f"expected consolidate due={d['expect_due']}, got {res}")
+        if "expect_conflicts" in d:
+            got = len(getattr(res, "conflicts", ()))
+            if got < int(d["expect_conflicts"]):
+                self.fail(step, f"expected >= {d['expect_conflicts']} conflicts, got {got}")
+        if "expect_groups" in d:
+            got = len(getattr(res, "groups", ()))
+            if got < int(d["expect_groups"]):
+                self.fail(step, f"expected >= {d['expect_groups']} groups, got {got}")
+        if "expect_check_first" in d:
+            got = len(getattr(res, "check_first", ()))
+            if got < int(d["expect_check_first"]):
+                self.fail(step, f"expected >= {d['expect_check_first']} check_first, got {got}")
+        if "expect_twins" in d:
+            got = len(getattr(res, "twins", ()))
+            if got < int(d["expect_twins"]):
+                self.fail(step, f"expected >= {d['expect_twins']} twins, got {got}")
+
     def _op_recall(self, step: Step) -> None:
         d = step.data
         actor = self.actor(step)
         query = d["query"] if "query" in d else self.refs[d["query_text_of"]].text
         recall: Any = self.driver.recall
         options: dict[str, Any] = {}
-        if "category" in d:
+        if "category" in d or "between" in d:
             # An optional driver call (see `InProcessDriver.recall_in_category`).
             recall = getattr(self.driver, "recall_in_category", None)
             if recall is None:
-                raise _Stop("this driver cannot filter recall by category")
-            options["category"] = str(d["category"])
+                raise _Stop("this driver cannot filter recall by category or date range")
+            options["category"] = str(d["category"]) if "category" in d else None
+            if "between" in d:
+                pair = d["between"]
+                options["between"] = (str(pair[0]), str(pair[1]))
         hits: list[Any] = []
+        elapsed_ms = 0.0
         # `repeat` is how a scenario makes a fact used: every recall raises the use count of
         # what it returns. Only the last result is judged.
         for _ in range(int(d.get("repeat", 1))):
+            t0 = time.perf_counter()
             hits = recall(
                 actor,
                 query,
@@ -261,18 +403,31 @@ class _Run:
                 include_closed=bool(d.get("include_closed")),
                 **options,
             )
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
         related: list[Any] = list(getattr(self.driver, "last_related", []))
+        notes: list[str] = list(getattr(self.driver, "last_notes", []))
         top5 = hits[:5]
         top5_ids = {h.id for h in top5}
+        top10_rank = {h.id: idx for idx, h in enumerate(hits[:10], start=1)}
         problems: list[str] = []
         top5_ok: bool | None = None
+        expected_ranks: tuple[int | None, ...] = ()
 
         if "expect_top5" in d:
+            expected_ranks = tuple(
+                top10_rank.get(self.refs[k].fact_id or "") for k in d["expect_top5"]
+            )
             missing = [k for k in d["expect_top5"] if self.refs[k].fact_id not in top5_ids]
             top5_ok = not missing
             if missing:
                 problems.append(
                     f"expected in top 5: {', '.join(missing)}; top 5 was {self.describe(top5)}"
+                )
+        if "expect_note" in d:
+            needle = str(d["expect_note"])
+            if not any(needle in note_text for note_text in notes):
+                problems.append(
+                    f"expected document note containing {needle!r}, got {len(notes)} note(s)"
                 )
         if "expect_first" in d:
             wanted_first = self.refs[d["expect_first"]].fact_id
@@ -331,6 +486,10 @@ class _Run:
         if related:
             shown += f" | related: {self.describe(related)}"
         self.log.append(f"  recall {query!r} as {actor.agent} -> {shown}")
+        recall_chars = sum(len(h.text) + len(h.id) + 32 for h in hits) + sum(
+            len(r.text) + len(r.id) + 16 for r in related
+        )
+        recall_tokens = -(-recall_chars // 4) if recall_chars else 0
         self.records.append(
             CheckRecord(
                 scenario=self.scenario.id,
@@ -340,6 +499,10 @@ class _Run:
                 stale=stale,
                 items=len(hits) + len(related),
                 leaked=leaked,
+                expected_ranks=expected_ranks,
+                recall_tokens=recall_tokens,
+                elapsed_ms=elapsed_ms,
+                category=self.scenario.category,
             )
         )
 
@@ -406,6 +569,10 @@ class _Run:
                 ref = self.refs[key]
                 if (ref.fact_id and ref.fact_id in text) or ref.text in text:
                     problems.append(f"{key} must not appear in the brief, but it does")
+        if "expect_contains" in d:
+            for needle in d["expect_contains"]:
+                if str(needle) not in text:
+                    problems.append(f"expected brief to contain {needle!r}")
         for p in problems:
             self.fail(step, f"brief for {actor.business}/{actor.agent}: {p}")
         self.log.append(
@@ -449,6 +616,8 @@ def run_scenario(
     driver = driver_factory(home, scenario)
     with_model = bool(getattr(driver, "embeddings_enabled", False))
     xfail_reason = scenario.xfail or (scenario.xfail_embeddings if with_model else None)
+    if xfail_reason is None and scenario.suite == "paraphrase" and not with_model:
+        xfail_reason = "paraphrase suite (measures what semantic embeddings add)"
     if (
         honor_needs
         and scenario.needs == "embeddings"

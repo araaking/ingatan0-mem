@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ingatan import db, timeutil, tokens
+from ingatan.cli._shared import _import
 from ingatan.cli.render import safe
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.scope import (
@@ -144,6 +145,11 @@ def _check_config(env: dict[str, str]) -> tuple[Check, str | None, Scope | None]
     notes.append(f"episode share: {scope.episode_share:g} of the brief, when facts fill it")
     mode = "required (proposal queue)" if scope.require_approval else "write-then-undo (immediate)"
     notes.append(f"approval mode: {mode}")
+    if scope.record_misses:
+        notes.append(
+            "stats.record_misses: ON (zero-result recall words are logged; "
+            "run `ingatan gaps --clear` to clear)"
+        )
     emb = scope.embeddings
     if emb.provider == "none":
         notes.append("embeddings: none (FTS5 only)")
@@ -438,6 +444,14 @@ def _check_writable(home: Path) -> Check:
     return Check("data folder", "pass", f"{home} is writable{suffix}")
 
 
+def _check_capture(scope: Scope | None, home: Path) -> Check:
+    """Read-only capture health check (episodes, pending prompts, hook settings, errors)."""
+    module = "ingatan.integrations.claude_code.status"
+    health = _import(module, "inspect_capture_health")(scope, home)
+    status, detail, notes = _import(module, "one_line_summary")(health)
+    return Check("capture", status, detail, notes)
+
+
 def _check_tokens(home: Path) -> Check:
     """How many HTTP tokens exist. None is fine: HTTP mode is optional."""
     try:
@@ -498,6 +512,7 @@ def run_checks(
         checks.append(_check_hygiene(scope, home))
     checks.append(_check_writable(home))
     checks.append(_check_tokens(home))
+    checks.append(_check_capture(scope, home))
     return checks
 
 
@@ -555,14 +570,23 @@ def _check_hygiene(scope: Scope | None, home: Path) -> Check:
         f"{report.left_out_episodes} left-out episodes, "
         f"{report.left_out_notes} left-out notes"
     )
+    hygiene_notes = [
+        "Clean up with `ingatan gc`, `ingatan conflicts prune`, "
+        "or let `brief` check the overdue ones first.",
+    ]
+    if report.tiers_over_pin_cap:
+        over = ", ".join(
+            f"{tier} ({count} > {scope.max_pinned})"
+            for tier, count in sorted(report.tiers_over_pin_cap.items())
+        )
+        hygiene_notes.append(
+            f"Tiers over [brief] max_pinned: {over}. Unpin extras with `ingatan unpin <id>`."
+        )
     return Check(
         "hygiene",
         "pass",
         detail,
-        [
-            "Clean up with `ingatan gc`, `ingatan conflicts prune`, "
-            "or let `brief` check the overdue ones first.",
-        ],
+        hygiene_notes,
     )
 
 

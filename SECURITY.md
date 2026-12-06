@@ -38,15 +38,28 @@ Ingatan stores private memory, so these are treated as security problems:
   reasons at write time, captured turns are shown on one line in `brief` so they
   cannot forge its headings or fact lines, and the CLI prints any control
   character left in stored text as a visible escape, so a reviewer sees the text
-  they approve.
+  they approve. Injected briefs and per-prompt recall blocks from Claude Code
+  hooks and Hermes are wrapped in `<ingatan-context>...</ingatan-context>`, and
+  `wrap_context` neutralizes any literal `<ingatan-context>` or
+  `</ingatan-context>` inside stored fact text (`[ingatan-context]`) so stored
+  data cannot break out of the wrapper block.
+- **Private and injected-context blocks are stripped before storage.** Balanced
+  `<private>...</private>`, `<ingatan-context>...</ingatan-context>`, and harness
+  `<system-reminder>...</system-reminder>` blocks are removed in one linear pass
+  (`redact/tags.py`) before pending-file writes, capture, redaction, and
+  truncation (case-insensitive; unclosed opening tags stay as ordinary text).
+  All-private turns are silently skipped, and `remember` strips
+  `<private>...</private>` spans and reports that private text was not stored.
 - **A project `.ingatan.toml` is untrusted.** A cloned repository may carry one,
   so it can only tighten settings. It may choose the `[embeddings]` provider
   `none` or `local` and the `[llm]` provider `none` only; a remote provider,
   `model_dir`, `api_base` and `api_key_env` come only from
   `<INGATAN_HOME>/config.toml` or the environment. It can turn
   `require_approval` on but not off when the home config turned it on, and its
-  `allowed_businesses` list only narrows the home list. Anything set aside is
-  reported on stderr.
+  `allowed_businesses` list only narrows the home list. `[hooks] inject_recall`
+  (opt-in per-prompt recall injection) is read only from
+  `<INGATAN_HOME>/config.toml` or `INGATAN_INJECT_RECALL` — a project
+  `.ingatan.toml` cannot enable it. Anything set aside is reported on stderr.
 - **A project file's choice of business and agent is limited and reported.** The
   `business` and `agent` names in a project `.ingatan.toml` decide whose facts an
   agent reads and writes, so a cloned repository could name one of your
@@ -92,6 +105,29 @@ Ingatan stores private memory, so these are treated as security problems:
   detect a secret split across lines, base64-encoded, or a value with no digit
   introduced only by a space. Never rely on it as the sole control for highly
   sensitive material.
+- **Read-only tokens and read-only server.** `ingatan token add --read-only`
+  records `"read_only": true`. Whenever any read-only token exists, `tokens.json`
+  is written at format version 2 (`"version": 2, "entries": [...]`) so older
+  readers fail closed instead of ignoring `"read_only"` and granting write
+  access. A read-only server (`ingatan serve --read-only`,
+  `[server] read_only = true`, `INGATAN_READ_ONLY=1`, or a read-only HTTP token)
+  opens existing databases with `PRAGMA query_only = ON` without creating or
+  migrating files, exposes only `brief`, `recall`, and `history` (all writing
+  tools are hidden), and forces `touch=False` and `offer_episodes=False`. In HTTP
+  mode `INGATAN_READ_ONLY` from the environment overrides `[server] read_only` of
+  the home config; a read-only token and `--read-only` always force read-only,
+  whatever the environment says.
+- **Opt-in recall-miss logging (`[stats] record_misses`).** Off by default. When
+  enabled, zero-result MCP `recall` queries (also those using `max_tokens`,
+  `[recall] token_budget` or `skip_served`) record only redacted, stopword-stripped
+  content words in `recall_misses` (500-row cap, 60-day retention), never raw
+  unredacted queries. `ingatan gaps --clear` deletes all rows and scrubs freed
+  pages.
+- **Opt-in per-prompt recall injection (`[hooks] inject_recall`).** Off by
+  default and configurable only in `<INGATAN_HOME>/config.toml` or via
+  `INGATAN_INJECT_RECALL`. It runs word-index recall only (`touch=False`,
+  skipping prompts under 20 characters, brief facts, and already-shown hits) and
+  neutralizes embedded `<ingatan-context>` tags before wrapping output.
 - **HTTP mode.** Only requests without a valid token count toward, and are
   refused by, the limit of 30 failed attempts per minute per client address, so
   a page that sends requests to the local port cannot lock out a valid token. A
@@ -110,9 +146,11 @@ Ingatan stores private memory, so these are treated as security problems:
   the business the CLI is opened for; a turn in another business's file is left
   there unless you add `--also-episode-in BUSINESS` (which also deletes the turns
   there that quote the fact), or delete it later with
-  `ingatan forget e_<id> --business BUSINESS`. A retracted fact keeps its text
-  and reason in the file, because the fact is its own tombstone, until it is
-  forgotten.
+  `ingatan forget e_<id> --business BUSINESS`. `forget` also deletes any
+  `fact_dates` and `fact_feedback` rows belonging to the forgotten fact
+  alongside its FTS rows, vector, queue row, and scrubbed audit payloads. A
+  retracted fact keeps its text and reason in the file, because the fact is its
+  own tombstone, until it is forgotten.
 
 ## Supported versions
 

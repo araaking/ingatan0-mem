@@ -1,0 +1,83 @@
+"""Recording helpful/misleading feedback on recalled facts (F12, D6)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ingatan import audit, timeutil
+from ingatan.db import transaction
+from ingatan.errors import NotFoundError, ValidationError
+from ingatan.facts._util import clean_text, now_iso
+from ingatan.scope import Context, find_fact
+from ingatan.search.feedback import FEEDBACK_CHECK_FIRST, FeedbackSummary, feedback_for_fact
+
+__all__ = ["OUTCOMES", "RateResult", "rate"]
+
+OUTCOMES = ("helpful", "misleading")
+MAX_REASON_CHARS = 1000
+MAX_SESSION_CHARS = 200
+
+
+@dataclass(frozen=True)
+class RateResult:
+    fact_id: str
+    feedback_id: int
+    outcome: str
+    summary: FeedbackSummary
+    message: str
+
+
+def rate(
+    ctx: Context,
+    fact_id: str,
+    outcome: str,
+    *,
+    reason: str = "",
+    session: str | None = None,
+) -> RateResult:
+    """Record a `'helpful'` or `'misleading'` rating for a visible fact, with an audit entry."""
+    norm_outcome = (outcome or "").strip().casefold()
+    if norm_outcome not in OUTCOMES:
+        raise ValidationError(f"Unknown outcome '{outcome}'. Use 'helpful' or 'misleading'.")
+    found = find_fact(ctx, fact_id)
+    if found is None:
+        raise NotFoundError(f"No fact {fact_id}.")
+    conn, row = found
+    clean_reason = clean_text(reason or "")[:MAX_REASON_CHARS]
+    clean_session = (
+        clean_text(session)[:MAX_SESSION_CHARS] if session is not None and session.strip() else None
+    )
+    ts = now_iso()
+    with transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO fact_feedback (fact_id, outcome, reason, agent, session, ts) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (fact_id, norm_outcome, clean_reason or None, ctx.scope.agent, clean_session, ts),
+        )
+        assert cur.lastrowid is not None
+        fb_id = int(cur.lastrowid)
+        audit.write(
+            conn,
+            agent=ctx.scope.agent,
+            **audit.pass_kwargs(ctx),
+            op="rate",
+            fact_id=fact_id,
+            tier=str(row["tier"]),
+            owner=str(row["agent"]),
+            before=None,
+            after={
+                "feedback_id": fb_id,
+                "outcome": norm_outcome,
+                "reason": clean_reason,
+                "session": clean_session,
+                "ts": ts,
+            },
+        )
+    summary = feedback_for_fact(ctx, fact_id, reference=timeutil.parse(ts))
+    extra = (
+        " Fact is now marked 'check first' due to negative feedback."
+        if summary.score <= FEEDBACK_CHECK_FIRST
+        else ""
+    )
+    msg = f"Rated {fact_id} as {norm_outcome} (score: {summary.score:+.2f}).{extra}"
+    return RateResult(fact_id, fb_id, norm_outcome, summary, msg)

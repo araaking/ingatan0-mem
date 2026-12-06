@@ -1,0 +1,51 @@
+{
+  "id": "conflict-09-slot-tiga-nilai",
+  "title": "Tiga nilai berurutan untuk satu slot tetap membuka konflik sampai yang lama diganti (supersede)",
+  "category": "conflict",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "v1",
+      "text": "Harga paket A bulan ini Rp 50.000.",
+      "keywords": ["harga", "paket", "50000"],
+      "tier": "business",
+      "slot": "harga:paket-a"
+    },
+    {
+      "op": "remember",
+      "key": "v2",
+      "text": "Tarif paket A disesuaikan ke Rp 55.000.",
+      "keywords": ["tarif", "paket", "55000"],
+      "tier": "business",
+      "slot": "harga:paket-a"
+    },
+    { "op": "supersede", "old": "v1", "new": "v2" },
+    {
+      "op": "remember",
+      "key": "v3",
+      "text": "Nominal jual paket A naik menjadi Rp 60.000.",
+      "keywords": ["nominal", "jual", "paket", "60000"],
+      "tier": "business",
+      "slot": "harga:paket-a"
+    },
+    {
+      "op": "recall",
+      "query": "paket A",
+      "expect_top5": ["v3", "v2"],
+      "expect_absent": ["v1"],
+      "expect_status": { "v3": "possible conflict", "v2": "possible conflict" }
+    },
+    { "op": "supersede", "old": "v2", "new": "v3" },
+    {
+      "op": "recall",
+      "query": "paket A",
+      "expect_top5": ["v3"],
+      "expect_absent": ["v1", "v2"],
+      "expect_status": { "v3": "valid" }
+    }
+  ]
+}

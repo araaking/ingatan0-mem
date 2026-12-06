@@ -1,0 +1,49 @@
+{
+  "id": "graph-02-derived-check-first",
+  "title": "Fakta turunan (derived_from) menjadi check first ketika sumbernya diganti",
+  "category": "graph",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "s1",
+      "text": "Harga biji arabika dari pemasok naik menjadi Rp 120.000 per kilo.",
+      "keywords": ["arabika", "pemasok", "120000"],
+      "entities": ["arabika"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "d1",
+      "text": "Ringkasan biaya bahan baku kopi sekitar Rp 120.000 per kilo.",
+      "keywords": ["ringkasan", "biaya", "bahan baku"],
+      "tier": "business",
+      "kind": "stable",
+      "derived_from": ["s1"]
+    },
+    {
+      "op": "remember",
+      "key": "s2",
+      "text": "Harga biji arabika dari pemasok turun menjadi Rp 105.000 per kilo.",
+      "keywords": ["arabika", "pemasok", "105000"],
+      "entities": ["arabika"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "supersede",
+      "old": "s1",
+      "new": "s2"
+    },
+    {
+      "op": "recall",
+      "query": "ringkasan biaya bahan baku",
+      "expect_top5": ["d1"],
+      "expect_status": { "d1": "check first" }
+    }
+  ]
+}

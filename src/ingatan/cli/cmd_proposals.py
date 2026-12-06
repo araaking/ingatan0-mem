@@ -66,6 +66,12 @@ def _echo_skipped_links(ctx: Context, fact_id: str) -> None:
         )
 
 
+def _echo_pin_capped(ctx: Context, fact_id: str) -> None:
+    note = proposals.pin_capped(ctx, fact_id)
+    if note:
+        typer.echo(f"  {note}")
+
+
 @proposals_app.command("approve")
 @cli_command
 def proposals_approve(
@@ -103,6 +109,7 @@ def proposals_approve(
                     continue
                 typer.echo(f"[{idx}/{total}] Approved {p.id}. The new fact is {fact_id}.")
                 _echo_skipped_links(ctx, fact_id)
+                _echo_pin_capped(ctx, fact_id)
             if left_pending:
                 typer.echo(f"{left_pending} proposal(s) left pending.", err=True)
                 raise typer.Exit(1)
@@ -111,6 +118,7 @@ def proposals_approve(
             fact_id = proposals.approve(ctx, pid)
             typer.echo(f"Approved {pid}. The new fact is {fact_id}.")
             _echo_skipped_links(ctx, fact_id)
+            _echo_pin_capped(ctx, fact_id)
 
 
 @proposals_app.command("reject")

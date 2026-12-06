@@ -287,13 +287,15 @@ class IngatanProvider(_Base):
             return ""
         try:
             from ingatan import brief
+            from ingatan.redact.tags import wrap_context
             from ingatan.scope import open_context
 
             ctx = open_context(scope)
             try:
                 # Subagents, cron runs and resumed sessions get the facts but no digest offer.
                 offer = self._primary and not self._resumed
-                return brief.build(ctx, offer_episodes=offer) or ""
+                text = brief.build(ctx, offer_episodes=offer) or ""
+                return wrap_context(text) if text.strip() else ""
             finally:
                 ctx.close()
         except Exception as exc:
@@ -345,7 +347,12 @@ class IngatanProvider(_Base):
             if len(text) > PREFETCH_FACT_CHARS:
                 text = text[: PREFETCH_FACT_CHARS - 1].rstrip() + "…"
             lines.append(f"- [{hit.id}] {text} ({hit.status} | {hit.tier} | by {agent})")
-        return "\n".join(lines)[:PREFETCH_MAX_CHARS]
+        from ingatan.redact.tags import wrap_context
+
+        # Leave room for the `<ingatan-context>` wrapper inside `PREFETCH_MAX_CHARS`.
+        wrapper_overhead = len(wrap_context("x")) - 1
+        body = "\n".join(lines)[: max(0, PREFETCH_MAX_CHARS - wrapper_overhead)]
+        return wrap_context(body)
 
     def _cache_prefetch(self, key: str, value: str) -> None:
         """Store `key` -> `value` under `self._lock`, bounding size to `MAX_PREFETCH_CACHE`."""
@@ -580,6 +587,12 @@ class IngatanProvider(_Base):
                 return
             user = user_content if isinstance(user_content, str) else ""
             reply = assistant_content if isinstance(assistant_content, str) else ""
+            from ingatan.redact.tags import strip_blocks
+
+            user, user_stripped = strip_blocks(user)
+            reply, _ = strip_blocks(reply)
+            if user_stripped and not user.strip():
+                return
             if not user.strip() and not reply.strip():
                 return
             scope = self._scope()

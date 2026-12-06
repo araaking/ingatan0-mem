@@ -275,3 +275,20 @@ def hooks_install(
             raise typer.Exit(1)
     _import(module, "write_change")(change)
     typer.echo(f"Wrote {change.path}. Restart Claude Code to load the hooks.")
+
+
+@hooks_app.command("status")
+@cli_command
+def hooks_status(
+    business: BusinessOption = None,
+) -> None:
+    """Report capture health: last episode, pending prompts, hook settings, and recent errors."""
+    status_mod = _import("ingatan.integrations.claude_code.status", "inspect_capture_health")
+    render_fn = _import("ingatan.integrations.claude_code.status", "render_status")
+    home = data_home()
+    try:
+        scope = _resolve(business=business)
+    except ConfigError:
+        scope = None
+    health = status_mod(scope, home)
+    typer.echo(safe(render_fn(health), keep_newlines=True))

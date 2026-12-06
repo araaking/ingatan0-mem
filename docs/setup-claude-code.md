@@ -117,14 +117,16 @@ What each one does:
 
 | Event | Command | Effect |
 |---|---|---|
-| SessionStart | `ingatan hook session-start` | Prints `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<brief>"}}`. On `startup`, `clear` and `fork` the brief ends with up to three episodes to digest. On `compact` and `resume` the brief is injected again without the episodes. |
-| UserPromptSubmit | `ingatan hook user-prompt` | Stores the redacted prompt in `<data home>/pending/<session_id>.json`, or in `<session_id>.<prompt_id>.json` when the payload carries `prompt_id`. Prints nothing. |
-| Stop | `ingatan hook stop` | Pairs the stored prompt (the file of its own `prompt_id` when the payload has one, else the session's file) with `last_assistant_message` and records one episode; per-prompt files of interrupted turns that are more than ten minutes older than the one claimed are removed. Prints nothing. Skipped when `stop_hook_active` is true or no prompt is stored. |
+| SessionStart | `ingatan hook session-start` | Prints `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<ingatan-context>...</ingatan-context>"}}`. On `startup`, `clear` and `fork` the brief ends with up to three episodes to digest. On `compact` and `resume` the brief is injected again without the episodes. The brief is built once, with its budget capped so that the output fits `HOOK_OUTPUT_MAX_CHARS` (9,000 chars); episodes are offered only when they are shown. The ids of facts already shown go to `<data home>/pending/<session_id>.served` (pruned after seven days, like pending prompts). |
+| UserPromptSubmit | `ingatan hook user-prompt` | Strips balanced `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks first, then stores the redacted prompt in `<data home>/pending/<session_id>.json` (or `<session_id>.<prompt_id>.json` when `prompt_id` is present). If `[hooks] inject_recall = true` (opt-in), also returns up to 3 word-index recall hits wrapped in `<ingatan-context>`. Otherwise prints nothing. |
+| Stop | `ingatan hook stop` | Pairs the stored prompt (the file of its own `prompt_id` when the payload has one, else the session's file) with `last_assistant_message` (stripped of `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks) and records one episode; per-prompt files of interrupted turns that are more than ten minutes older than the one claimed are removed. Prints nothing. Skipped when `stop_hook_active` is true, no prompt is stored, or the user text is empty after stripping. |
 
-Stored text: only the user prompt and Claude's final reply, redacted and cut at 2000
-characters each. Tool calls, tool results, thinking and file contents are never read. If
-`last_assistant_message` is missing, the hook falls back to the last text block of the last
-assistant line of `transcript_path`.
+Stored text: only the user prompt and Claude's final reply, stripped of `<private>...</private>`,
+`<ingatan-context>...</ingatan-context>`, and `<system-reminder>...</system-reminder>` blocks,
+redacted, and cut at 2000 characters each. Turns whose user text is empty after stripping
+`<private>` blocks are silently skipped (and never written to `pending/`). Tool calls, tool
+results, thinking and file contents are never read. If `last_assistant_message` is missing,
+the hook falls back to the last text block of the last assistant line of `transcript_path`.
 
 Stop is not installed as a background hook (no `"async": true`). Claude Code ends a headless
 run (`claude -p`) without waiting for a background hook and kills it, so the capture never
@@ -139,8 +141,46 @@ has it, says why, and keeps everything else in the file; a second run reports no
 change. A hook of someone else keeps its own settings.
 
 Every hook exits 0 and prints nothing but the output above. A failure (locked database, bad
-input, no brief) is appended to `<data home>/capture-errors.log` and the session goes on.
-A project without `.ingatan.toml` and without the env variables is skipped silently.
+input, no brief) is appended to `<data home>/capture-errors.log` (capped at 256 KiB, dropping
+the oldest complete lines) and the session goes on. A project without `.ingatan.toml` and
+without the env variables is skipped silently.
+
+Check capture health any time with `ingatan hooks status` (or `ingatan doctor`, which runs the
+same read-only `capture` check): it inspects hook installation in `.claude/settings.json` and
+`~/.claude/settings.json` (including warning if an old `"async": true` Stop hook remains),
+pending-turn backlog, last captured episode, `ingatan` on `PATH`, and recent errors in
+`capture-errors.log`.
+
+### Opt-in per-prompt recall (`[hooks] inject_recall = true`)
+
+By default, `UserPromptSubmit` prints nothing. To inject relevant facts automatically on each
+prompt, enable it in `<INGATAN_HOME>/config.toml` or via the environment:
+
+```toml
+# ~/.ingatan/config.toml (home config or INGATAN_INJECT_RECALL=1 only)
+[hooks]
+inject_recall = true
+```
+
+For trust-boundary safety, a project `.ingatan.toml` cannot enable `inject_recall`. When
+enabled, `UserPromptSubmit` runs a fast word-index recall (`provider = "none"`, `touch = false`)
+for prompts of at least 20 characters, skips facts already shown in the brief or earlier in
+the session, neutralizes any embedded `<ingatan-context>` tags inside fact text, and injects
+up to 3 hits (capped at 1,200 characters) wrapped in `<ingatan-context>...</ingatan-context>`.
+
+## 4. Import Claude Code project memory
+
+If you already have notes in Claude Code's own project memory folder
+(`~/.claude/projects/<encoded-cwd>/memory/*.md`), import them into Ingatan as searchable
+notes:
+
+```
+ingatan ingest --claude-memory
+```
+
+Each Markdown file is ingested with a 64 KiB cap, symlink escape checks, secret redaction,
+idempotent file hashing, and YAML frontmatter `name`/`description` converted into an H1
+heading.
 
 ### Verified
 
@@ -172,7 +212,9 @@ A project without `.ingatan.toml` and without the env variables is skipped silen
   (invalid bytes replaced, a BOM dropped); tests cover this with Indonesian text but not on a
   real Windows hook run.
 - Whether a bare `ingatan` (or `uv run ...`) works as `command` on Windows.
-- Whether SessionStart output has a size cap, so a large brief might be cut.
+- Whether SessionStart output has a size cap, so a large brief might be cut (Ingatan caps its
+  own `SessionStart` output at `HOOK_OUTPUT_MAX_CHARS = 9,000` characters to stay safely below
+  the ~10,000-character drop threshold).
 - How to tell a `UserPromptSubmit` that Claude Code started on its own from a typed prompt:
   such prompts are stored like any other.
 - Where settings files live and how hooks merge across them. If both a user and a project file

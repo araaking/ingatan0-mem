@@ -176,8 +176,8 @@ recall(query="harga kopi susu")
 Satu server Ingatan di mesin yang kamu kuasai (VPS atau server rumah) bisa melayani memori yang sama ke semua perangkat. Klien cukup memakai URL dan token; paket `ingatan` tidak perlu terpasang di sana.
 
 ```bash
-ingatan token add --business kopi --agent claude-mac    # token tampil sekali
-ingatan serve --http                                    # 127.0.0.1:8765, jalur /mcp
+ingatan token add --business tokoku --agent claude-mac [--read-only]  # token tampil sekali
+ingatan serve --http [--read-only]                                    # 127.0.0.1:8765, jalur /mcp
 ```
 
 Setiap token terikat ke satu bisnis dan satu agen. Tidak ada enkripsi di dalam Ingatan: pasang reverse proxy atau jaringan privat (Tailscale, WireGuard) di depannya. Hook dan plugin Hermes belum bisa lewat HTTP. Panduan lengkap: [docs/setup-http.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-http.md).
@@ -194,7 +194,32 @@ agent = "claude-code"
 
 [brief]
 token_budget = 1000
+# max_pinned = 20           # batas fakta tersemat per tier (bawaan: 20)
 # episode_share = 0.2       # porsi anggaran yang boleh dilepas fakta demi satu episode (0 sampai 0,5)
+
+# [recall]
+# token_budget = 2000       # batas token keluaran recall bawaan (opsional)
+
+# [time]
+# timezone = "Asia/Jakarta" # zona waktu parser tanggal recall (bawaan: zona lokal mesin); tanpa data zona (Windows): pasang paket `tzdata` atau pakai offset tetap `+07:00`
+
+# [server]
+# read_only = true          # paksa mode baca-saja (PRAGMA query_only, tanpa tool tulis)
+
+# [feedback]
+# enabled = true            # aktifkan tool MCP `rate` & sinyal peringkat umpan balik (bawaan: mati)
+
+# [consolidate]
+# enabled = true            # aktifkan konsolidasi berkala ("dreaming") & tool `consolidate` (bawaan: mati)
+# min_new_facts = 30        # minimal fakta baru sebelum konsolidasi ditawarkan
+# min_hours = 24            # minimal jam sejak pass terakhir
+
+# [stats]
+# record_misses = true      # catat query recall yang 0 hasil untuk `ingatan gaps` (bawaan: mati)
+
+# Di ~/.ingatan/config.toml (atau env) saja — bukan di .ingatan.toml proyek:
+# [hooks]
+# inject_recall = true      # suntikkan hingga 3 hasil recall per prompt pada Claude Code (bawaan: mati)
 
 # Pencarian semantik opsional (bawaan: mati). Lihat docs/EMBEDDINGS.md.
 # [embeddings]
@@ -214,13 +239,20 @@ token_budget = 1000
 # api_base = "http://localhost:11434"
 ```
 
-`.ingatan.toml` proyek hanya boleh **memperketat**, karena repo hasil clone belum tentu tepercaya. Pengaturan yang bisa mengirim teks keluar mesin atau melonggarkan pengamanan hanya dibaca dari `<INGATAN_HOME>/config.toml` (bawaan `~/.ingatan/config.toml`) dan variabel lingkungan: penyedia embedding jarak jauh (`ollama`, `openai`, `gemini`), `model_dir`, penyedia `[llm]`, serta `api_base` dan `api_key_env`. Berkas proyek boleh memilih `provider = "none"` atau `"local"`, boleh menyalakan `require_approval` tetapi tidak bisa mematikannya bila config home menyalakannya, dan `allowed_businesses` di sana hanya mempersempit daftar di config home. Pengaturan yang diabaikan dilaporkan di stderr beserta tempat yang benar.
+`.ingatan.toml` proyek hanya boleh **memperketat**, karena repo hasil clone belum tentu tepercaya. Pengaturan yang bisa mengirim teks keluar mesin atau melonggarkan pengamanan hanya dibaca dari `<INGATAN_HOME>/config.toml` (bawaan `~/.ingatan/config.toml`) dan variabel lingkungan: penyedia embedding jarak jauh (`ollama`, `openai`, `gemini`), `model_dir`, penyedia `[llm]`, `api_base` dan `api_key_env`, serta `[hooks].inject_recall` (berkas proyek boleh mematikannya, tetapi tidak bisa menyalakannya). Berkas proyek boleh memilih `provider = "none"` atau `"local"`, boleh menyalakan `require_approval` tetapi tidak bisa mematikannya bila config home menyalakannya, dan `allowed_businesses` di sana hanya mempersempit daftar di config home. Pengaturan yang diabaikan dilaporkan di stderr beserta tempat yang benar.
 
 | Variabel lingkungan | Fungsi |
 |---|---|
 | `INGATAN_BUSINESS` | Menimpa `business` dari berkas konfigurasi |
 | `INGATAN_AGENT` | Menimpa `agent` dari berkas konfigurasi |
 | `INGATAN_HOME` | Folder data. Bawaan: `~/.ingatan/` |
+| `INGATAN_READ_ONLY` | Menimpa `[server].read_only` (`1`/`0`) |
+| `INGATAN_REQUIRE_APPROVAL` | Menimpa `require_approval` (`1`/`0`) |
+| `INGATAN_TIMEZONE` | Menimpa `[time].timezone` (mis. `Asia/Jakarta`); nilai yang salah menggagalkan start dengan pesan jelas |
+| `INGATAN_FEEDBACK_ENABLED` | Menimpa `[feedback].enabled` (`1`/`0`) |
+| `INGATAN_CONSOLIDATE_ENABLED` | Menimpa `[consolidate].enabled` (`1`/`0`) |
+| `INGATAN_RECORD_MISSES` | Menimpa `[stats].record_misses` (`1`/`0`) |
+| `INGATAN_INJECT_RECALL` | Menimpa `[hooks].inject_recall` (`1`/`0`) |
 | `INGATAN_EMBED_PROVIDER` | Menimpa `[embeddings].provider` (`none`, `local`, `ollama`, `openai`, `gemini`; bawaan `none`) |
 | `INGATAN_EMBED_MODEL` | Menimpa `[embeddings].model` |
 | `INGATAN_EMBED_THREADS` | Menimpa jumlah thread ONNX `[embeddings].threads` (bawaan: `2`) |
@@ -232,18 +264,23 @@ token_budget = 1000
 
 <a id="id-tool"></a>
 
-### Delapan tool
+### Tool MCP (8 bawaan + 3 opsional)
 
 | Tool | Fungsi |
 |---|---|
-| `brief()` | Ringkasan awal sesi dalam anggaran token (bawaan 1.000): fakta "check first", lalu fakta global, bisnis, dan agen, jumlah proposal yang menunggu, dan paling banyak tiga episode untuk dicerna. |
-| `recall(query)` | Fakta valid yang cocok (leksikal + alias + semantik opsional), mendukung `as_of` (time-travel), filter `category`, `include_related` (fakta tertaut, sampai dua tautan jauhnya), `include_closed`, dan `compact` (menyetel `notes=0` secara bawaan). |
-| `remember(text, ...)` | Menyimpan fakta (`keywords` opsional, `category`, `pinned`, `related_to`, `part_of`). Teks yang sama persis hanya menyegarkan fakta yang sudah ada (`dedup=true`); teks yang sekadar mirip selalu disimpan. Mengembalikan fakta serupa yang berpotensi konflik. |
+| `brief()` | Ringkasan awal sesi dalam anggaran token (bawaan 1.000): fakta "check first", lalu fakta global, bisnis, dan agen, jumlah proposal yang menunggu, paling banyak tiga episode untuk dicerna, serta tawaran konsolidasi bila `[consolidate] enabled = true` dan sudah waktunya. |
+| `recall(query, ...)` | Fakta valid yang cocok (leksikal + tanggal + alias + semantik opsional), mendukung `max_tokens` (degradasi mulus), `skip_served` (fakta yang sudah tampil di sesi diringkas sebagai id; lewat HTTP hanya untuk permintaan yang membawa header `X-Ingatan-Session` atau `mcp-session-id`), `between` (`[from, to]`), `as_of` (time-travel), `category`, `include_related` (sampai dua tautan jauhnya), `include_closed`, dan `compact` (bawaan `notes=0`). |
+| `remember(text, ...)` | Menyimpan fakta (`keywords` opsional, `category`, `pinned` dibatasi `[brief].max_pinned`, `related_to`, `part_of`, `derived_from`, `slot`). Teks yang sama persis hanya menyegarkan fakta yang sudah ada (`dedup=true`); teks yang sekadar mirip selalu disimpan. Mengembalikan fakta serupa yang berpotensi konflik atau pemegang `slot` yang sama. |
 | `supersede(old, new)` | Menutup fakta lama dan menautkannya ke yang baru (langsung berlaku secara bawaan, atau jadi proposal jika `require_approval = true`). |
 | `confirm(id, reason)` | Menyatakan fakta yang diragukan masih benar dan memajukan tanggal tinjaunya. Alasan wajib dan dicatat. |
 | `retract(id, reason)` | Menarik fakta yang ternyata tidak pernah benar. Fakta ditutup dan disimpan sebagai *tombstone*, jadi `remember` berikutnya untuk pernyataan yang sama persis ditolak, disertai kapan dan kenapa ditarik. Hanya user yang bisa mengembalikannya (`ingatan undo`). Alasan wajib; aturan siapa yang boleh sama dengan `supersede`. |
 | `forget(id)` | Menghapus isi fakta untuk selamanya. Agen hanya boleh menghapus tier `agent`; `business`/`global` lewat CLI. |
 | `history(id atau entitas)` | Riwayat perubahan sebuah fakta, proposal, atau entitas. |
+| `rate(id, outcome, reason="")` *(opsional)* | Didaftarkan saat `[feedback] enabled = true`. Menilai fakta sebagai `helpful` atau `misleading` (tercatat di log dan bisa di-undo). |
+| `consolidate()` *(opsional)* | Didaftarkan saat `[consolidate] enabled = true`. Membuka pass konsolidasi dan mengembalikan daftar kerja terukur (konflik, `check first`, duplikat/slot, koreksi, kelompok fakta terkait). |
+| `consolidate_done(pass_id)` *(opsional)* | Didaftarkan saat `[consolidate] enabled = true`. Menutup pass konsolidasi yang terbuka. |
+
+**Konsolidasi berkala ("dreaming", opsional):** saat `[consolidate] enabled = true`, `brief()` menawarkan konsolidasi ketika ambang `min_new_facts` dan `min_hours` tercapai. Agen memanggil `consolidate()` untuk membuka pass dan meninjau daftar kerja yang ketat mengikuti visibilitas tier/agen; pass terbuka dihitung satu jam; selama itu `remember` tanpa `derived_from` ditolak dengan pesan yang menyebut id pass (`remember(episode=...)` boleh). Setelah `consolidate_done(pass_id)`, seluruh mutasi dalam pass itu bisa ditinjau (`ingatan log --pass N`) atau dibatalkan sekaligus (`ingatan undo --pass N`; entri pass hanya milik bisnis itu, tidak menyentuh entri bisnis lain di `global.db`, dan pembatalan bisa dilanjutkan; entri yang tidak bisa dibatalkan, seperti proposal, dilaporkan). Menyelesaikan pass memajukan kursor sehingga tawaran tidak berulang tanpa fakta baru; kelompok yang terpotong anggaran dibawa ke pass berikutnya. Tabel `passes` hanya menyimpan hash, id fakta, jumlah, dan nomor urut, tanpa nama entitas atau slot.
 
 <a id="id-tier"></a>
 
@@ -268,8 +305,8 @@ ingatan proposals reject p_0123456789ab --business tokoku
 
 ### Status fakta
 
-- **check first**: fakta `volatile` yang sudah lewat tanggal tinjaunya, atau ada proposal yang menunggu untuk menggantikannya. Brief menaruhnya di bagian tersendiri dan meminta agen tidak bertindak sebelum memeriksa. `confirm` atau `supersede` menghapus tanda ini.
-- **possible conflict**: saat `remember` menemukan fakta serupa, pasangan itu dicatat sebagai konflik terbuka. Kedua fakta membawa tanda ini sampai agen menyelesaikannya dengan `supersede`, atau dengan `confirm` yang menyebut id fakta satunya di alasan (atau lewat `ingatan conflicts review` / `ingatan conflicts prune` di CLI). Pencocokan memadukan aturan leksikal (dengan pelindung ID sumber eksternal dan snapshot berkala beda tanggal) dan kemiripan semantik opsional, namun tetap bisa menandai pasangan yang sebenarnya sejalan. Fakta tanpa `entities` juga diperiksa: kalimat yang hampir sama dengan angka yang berubah ditandai, sedangkan dua subjek pada kalimat yang sama ("paket A" dan "paket B") dan dua pernyataan tanpa angka tidak. Teks yang sama yang disimpan lagi dengan daftar `entities` lain tetap fakta terpisah, tetapi keduanya ditandai.
+- **check first**: fakta `volatile` yang sudah lewat tanggal tinjaunya, fakta yang sedang ditunggu proposal penggantinya, fakta turunan (`derived_from`) yang salah satu sumbernya diganti/ditarik/dilupakan (`sources_changed_at`), atau fakta dengan skor umpan balik `<= -1,5` (dua rating `misleading` yang diberikan berdekatan menandai fakta sekitar 12 hari sampai meluruh; satu rating tidak pernah). Brief menaruhnya di bagian tersendiri dan meminta agen tidak bertindak sebelum memeriksa. `confirm` atau `supersede` menghapus tanda ini.
+- **possible conflict**: saat `remember` menemukan fakta serupa — atau fakta aktif lain di tier yang sama dengan kunci `slot` yang sama (`same slot`, tanpa menutup otomatis) — pasangan itu dicatat sebagai konflik terbuka. Kedua fakta membawa tanda ini sampai agen menyelesaikannya dengan `supersede`, atau dengan `confirm` yang menyebut id fakta satunya di alasan (atau lewat `ingatan conflicts review` / `ingatan conflicts prune` di CLI). `ingatan slots` mendaftar `slot` yang memiliki lebih dari satu fakta aktif. Pencocokan memadukan aturan leksikal (dengan pelindung ID sumber eksternal dan snapshot berkala beda tanggal) dan kemiripan semantik opsional, namun tetap bisa menandai pasangan yang sebenarnya sejalan. Fakta tanpa `entities` juga diperiksa: kalimat yang hampir sama dengan angka yang berubah ditandai, sedangkan dua subjek pada kalimat yang sama ("paket A" dan "paket B") dan dua pernyataan tanpa angka tidak. Teks yang sama yang disimpan lagi dengan daftar `entities` lain tetap fakta terpisah, tetapi keduanya ditandai.
 
 `ingatan conflicts` melaporkan dari log audit berapa kandidat konflik yang diselesaikan.
 
@@ -298,31 +335,35 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 | Perintah | Fungsi |
 |---|---|
-| `ingatan` / `ingatan serve` | Menjalankan server MCP lewat stdio (mendukung mode multi-bisnis via `INGATAN_BUSINESSES`) |
-| `ingatan serve --http [--host H] [--port P] [--forwarded-allow-ips IPS]` | Menjalankan server MCP lewat HTTP (bearer token) |
+| `ingatan` / `ingatan serve [--read-only]` | Menjalankan server MCP lewat stdio (mode multi-bisnis via `INGATAN_BUSINESSES`; `--read-only` hanya melayani `brief`, `recall`, `history` dengan `PRAGMA query_only`) |
+| `ingatan serve --http [--host H] [--port P] [--forwarded-allow-ips IPS] [--read-only]` | Menjalankan server MCP lewat HTTP (bearer token) |
 | `ingatan setup [--business B] [--agent A] [--semantic\|--no-semantic] [--client claude-code\|hermes\|none] [--yes]` | Penyiapan terpandu: proyek, pencarian semantik opsional, klien, lalu pemeriksaan `doctor` |
-| `ingatan token add --business B --agent A [--label L]`, `list`, `revoke <id>` | Mengelola token mode HTTP |
+| `ingatan token add --business B --agent A [--label L] [--read-only]`, `list`, `revoke <id>` | Mengelola token mode HTTP (`--read-only` membatasi token ke `brief`, `recall`, `history`) |
 | `ingatan init [--business NAMA \| -b NAMA] [--agent NAMA]` | Membuat `.ingatan.toml` dan database |
-| `ingatan doctor [--deep] [--business NAMA]` | Memeriksa Python, fitur SQLite, konfigurasi, embedding, database (`quick_check`, gagal bila rusak), dan folder data (`--deep` menambah `integrity_check`, pemeriksaan FTS5, dan pemeriksaan higienitas memori secara baca-saja) |
+| `ingatan doctor [--deep] [--business NAMA]` | Memeriksa Python, fitur SQLite, konfigurasi, embedding, kesehatan hook capture, database (`quick_check`, gagal bila rusak), dan folder data (`--deep` menambah `integrity_check`, pemeriksaan FTS5, dan pemeriksaan higienitas memori secara baca-saja) |
 | `ingatan gc [--dry-run\|--no-dry-run] [--yes] [--business NAMA]` | Membersihkan `edges`/`conflicts` yatim yang menggantung (lihat `doctor --deep`); `--dry-run` bawaan tidak menghapus apa pun |
-| `ingatan recall QUERY [--explain] [--json] [--no-related] [--business NAMA]` | Pencarian diagnostik lewat CLI (dengan rincian skor per sinyal lewat `--explain` dan keluaran `--json`; bawaan `--no-touch`) |
-| `ingatan remember TEKS [-k KATA_KUNCI] [-e ENTITAS] [--tier T] [--kind K] [--category C] [--pin] [--review-after TANGGAL] [--related-to ID] [--part-of ID] [--business NAMA]` | Menyimpan fakta sebagai user (bawaan tier business; langsung ditulis meski mode persetujuan aktif, tercatat dan bisa di-undo) |
+| `ingatan recall QUERY [--explain] [--json] [--no-related] [--max-tokens N] [--between FROM..TO] [--business NAMA]` | Pencarian diagnostik lewat CLI (dengan rincian skor per sinyal lewat `--explain`, batas `--max-tokens`, filter tanggal `--between`, dan keluaran `--json`; bawaan `--no-touch`) |
+| `ingatan remember TEKS [-k KATA_KUNCI] [-e ENTITAS] [--tier T] [--kind K] [--category C] [--pin] [--review-after TANGGAL] [--related-to ID] [--part-of ID] [--derived-from ID] [--slot KUNCI] [--business NAMA]` | Menyimpan fakta sebagai user (bawaan tier business; langsung ditulis meski mode persetujuan aktif, tercatat dan bisa di-undo) |
 | `ingatan supersede <lama> <baru>`, `ingatan confirm <id> [--reason TEKS]` | Mengganti fakta usang, atau menegaskan fakta masih berlaku, sebagai user |
+| `ingatan slots [--business NAMA]` | Mendaftar kunci `slot` yang sedang dipegang lebih dari satu fakta aktif |
+| `ingatan rate <fact_id> <helpful\|misleading> [--reason TEKS] [--session ID] [--business NAMA]` | Menilai fakta sebagai `helpful` atau `misleading` (tercatat di log dan bisa di-undo) |
+| `ingatan consolidate [--start] [--llm] [--status] [--done PASS_ID] [--budget N] [--business NAMA]` | Tanpa opsi: pratinjau daftar kerja (hanya baca, tidak membuka pass). `--start` membuka pass; `--status` memeriksa; `--done` menutup; `--llm` menjalankan satu pass lewat `[llm]` sebagai proposal (pass dibiarkan terbengkalai bila model gagal) |
 | `ingatan brief [--budget N] [--business NAMA]` | Mencetak brief yang diterima agen di awal sesi (tanpa menawarkan episode), beserta ukurannya dalam token |
-| `ingatan status [--json] [--business NAMA]` | Menghitung fakta terbuka, tertutup, dan ditarik, fakta yang lewat tanggal tinjau, konflik terbuka, proposal tertunda, giliran yang menunggu, dan catatan, lalu menunjukkan langkah berikutnya |
-| `ingatan review [--list] [--limit N] [--business NAMA]` | Menelusuri fakta yang lewat tanggal tinjau: konfirmasi, perbarui (ketik teks baru), tarik, atau lewati. Tanpa terminal hanya menampilkan daftarnya |
+| `ingatan status [--json] [--usage] [--business NAMA]` | Menghitung fakta terbuka, tertutup, dan ditarik, fakta yang lewat tanggal tinjau, konflik terbuka, proposal tertunda, giliran yang menunggu, dan catatan (`--usage` menambah rincian pemakaian hot/warm/cold) |
+| `ingatan review [--list] [--limit N] [--cold] [--business NAMA]` | Menelusuri fakta yang lewat tanggal tinjau (atau `--cold` untuk fakta yang belum dipanggil dan berumur lebih dari 60 hari, atau yang terakhir dipanggil lebih dari 60 hari lalu): konfirmasi, perbarui (ketik teks baru), tarik, atau lewati. Tanpa terminal hanya menampilkan daftarnya |
+| `ingatan gaps [--clear] [--limit N] [--business NAMA]` | Melihat atau mengosongkan query recall tanpa hasil yang dicatat saat `[stats] record_misses = true` |
 | `ingatan backup [FOLDER] [--all] [--business NAMA]` | Salinan konsisten database (serta `tokens.json`, `config.toml`) lewat online backup SQLite, aman meski server berjalan. Folder bawaan: `backups/<waktu>` di folder data |
 | `ingatan restore FOLDER [--with-config] [--yes]` | Mengembalikan cadangan setelah cek integritas (cadangan dari skema yang lebih baru ditolak); berkas yang diganti disimpan dulu di `backups/pre-restore-<waktu>` bersama manifesnya, juga database yang rusak (salinan mentah). Hentikan semua server dulu |
-| `ingatan hooks install [--user] [--yes]` | Menambahkan tiga hook Claude Code ke `.claude/settings.json` (atau `~/.claude/settings.json`) setelah menampilkan perubahannya; hook yang sudah ada dipertahankan |
-| `ingatan log [--limit N] [--fact ID] [--business NAMA] [--agent NAMA]` | Daftar entri log, terbaru dulu |
+| `ingatan hooks install [--user] [--yes]`, `hooks status` | Memasang tiga hook Claude Code ke `.claude/settings.json` (atau `~/.claude/settings.json`) atau memeriksa status pemasangan dan backlog capture |
+| `ingatan log [--limit N] [--fact ID] [--pass N] [--business NAMA] [--agent NAMA]` | Daftar entri log, terbaru dulu (`--pass N` menyaring satu pass konsolidasi) |
 | `ingatan diff <log_id> [--business NAMA]` | Sebelum dan sesudah satu entri log |
-| `ingatan undo <log_id> [--business NAMA]` | Membatalkan create, supersede, confirm, approve, link, unlink, atau pin (bukan forget) |
+| `ingatan undo <log_id \| --pass N> [--business NAMA]` | Membatalkan satu entri log (create, supersede, confirm, approve, rate, link, unlink, pin) atau seluruh pass konsolidasi (`--pass N`), bukan forget |
 | `ingatan proposals list`, `approve <id...> \| --all`, `reject <id...> \| --all` | Meninjau, menyetujui, atau menolak proposal (satuan atau massal) |
 | `ingatan proposals purge <id...> \| --all [--yes]` | Menghapus permanen teks proposal yang ditolak, termasuk salinannya di log |
-| `ingatan forget <fact_id \| n_id \| e_id> [--yes] [--business NAMA]` | Melupakan fakta dari tier mana pun, satu catatan hasil ingest (`n_<id>`, terlihat di `ingatan log`; berkas di disk tidak disentuh), atau satu episode yang ditangkap (`e_<id>`) |
+| `ingatan forget <fact_id \| n_id \| e_id> [--cascade] [--yes] [--business NAMA]` | Melupakan fakta dari tier mana pun (`--cascade` ikut melupakan turunan `derived_from` langsung), satu catatan hasil ingest (`n_<id>`, terlihat di `ingatan log`; berkas di disk tidak disentuh), atau satu episode yang ditangkap (`e_<id>`) |
 | `ingatan forget <fact_id> --also-episode-in BISNIS` | Untuk fakta global dari bisnis lain: sekalian menghapus episode asalnya dan giliran lain di bisnis itu yang mengutip fakta tersebut |
 | `ingatan retract <fact_id> --reason TEKS [--yes] [--agent NAMA] [--business NAMA]` | Menarik fakta dari tier mana pun sebagai user, tanpa antrean persetujuan |
-| `ingatan ingest <path>... [--business NAMA]` | Membaca berkas Markdown menjadi catatan yang bisa dicari (melewati `.git`/`.venv`/`node_modules` dan tautan ke luar folder). Satu run menulis paling banyak 1.000 berkas yang berubah; jalankan lagi untuk melanjutkan |
+| `ingatan ingest <path>... \| --claude-memory [--business NAMA]` | Membaca berkas Markdown menjadi catatan yang bisa dicari (atau `--claude-memory` untuk mengimpor memori proyek Claude Code di `~/.claude/projects/<encoded-cwd>/memory`, batas 64 KiB/berkas; nama folder proyek dikodekan seperti Claude Code: setiap karakter selain huruf/angka ASCII menjadi `-`, termasuk garis bawah). Satu run menulis paling banyak 1.000 berkas yang berubah; jalankan lagi untuk melanjutkan |
 | `ingatan extract [--limit N] [--dry-run] [--documents] [--retry-failed] [--business NAMA] [--agent NAMA]` | Opsional: model yang kamu atur di `[llm]` membaca episode yang tertunda (atau, dengan `--documents`, catatan hasil ingest yang belum dibaca) dan mengusulkan fakta. Semuanya masuk antrean proposal dengan tanda `extracted by`; tidak ada yang menjadi fakta sebelum kamu setujui. Teks yang tiga kali gagal dibaca model dilewati sampai kamu memakai `--retry-failed`, dan usulan yang sudah kamu tolak tidak diusulkan lagi |
 | `ingatan export PATH\|- [--tier T] [--category C] [--entity E] [--include-retracted\|--no-include-retracted] [--include-closed] [--format jsonl\|json] [--force] [--business NAMA]` | Mengekspor snapshot portabel fakta yang terlihat oleh pemanggil (tersaring per tier/kategori/entitas; menjaga *tombstone* pencabutan secara bawaan; `-` menulis ke stdout; berkas yang sudah ada hanya diganti dengan `--force`) |
 | `ingatan import <file.jsonl\|json> [--dry-run] [--import-retracted] [--business NAMA] [--scan-conflicts]` | Impor massal fakta dengan tanggal asli (mendukung `--dry-run`). Semua rekaman diperiksa sebelum ada yang ditulis, dan rekaman yang sudah diimpor dilewati; bawaan melewati rekaman retracted/closed, atau pakai `--import-retracted` untuk memulihkan *tombstone* pencabutan hasil ekspor |
@@ -354,57 +395,61 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 ### Angka terukur
 
-Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-05, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (dijalankan 2026-12-02), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-06, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (dijalankan 2026-12-02), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-Eval berisi 67 skenario berbahasa Indonesia (60 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan. Kolom bawaan (FTS5 saja) adalah run 2026-12-05 pada kode saat ini dengan 66 skenario. Kolom model lokal adalah run 2026-12-02, pada kode hari itu dengan 57 skenario, dan belum dijalankan lagi sejak perubahan ini karena butuh model di disk (`python -m evals --embeddings local`). Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
+Eval berisi 79 skenario berbahasa Indonesia (72 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan; dua skenario `paraphrase` ditandai *xfail* tanpa model embedding karena memang tidak berbagi kata atau akar kata. Kolom bawaan (FTS5 saja) adalah run 2026-12-06 pada kode saat ini dengan 79 skenario. Kolom model lokal adalah run 2026-12-02, pada kode hari itu dengan 57 skenario, dan belum dijalankan lagi sejak perubahan ini karena butuh model di disk (`python -m evals --embeddings local`). Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
 | Metrik | Bawaan (FTS5 saja) | Dengan model lokal | Target tebakan awal |
 |---|---|---|---|
-| Skenario | 67: 66 lulus, 1 dilewati | 57: 56 lulus, 1 xfail | tidak ada |
-| recall@5 | 100,0% dari 73 pemeriksaan | 100,0% dari 64 pemeriksaan | di atas 80% |
-| Stale rate | 0,0% dari 99 pemeriksaan recall | 0,0% dari 90 pemeriksaan recall | di bawah 5% |
-| Leak rate | 0,0% (0 dari 156 hasil) | 0,0% (0 dari 146 hasil) | 0 |
-| Token per brief | rata-rata 82, maksimum 256 dari 23 brief | rata-rata 76, maksimum 243 dari 22 brief | sekitar 1.000 |
+| Skenario | 79: 76 lulus, 2 xfail, 1 dilewati | 57: 56 lulus, 1 xfail | tidak ada |
+| recall@5 | 97,6% dari 83 pemeriksaan (100% di luar `paraphrase`) | 100,0% dari 64 pemeriksaan | di atas 80% |
+| hit@1 / MRR@10 | 91,6% / 0,868 dari 83 pemeriksaan | belum diukur pada run 2026-12-02 | makin tinggi makin baik |
+| Stale rate | 0,0% dari 111 pemeriksaan recall | 0,0% dari 90 pemeriksaan recall | di bawah 5% |
+| Leak rate | 0,0% (0 dari 175 hasil) | 0,0% (0 dari 146 hasil) | 0 |
+| Token per brief | rata-rata 83, maksimum 256 dari 24 brief | rata-rata 76, maksimum 243 dari 22 brief | sekitar 1.000 |
+| Token per recall | rata-rata 40 dari 111 recall | — | dilaporkan |
 
 Pemeriksaan kode, dijalankan 2026-12-06 di Windows 11 dengan Python 3.14 (perintahnya ada di [Pengembangan](#id-pengembangan)):
 
 | Pemeriksaan | Hasil |
 |---|---|
-| Test (`pytest`) | 2.324 lulus, 17 dilewati (5 butuh model embedding lokal; 12 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas) |
+| Test (`pytest`) | 2.517 lulus, 17 dilewati (5 butuh model embedding lokal; 12 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas) |
 | Lint dan format (`ruff check`, `ruff format --check`) | bersih |
 | Type check (`pyright`) | 0 error, 0 peringatan |
-| Eval (`python -m evals`) | 66 lulus, 1 dilewati, 0 gagal; 0 percobaan jaringan |
+| Eval (`python -m evals`) | 76 lulus, 2 xfail, 1 dilewati, 0 gagal; 0 percobaan jaringan |
 | Eval dengan model lokal (`--embeddings local`) | tidak dijalankan pada kode ini; run terakhir, 2026-12-02, 56 lulus, 1 xfail, 0 gagal dari 57 skenario |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori. Lulus semua: conflict 10, inflection 10, brief 7, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, ranking 2, retract 2, accent 1, filter 1, graph 1. Dilewati: semantic 1.">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori: 79 skenario (76 lulus, 2 xfail paraphrase, 1 dilewati semantic).">
 </picture>
 
 <details>
 <summary>Data grafik: skenario per kategori</summary>
 
-| Kategori | Skenario | Pola | Insiden | Lulus | Dilewati |
-|---|---|---|---|---|---|
-| conflict | 10 | 8 | 2 | 10 | 0 |
-| inflection | 10 | 10 | 0 | 10 | 0 |
-| brief | 7 | 5 | 2 | 7 | 0 |
-| proposal | 5 | 5 | 0 | 5 | 0 |
-| leak-agent | 4 | 4 | 0 | 4 | 0 |
-| leak-business | 4 | 4 | 0 | 4 | 0 |
-| partial-word | 4 | 3 | 1 | 4 | 0 |
-| stale | 4 | 4 | 0 | 4 | 0 |
-| forget | 3 | 3 | 0 | 3 | 0 |
-| supersede | 3 | 3 | 0 | 3 | 0 |
-| usage | 3 | 2 | 1 | 3 | 0 |
-| noise | 2 | 1 | 1 | 2 | 0 |
-| ranking | 2 | 2 | 0 | 2 | 0 |
-| retract | 2 | 2 | 0 | 2 | 0 |
-| accent | 1 | 1 | 0 | 1 | 0 |
-| filter | 1 | 1 | 0 | 1 | 0 |
-| graph | 1 | 1 | 0 | 1 | 0 |
-| semantic | 1 | 1 | 0 | 0 | 1 |
-| **Total** | **67** | **60** | **7** | **66** | **1** |
+| Kategori | Skenario | Pola | Insiden | Lulus | Xfail | Dilewati |
+|---|---|---|---|---|---|---|
+| conflict | 13 | 11 | 2 | 13 | 0 | 0 |
+| inflection | 10 | 10 | 0 | 10 | 0 | 0 |
+| brief | 9 | 7 | 2 | 9 | 0 | 0 |
+| leak-agent | 5 | 5 | 0 | 5 | 0 | 0 |
+| proposal | 5 | 5 | 0 | 5 | 0 | 0 |
+| leak-business | 4 | 4 | 0 | 4 | 0 | 0 |
+| partial-word | 4 | 3 | 1 | 4 | 0 | 0 |
+| stale | 4 | 4 | 0 | 4 | 0 | 0 |
+| usage | 4 | 3 | 1 | 4 | 0 | 0 |
+| forget | 3 | 3 | 0 | 3 | 0 | 0 |
+| supersede | 3 | 3 | 0 | 3 | 0 | 0 |
+| graph | 2 | 2 | 0 | 2 | 0 | 0 |
+| noise | 2 | 1 | 1 | 2 | 0 | 0 |
+| paraphrase | 2 | 2 | 0 | 0 | 2 | 0 |
+| ranking | 2 | 2 | 0 | 2 | 0 | 0 |
+| retract | 2 | 2 | 0 | 2 | 0 | 0 |
+| temporal | 2 | 2 | 0 | 2 | 0 | 0 |
+| accent | 1 | 1 | 0 | 1 | 0 | 0 |
+| filter | 1 | 1 | 0 | 1 | 0 | 0 |
+| semantic | 1 | 1 | 0 | 0 | 0 | 1 |
+| **Total** | **79** | **72** | **7** | **76** | **2** | **1** |
 
 </details>
 
@@ -417,7 +462,7 @@ Angka tiap brief (token dan anggarannya) ada di tabel *Briefs measured* di [eval
 
 Ekstraksi fakta opsional (`ingatan extract`) **belum diukur**: `python -m evals.extraction` menghitung berapa bagian dari fakta hasil ekstraksi yang benar, berapa yang salah, dan berapa yang tidak ada di daftar jawaban (bisa benar, bisa karangan: penilainya tidak bisa membedakan), pada 7 kasus dengan jawaban yang sudah diketahui, tetapi butuh model yang kamu atur di `[llm]`. Sampai ada laporan di `evals/reports/latest-extraction.md`, README ini tidak menyebut angka apa pun untuknya.
 
-Pada run model 2026-12-02 (57 skenario; sepuluh skenario yang ditambahkan sejak itu hanya dijalankan tanpa model), semua skenario lulus di kedua mode kecuali satu yang memang ditandai *xfail* khusus mode model: di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung (batas model yang tercatat di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
+Pada run model 2026-12-02 (57 skenario; 22 skenario yang ditambahkan sejak itu hanya dijalankan tanpa model), semua skenario lulus di kedua mode kecuali satu yang memang ditandai *xfail* khusus mode model: di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung (batas model yang tercatat di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
 
 Memori satu proses server stdio setelah 500 fakta, di satu laptop Windows 11 (Python 3.14.3, mcp 2.3.0): 79,5 MB tanpa model, 275,0 MB dengan model lokal bawaan termuat (puncak 324,1 MB). Di satu container Linux x86-64 (Python 3.13.18, 2026-12-02): 75,7 MB tanpa model, 285,9 MB dengan model (puncak 319,8 MB). Model dilepas setelah lima menit diam.
 
@@ -462,7 +507,7 @@ src/ingatan/
   mcp/           server MCP (stdio, dan HTTP di http.py)
   cli/           perintah untuk manusia
   integrations/  hook Claude Code dan plugin Hermes
-evals/           harness dan 67 skenario
+evals/           harness dan 79 skenario
 tests/           satu folder per modul
 docs/            desain, PRD, peta jalan, kontrak, embedding, RAM, panduan setup
 scripts/         pengukuran: RAM, kecepatan, kalibrasi embedding; grafik eval
@@ -490,7 +535,7 @@ uv run python -m evals
 uv run python scripts/render_eval_charts.py
 ```
 
-Peta modul, aturan lapisan, cara menambah skenario eval, dan cara menambah migrasi ada di [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Dokumen lain: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (alasan), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (persyaratan), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (kontrak), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
+Peta modul, aturan lapisan, cara menambah skenario eval, dan cara menambah migrasi ada di [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Dokumen lain: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (alasan), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (persyaratan), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (kontrak), [INVARIANTS](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md) (peta invarian ke tes), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
 
 <a id="id-peta-jalan"></a>
 
@@ -636,8 +681,8 @@ recall(query="harga kopi susu")
 One Ingatan server on a machine you control (a VPS or a home server) can serve the same memory to every device. A client needs only a URL and a token; the `ingatan` package does not have to be installed there.
 
 ```bash
-ingatan token add --business kopi --agent claude-mac    # the token is shown once
-ingatan serve --http                                    # 127.0.0.1:8765, path /mcp
+ingatan token add --business tokoku --agent claude-mac [--read-only]  # the token is shown once
+ingatan serve --http [--read-only]                                    # 127.0.0.1:8765, path /mcp
 ```
 
 Each token is tied to one business and one agent. Ingatan does not encrypt traffic itself: put a reverse proxy or a private network (Tailscale, WireGuard) in front. The hooks and the Hermes plugin do not work over HTTP yet. Full guide: [docs/setup-http.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-http.md).
@@ -654,7 +699,32 @@ agent = "claude-code"
 
 [brief]
 token_budget = 1000
+# max_pinned = 20           # pinned fact cap per tier (default: 20)
 # episode_share = 0.2       # share of the budget facts may give up for one pending episode (0 to 0.5)
+
+# [recall]
+# token_budget = 2000       # default recall output token cap (optional)
+
+# [time]
+# timezone = "Asia/Jakarta" # timezone of recall's date parser (default: machine local zone); without zone data (Windows) install the `tzdata` package or use a fixed offset such as `+07:00`
+
+# [server]
+# read_only = true          # force read-only mode (PRAGMA query_only, no write tools)
+
+# [feedback]
+# enabled = true            # enable the `rate` MCP tool & feedback ranking signal (default: off)
+
+# [consolidate]
+# enabled = true            # enable periodic consolidation ("dreaming") & `consolidate` tools (default: off)
+# min_new_facts = 30        # minimum new facts before consolidation is offered
+# min_hours = 24            # minimum hours since the last pass
+
+# [stats]
+# record_misses = true      # log zero-hit recall queries for `ingatan gaps` (default: off)
+
+# In ~/.ingatan/config.toml (or env) only — never in a project .ingatan.toml:
+# [hooks]
+# inject_recall = true      # inject up to 3 recall hits per prompt in Claude Code (default: off)
 
 # Optional semantic search (off by default). See docs/EMBEDDINGS.md.
 # [embeddings]
@@ -674,13 +744,20 @@ token_budget = 1000
 # api_base = "http://localhost:11434"
 ```
 
-A project `.ingatan.toml` can only **tighten** settings, because a cloned repository is not necessarily trusted. Settings that can send text off the machine or loosen a safeguard are read only from `<INGATAN_HOME>/config.toml` (default `~/.ingatan/config.toml`) and environment variables: a remote embedding provider (`ollama`, `openai`, `gemini`), `model_dir`, the `[llm]` provider, `api_base` and `api_key_env`. The project file may choose `provider = "none"` or `"local"`, may turn `require_approval` on but not off when the home config turned it on, and its `allowed_businesses` only narrows the home list. Anything set aside is reported on stderr, with where to put it instead.
+A project `.ingatan.toml` can only **tighten** settings, because a cloned repository is not necessarily trusted. Settings that can send text off the machine or loosen a safeguard are read only from `<INGATAN_HOME>/config.toml` (default `~/.ingatan/config.toml`) and environment variables: a remote embedding provider (`ollama`, `openai`, `gemini`), `model_dir`, the `[llm]` provider, `api_base` and `api_key_env`, and `[hooks].inject_recall` (a project file may turn it off, never on). The project file may choose `provider = "none"` or `"local"`, may turn `require_approval` on but not off when the home config turned it on, and its `allowed_businesses` only narrows the home list. Anything set aside is reported on stderr, with where to put it instead.
 
 | Environment variable | Purpose |
 |---|---|
 | `INGATAN_BUSINESS` | Overrides `business` from the config file |
 | `INGATAN_AGENT` | Overrides `agent` from the config file |
 | `INGATAN_HOME` | Data folder. Default: `~/.ingatan/` |
+| `INGATAN_READ_ONLY` | Overrides `[server].read_only` (`1`/`0`) |
+| `INGATAN_REQUIRE_APPROVAL` | Overrides `require_approval` (`1`/`0`) |
+| `INGATAN_TIMEZONE` | Overrides `[time].timezone` (for example `Asia/Jakarta`); a wrong value fails at startup with a clear error |
+| `INGATAN_FEEDBACK_ENABLED` | Overrides `[feedback].enabled` (`1`/`0`) |
+| `INGATAN_CONSOLIDATE_ENABLED` | Overrides `[consolidate].enabled` (`1`/`0`) |
+| `INGATAN_RECORD_MISSES` | Overrides `[stats].record_misses` (`1`/`0`) |
+| `INGATAN_INJECT_RECALL` | Overrides `[hooks].inject_recall` (`1`/`0`) |
 | `INGATAN_EMBED_PROVIDER` | Overrides `[embeddings].provider` (`none`, `local`, `ollama`, `openai`, `gemini`; default `none`) |
 | `INGATAN_EMBED_MODEL` | Overrides `[embeddings].model` |
 | `INGATAN_EMBED_THREADS` | Overrides the ONNX thread count `[embeddings].threads` (default: `2`) |
@@ -692,18 +769,23 @@ A project `.ingatan.toml` can only **tighten** settings, because a cloned reposi
 
 <a id="en-tools"></a>
 
-### The eight tools
+### MCP tools (8 default + 3 opt-in)
 
 | Tool | What it does |
 |---|---|
-| `brief()` | Session-start summary within a token budget (default 1,000): "check first" facts, then global, business and agent facts, the number of proposals waiting, and up to three captured episodes to digest. |
-| `recall(query)` | Valid facts matching the query (lexical + aliases + optional semantic), supporting `as_of` (time-travel), `category` filter, `include_related` (linked facts, up to two links away), `include_closed`, and `compact` (defaults `notes=0`). |
-| `remember(text, ...)` | Saves a fact (`keywords` optional, `category`, `pinned`, `related_to`, `part_of`). An exact repeat of a stored text only refreshes that fact (`dedup=true`); a text that is merely similar is always saved. Returns similar existing facts. |
+| `brief()` | Session-start summary within a token budget (default 1,000): "check first" facts, then global, business and agent facts, the number of proposals waiting, up to three captured episodes to digest, and a consolidation offer when `[consolidate] enabled = true` and a pass is due. |
+| `recall(query, ...)` | Valid facts matching the query (lexical + dates + aliases + optional semantic), supporting `max_tokens` (smooth degradation), `skip_served` (facts already shown in the session summarized by id; over HTTP only for requests that carry an `X-Ingatan-Session` or `mcp-session-id` header), `between` (`[from, to]`), `as_of` (time-travel), `category`, `include_related` (up to two links away), `include_closed`, and `compact` (defaults `notes=0`). |
+| `remember(text, ...)` | Saves a fact (`keywords` optional, `category`, `pinned` capped by `[brief].max_pinned`, `related_to`, `part_of`, `derived_from`, `slot`). An exact repeat of a stored text only refreshes that fact (`dedup=true`); a text that is merely similar is always saved. Returns similar existing facts or holders of the same `slot`. |
 | `supersede(old, new)` | Closes the old fact and links it to the new one (applied immediately by default, or queued as a proposal when `require_approval = true`). |
 | `confirm(id, reason)` | Says a doubtful fact is still true and moves its review date forward. A reason is required and logged. |
 | `retract(id, reason)` | Withdraws a fact that was never true. The fact is closed and kept as a tombstone, so a later `remember` of the exact same statement is refused, saying when and why it was withdrawn. Only the user brings it back (`ingatan undo`). A reason is required; who may retract follows `supersede`. |
 | `forget(id)` | Deletes a fact's content for good. Agents can forget `agent`-tier facts only; `business`/`global` require the CLI. |
 | `history(id or entity)` | The change history of a fact, a proposal or an entity. |
+| `rate(id, outcome, reason="")` *(opt-in)* | Registered when `[feedback] enabled = true`. Rates a fact as `helpful` or `misleading` (auditable and undoable). |
+| `consolidate()` *(opt-in)* | Registered when `[consolidate] enabled = true`. Opens a consolidation pass and returns a budgeted work list (conflicts, `check first`, duplicates/slots, corrections, related fact groups). |
+| `consolidate_done(pass_id)` *(opt-in)* | Registered when `[consolidate] enabled = true`. Closes an open consolidation pass. |
+
+**Periodic consolidation ("dreaming", opt-in):** when `[consolidate] enabled = true`, `brief()` offers housekeeping once `min_new_facts` and `min_hours` are met. The agent calls `consolidate()` to open a pass and review a work list strictly scoped to tier/agent visibility; a pass counts as open for one hour; while it does, `remember` without `derived_from` is refused with an error naming the pass (`remember(episode=...)` is allowed). After `consolidate_done(pass_id)`, all mutations in that pass can be inspected (`ingatan log --pass N`) or reversed together (`ingatan undo --pass N`; a pass touches only its own business, never another business's entries in `global.db`, and an undo can be resumed; entries that can never be undone, such as a proposal, are reported). Finishing a pass moves the cursor, so the offer does not repeat with no new facts; groups cut off by the budget are carried to the next pass. The `passes` table keeps only hashes, fact ids, counts and seq numbers, never an entity or slot name.
 
 <a id="en-tiers"></a>
 
@@ -728,8 +810,8 @@ ingatan proposals reject p_0123456789ab --business tokoku
 
 ### Fact status
 
-- **check first**: a `volatile` fact past its review date, or one that a proposal is waiting to replace. The brief lists these in their own section and tells the agent not to act on them before checking. `confirm` or `supersede` clears the mark.
-- **possible conflict**: when `remember` finds a similar fact, the pair is recorded as an open conflict. Both facts carry this tag until the agent resolves it with `supersede`, or with `confirm` naming the other fact id in the reason (or via `ingatan conflicts review` / `ingatan conflicts prune` in the CLI). Matching combines lexical rules (with external resource-ID and distinct dated-snapshot guards) and optional semantic similarity, though it can still flag pairs that agree. Facts with no `entities` are checked too: a nearly identical sentence with a changed figure is flagged, while two subjects on one sentence ("paket A" and "paket B") and two statements with no figure are not. The same text saved again with another `entities` list stays a separate fact, but both are flagged.
+- **check first**: a `volatile` fact past its review date, one that a proposal is waiting to replace, a derived fact (`derived_from`) whose source was superseded/retracted/forgotten (`sources_changed_at`), or a fact with a feedback score `<= -1.5` (two `misleading` ratings given close together flag a fact for about 12 days, until they decay; one rating never does). The brief lists these in their own section and tells the agent not to act on them before checking. `confirm` or `supersede` clears the mark.
+- **possible conflict**: when `remember` finds a similar fact — or another open fact in the same tier holding the same `slot` key (`same slot`, without auto-closing) — the pair is recorded as an open conflict. Both facts carry this tag until the agent resolves it with `supersede`, or with `confirm` naming the other fact id in the reason (or via `ingatan conflicts review` / `ingatan conflicts prune` in the CLI). `ingatan slots` lists slots with more than one open fact. Matching combines lexical rules (with external resource-ID and distinct dated-snapshot guards) and optional semantic similarity, though it can still flag pairs that agree. Facts with no `entities` are checked too: a nearly identical sentence with a changed figure is flagged, while two subjects on one sentence ("paket A" and "paket B") and two statements with no figure are not. The same text saved again with another `entities` list stays a separate fact, but both are flagged.
 
 `ingatan conflicts` reports, from the audit log, how many conflict candidates were resolved.
 
@@ -758,31 +840,35 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 | Command | Purpose |
 |---|---|
-| `ingatan` / `ingatan serve` | Start the MCP server on stdio (supports multi-business allowlist via `INGATAN_BUSINESSES`) |
-| `ingatan serve --http [--host H] [--port P] [--forwarded-allow-ips IPS]` | Start the MCP server over HTTP (bearer tokens) |
+| `ingatan` / `ingatan serve [--read-only]` | Start the MCP server on stdio (supports multi-business allowlist via `INGATAN_BUSINESSES`; `--read-only` serves `brief`, `recall`, `history` with `PRAGMA query_only`) |
+| `ingatan serve --http [--host H] [--port P] [--forwarded-allow-ips IPS] [--read-only]` | Start the MCP server over HTTP (bearer tokens) |
 | `ingatan setup [--business B] [--agent A] [--semantic\|--no-semantic] [--client claude-code\|hermes\|none] [--yes]` | Guided setup: project, optional semantic search, client, then the `doctor` checks |
-| `ingatan token add --business B --agent A [--label L]`, `list`, `revoke <id>` | Manage the HTTP-mode tokens |
+| `ingatan token add --business B --agent A [--label L] [--read-only]`, `list`, `revoke <id>` | Manage the HTTP-mode tokens (`--read-only` restricts the token to `brief`, `recall`, `history`) |
 | `ingatan init [--business NAME \| -b NAME] [--agent NAME]` | Create `.ingatan.toml` and the databases |
-| `ingatan doctor [--deep] [--business NAME]` | Check Python, SQLite features, config, embeddings, databases (`quick_check`, fails on damage) and the data folder (`--deep` adds `integrity_check`, the FTS5 check and read-only memory hygiene checks) |
+| `ingatan doctor [--deep] [--business NAME]` | Check Python, SQLite features, config, embeddings, capture hook health, databases (`quick_check`, fails on damage) and the data folder (`--deep` adds `integrity_check`, the FTS5 check and read-only memory hygiene checks) |
 | `ingatan gc [--dry-run\|--no-dry-run] [--yes] [--business NAME]` | Clean up dangling orphan `edges`/`conflicts` (see `doctor --deep`); `--dry-run` by default deletes nothing |
-| `ingatan recall QUERY [--explain] [--json] [--no-related] [--business NAME]` | Diagnostic search from the CLI (per-signal score breakdown with `--explain`, `--json` output; defaults to `--no-touch`) |
-| `ingatan remember TEXT [-k KEYWORD] [-e ENTITY] [--tier T] [--kind K] [--category C] [--pin] [--review-after DATE] [--related-to ID] [--part-of ID] [--business NAME]` | Save a fact as the user (business tier by default; written at once even in approval mode, logged and undoable) |
+| `ingatan recall QUERY [--explain] [--json] [--no-related] [--max-tokens N] [--between FROM..TO] [--business NAME]` | Diagnostic search from the CLI (per-signal score breakdown with `--explain`, `--max-tokens` cap, `--between` date filter, `--json` output; defaults to `--no-touch`) |
+| `ingatan remember TEXT [-k KEYWORD] [-e ENTITY] [--tier T] [--kind K] [--category C] [--pin] [--review-after DATE] [--related-to ID] [--part-of ID] [--derived-from ID] [--slot KEY] [--business NAME]` | Save a fact as the user (business tier by default; written at once even in approval mode, logged and undoable) |
 | `ingatan supersede <old> <new>`, `ingatan confirm <id> [--reason TEXT]` | Replace an outdated fact, or confirm one still holds, as the user |
+| `ingatan slots [--business NAME]` | List `slot` keys that currently hold more than one open fact |
+| `ingatan rate <fact_id> <helpful\|misleading> [--reason TEXT] [--session ID] [--business NAME]` | Rate a fact as `helpful` or `misleading` (auditable and undoable) |
+| `ingatan consolidate [--start] [--llm] [--status] [--done PASS_ID] [--budget N] [--business NAME]` | Without options: a read-only preview of the work list (no pass is opened). `--start` opens a pass; `--status` inspects; `--done` closes; `--llm` runs one pass through `[llm]` as proposals (the pass is left abandoned when the model fails) |
 | `ingatan brief [--budget N] [--business NAME]` | Print the brief an agent gets at session start (no episode is offered), with its size in tokens |
-| `ingatan status [--json] [--business NAME]` | Count open, closed and retracted facts, overdue facts, open conflicts, pending proposals, waiting turns and notes, and point at the next step |
-| `ingatan review [--list] [--limit N] [--business NAME]` | Walk through the facts past their review date: confirm, update (type the new text), retract or skip. Without a terminal it only lists them |
+| `ingatan status [--json] [--usage] [--business NAME]` | Count open, closed and retracted facts, overdue facts, open conflicts, pending proposals, waiting turns and notes (`--usage` adds hot/warm/cold recall usage bands) |
+| `ingatan review [--list] [--limit N] [--cold] [--business NAME]` | Walk through the facts past their review date (or `--cold` for facts never recalled and older than 60 days, or last recalled more than 60 days ago): confirm, update (type the new text), retract or skip. Without a terminal it only lists them |
+| `ingatan gaps [--clear] [--limit N] [--business NAME]` | List or clear zero-hit recall queries logged when `[stats] record_misses = true` |
 | `ingatan backup [FOLDER] [--all] [--business NAME]` | Consistent copy of the databases (and `tokens.json`, `config.toml`) through SQLite's online backup, safe while a server runs. Default folder: `backups/<time>` in the data folder |
 | `ingatan restore FOLDER [--with-config] [--yes]` | Put a backup back after an integrity check (a backup from a newer schema is refused); the files it replaces are kept in `backups/pre-restore-<time>` first, with a manifest, a damaged database as a raw copy. Stop every server first |
-| `ingatan hooks install [--user] [--yes]` | Add the three Claude Code hooks to `.claude/settings.json` (or `~/.claude/settings.json`), after showing the change; hooks already there are kept |
-| `ingatan log [--limit N] [--fact ID] [--business NAME] [--agent NAME]` | List log entries, newest first |
+| `ingatan hooks install [--user] [--yes]`, `hooks status` | Add the three Claude Code hooks to `.claude/settings.json` (or `~/.claude/settings.json`), or inspect hook installation and capture backlog |
+| `ingatan log [--limit N] [--fact ID] [--pass N] [--business NAME] [--agent NAME]` | List log entries, newest first (`--pass N` filters to one consolidation pass) |
 | `ingatan diff <log_id> [--business NAME]` | Before and after of one log entry |
-| `ingatan undo <log_id> [--business NAME]` | Reverse a create, supersede, confirm, approve, link, unlink or pin (not a forget) |
+| `ingatan undo <log_id \| --pass N> [--business NAME]` | Reverse one log entry (create, supersede, confirm, approve, rate, link, unlink or pin) or a whole consolidation pass (`--pass N`), not a forget |
 | `ingatan proposals list`, `approve <id...> \| --all`, `reject <id...> \| --all` | Review, approve, or reject proposals (single or bulk) |
 | `ingatan proposals purge <id...> \| --all [--yes]` | Remove the text of rejected proposals for good, their log copies included |
-| `ingatan forget <fact_id \| n_id \| e_id> [--yes] [--business NAME]` | Forget a fact of any tier, one ingested note (`n_<id>`, shown by `ingatan log`; the file on disk is not touched), or one captured episode (`e_<id>`) |
+| `ingatan forget <fact_id \| n_id \| e_id> [--cascade] [--yes] [--business NAME]` | Forget a fact of any tier (`--cascade` also forgets direct `derived_from` dependants), one ingested note (`n_<id>`, shown by `ingatan log`; the file on disk is not touched), or one captured episode (`e_<id>`) |
 | `ingatan forget <fact_id> --also-episode-in BUSINESS` | For a global fact from another business: also delete its source episode and the other turns there that quote it |
 | `ingatan retract <fact_id> --reason TEXT [--yes] [--agent NAME] [--business NAME]` | Retract a fact of any tier as the user, with no approval queue |
-| `ingatan ingest <path>... [--business NAME]` | Read Markdown files into searchable notes (skips `.git`/`.venv`/`node_modules` and links that lead out of the folder). One run writes at most 1,000 changed files; run it again to continue |
+| `ingatan ingest <path>... \| --claude-memory [--business NAME]` | Read Markdown files into searchable notes (or `--claude-memory` to import Claude Code project memory from `~/.claude/projects/<encoded-cwd>/memory`, 64 KiB cap per file; the project folder name is encoded as Claude Code does: every character that is not an ASCII letter or digit becomes `-`, underscores included). One run writes at most 1,000 changed files; run it again to continue |
 | `ingatan extract [--limit N] [--dry-run] [--documents] [--retry-failed] [--business NAME] [--agent NAME]` | Optional: the model you set under `[llm]` reads pending episodes (or, with `--documents`, ingested notes it has not read yet) and proposes facts. Everything goes to the proposal queue marked `extracted by`; nothing is a fact until you approve it. A text the model failed on three times is left out until you pass `--retry-failed`, and what you rejected is not proposed again |
 | `ingatan export PATH\|- [--tier T] [--category C] [--entity E] [--include-retracted\|--no-include-retracted] [--include-closed] [--format jsonl\|json] [--force] [--business NAME]` | Export a portable filtered snapshot of caller-visible facts (preserves retraction tombstones by default; `-` writes to stdout; an existing file is replaced only with `--force`) |
 | `ingatan import <file.jsonl\|json> [--dry-run] [--import-retracted] [--business NAME] [--scan-conflicts]` | Bulk-import facts preserving original dates (supports `--dry-run`). Every record is checked before anything is written, and records already imported are skipped; retracted/closed records are skipped by default, or pass `--import-retracted` to restore exported retraction tombstones |
@@ -814,57 +900,61 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 ### Measured numbers
 
-Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-05, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (run on 2026-12-02), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-06, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (run on 2026-12-02), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-The eval contains 67 scenarios in Indonesian (60 pattern-based + 7 anonymized incident scenarios). One of them needs an embedding model and is skipped in the default run. The default (FTS5 only) column is the run of 2026-12-05 on the current code with 66 scenarios. The local-model column is the run of 2026-12-02, on that day's code with its 57 scenarios, and it has not been run again since these changes because it needs the model on disk (`python -m evals --embeddings local`). These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
+The eval contains 79 scenarios in Indonesian (72 pattern-based + 7 anonymized incident scenarios). One needs an embedding model and is skipped in the default run; two `paraphrase` scenarios are expected failures (`xfail`) without an embedding model because query and fact share zero words or roots. The default (FTS5 only) column is the run of 2026-12-06 on the current code with 79 scenarios. The local-model column is the run of 2026-12-02, on that day's code with its 57 scenarios, and has not been run again since these changes because it needs the model on disk (`python -m evals --embeddings local`). These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
 | Metric | Default (FTS5 only) | With the local model | First-guess target |
 |---|---|---|---|
-| Scenarios | 67: 66 pass, 1 skipped | 57: 56 pass, 1 xfail | none |
-| recall@5 | 100.0% over 73 checks | 100.0% over 64 checks | over 80% |
-| Stale rate | 0.0% over 99 recall checks | 0.0% over 90 recall checks | under 5% |
-| Leak rate | 0.0% (0 of 156 results) | 0.0% (0 of 146 results) | 0 |
-| Tokens per brief | mean 82, max 256 over 23 briefs | mean 76, max 243 over 22 briefs | about 1,000 |
+| Scenarios | 79: 76 pass, 2 xfail, 1 skipped | 57: 56 pass, 1 xfail | none |
+| recall@5 | 97.6% over 83 checks (100% outside `paraphrase`) | 100.0% over 64 checks | over 80% |
+| hit@1 / MRR@10 | 91.6% / 0.868 over 83 checks | not recorded in 2026-12-02 run | higher is better |
+| Stale rate | 0.0% over 111 recall checks | 0.0% over 90 recall checks | under 5% |
+| Leak rate | 0.0% (0 of 175 results) | 0.0% (0 of 146 results) | 0 |
+| Tokens per brief | mean 83, max 256 over 24 briefs | mean 76, max 243 over 22 briefs | about 1,000 |
+| Tokens per recall | mean 40 over 111 recalls | — | reported |
 
 Code checks, run on 2026-12-06 on Windows 11 with Python 3.14 (the commands are under [Development](#en-development)):
 
 | Check | Result |
 |---|---|
-| Tests (`pytest`) | 2,324 pass, 17 skipped (5 need the local embedding model; 12 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock) |
+| Tests (`pytest`) | 2,517 pass, 17 skipped (5 need the local embedding model; 12 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock) |
 | Lint and format (`ruff check`, `ruff format --check`) | clean |
 | Type check (`pyright`) | 0 errors, 0 warnings |
-| Evals (`python -m evals`) | 66 pass, 1 skipped, 0 fail; 0 network attempts |
+| Evals (`python -m evals`) | 76 pass, 2 xfail, 1 skipped, 0 fail; 0 network attempts |
 | Evals with the local model (`--embeddings local`) | not run on this code; the last run, on 2026-12-02, was 56 pass, 1 xfail, 0 fail over 57 scenarios |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category. All pass: conflict 10, inflection 10, brief 7, proposal 5, leak-agent 4, leak-business 4, partial-word 4, stale 4, forget 3, supersede 3, usage 3, noise 2, ranking 2, retract 2, accent 1, filter 1, graph 1. Skipped: semantic 1.">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category: 79 scenarios (76 pass, 2 xfail paraphrase, 1 skipped semantic).">
 </picture>
 
 <details>
 <summary>Chart data: scenarios per category</summary>
 
-| Category | Scenarios | Pattern | Incident | Pass | Skipped |
-|---|---|---|---|---|---|
-| conflict | 10 | 8 | 2 | 10 | 0 |
-| inflection | 10 | 10 | 0 | 10 | 0 |
-| brief | 7 | 5 | 2 | 7 | 0 |
-| proposal | 5 | 5 | 0 | 5 | 0 |
-| leak-agent | 4 | 4 | 0 | 4 | 0 |
-| leak-business | 4 | 4 | 0 | 4 | 0 |
-| partial-word | 4 | 3 | 1 | 4 | 0 |
-| stale | 4 | 4 | 0 | 4 | 0 |
-| forget | 3 | 3 | 0 | 3 | 0 |
-| supersede | 3 | 3 | 0 | 3 | 0 |
-| usage | 3 | 2 | 1 | 3 | 0 |
-| noise | 2 | 1 | 1 | 2 | 0 |
-| ranking | 2 | 2 | 0 | 2 | 0 |
-| retract | 2 | 2 | 0 | 2 | 0 |
-| accent | 1 | 1 | 0 | 1 | 0 |
-| filter | 1 | 1 | 0 | 1 | 0 |
-| graph | 1 | 1 | 0 | 1 | 0 |
-| semantic | 1 | 1 | 0 | 0 | 1 |
-| **Total** | **67** | **60** | **7** | **66** | **1** |
+| Category | Scenarios | Pattern | Incident | Pass | Xfail | Skipped |
+|---|---|---|---|---|---|---|
+| conflict | 13 | 11 | 2 | 13 | 0 | 0 |
+| inflection | 10 | 10 | 0 | 10 | 0 | 0 |
+| brief | 9 | 7 | 2 | 9 | 0 | 0 |
+| leak-agent | 5 | 5 | 0 | 5 | 0 | 0 |
+| proposal | 5 | 5 | 0 | 5 | 0 | 0 |
+| leak-business | 4 | 4 | 0 | 4 | 0 | 0 |
+| partial-word | 4 | 3 | 1 | 4 | 0 | 0 |
+| stale | 4 | 4 | 0 | 4 | 0 | 0 |
+| usage | 4 | 3 | 1 | 4 | 0 | 0 |
+| forget | 3 | 3 | 0 | 3 | 0 | 0 |
+| supersede | 3 | 3 | 0 | 3 | 0 | 0 |
+| graph | 2 | 2 | 0 | 2 | 0 | 0 |
+| noise | 2 | 1 | 1 | 2 | 0 | 0 |
+| paraphrase | 2 | 2 | 0 | 0 | 2 | 0 |
+| ranking | 2 | 2 | 0 | 2 | 0 | 0 |
+| retract | 2 | 2 | 0 | 2 | 0 | 0 |
+| temporal | 2 | 2 | 0 | 2 | 0 | 0 |
+| accent | 1 | 1 | 0 | 1 | 0 | 0 |
+| filter | 1 | 1 | 0 | 1 | 0 | 0 |
+| semantic | 1 | 1 | 0 | 0 | 0 | 1 |
+| **Total** | **79** | **72** | **7** | **76** | **2** | **1** |
 
 </details>
 
@@ -877,7 +967,7 @@ The figures for each brief (tokens and budget) are in the *Briefs measured* tabl
 
 The optional fact extraction (`ingatan extract`) is **not measured yet**: `python -m evals.extraction` counts how much of what a model extracts is correct, how much is wrong, and how much is not on the list of answers (true or invented: the judge cannot tell), on 7 cases with a known answer, but it needs the model you configure under `[llm]`. Until there is a report in `evals/reports/latest-extraction.md`, this README states no figure for it.
 
-In the model run of 2026-12-02 (57 scenarios; the ten scenarios added since have only been run without a model), every scenario passes in both modes except one marked *xfail* for model runs only: in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly (the model limit recorded in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
+In the model run of 2026-12-02 (57 scenarios; the 22 scenarios added since have only been run without a model), every scenario passes in both modes except one marked *xfail* for model runs only: in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly (the model limit recorded in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
 
 Memory of one stdio server process after 500 facts, on one Windows 11 laptop (Python 3.14.3, mcp 2.3.0): 79.5 MB without a model, 275.0 MB with the default local model loaded (peak 324.1 MB). On one Linux x86-64 container (Python 3.13.18, 2026-12-02): 75.7 MB without a model, 285.9 MB with it (peak 319.8 MB). The model is unloaded after five idle minutes.
 
@@ -922,7 +1012,7 @@ src/ingatan/
   mcp/           MCP server (stdio, and HTTP in http.py)
   cli/           commands for humans
   integrations/  Claude Code hooks and the Hermes plugin
-evals/           harness and 67 scenarios
+evals/           harness and 79 scenarios
 tests/           one folder per module
 docs/            design, PRD, roadmap, contract, embeddings, RAM, setup guides
 scripts/         measurements: RAM, speed, embedding calibration; eval charts
@@ -950,7 +1040,7 @@ uv run python -m evals
 uv run python scripts/render_eval_charts.py
 ```
 
-The module map, the layering rule, how to add an eval scenario and how to add a migration are in [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Other documents: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (why), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (requirements), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (contract), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
+The module map, the layering rule, how to add an eval scenario and how to add a migration are in [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Other documents: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (why), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (requirements), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (contract), [INVARIANTS](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md) (invariants-to-tests map), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
 
 <a id="en-roadmap"></a>
 

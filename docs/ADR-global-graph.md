@@ -5,18 +5,33 @@ Date: 2026-12-05. Related: the finding numbers V2, R7 and F4 of an earlier audit
 
 ## Context
 
-`global.db` runs migrations 0001–0008, so `edges` and `conflicts` tables exist in
-`global.db`. Yet every edge write (`facts.links.link_facts`) and every conflict pair
-write (`facts._util.record_conflicts`) goes to `ctx.business` (the caller's
+`global.db` runs migrations 0001–0016, so `edges` (including `derived_from`, added in
+migration `0010_derived_from.sql`) and `conflicts` tables exist in `global.db`. Yet every
+edge write (`facts.links.link_facts` and `remember(derived_from=...)`) and every conflict
+pair write (`facts._util.record_conflicts`) goes to `ctx.business` (the caller's
 `<business>.db`), never to `ctx.glob`. `test_a_pair_with_a_global_fact_lives_in_the_business_file`
 asserts `count(ctx.glob, "conflicts") == 0` for such pairs.
 
-Consequence: a link or conflict between two `global` facts created while working in
-`toko-a` is invisible from `toko-b` — even though both facts live in the shared
-`global.db`. Each business keeps its own overlay of links and open pairs, which can
-disagree about the same global fact. Queries treat missing endpoints as absent, so a
-global fact forgotten from one business leaves id-only orphans in other businesses'
-files (`facts.forget`, R7, `gc`).
+Consequence: a link (including `derived_from`) or conflict between two `global` facts
+created while working in `toko-a` is invisible from `toko-b` — even though both facts live
+in the shared `global.db`. Similarly, a `derived_from` edge from a `business` fact to a
+`global` source lives in `<business>.db`. Each business keeps its own overlay of links and
+open pairs, which can disagree about the same global fact. Queries treat missing endpoints
+as absent, so a global fact forgotten from one business leaves id-only orphans in other
+businesses' files (`facts.forget`, R7, `gc`).
+
+### Provenance propagation (`derived_from` and `sources_changed_at`)
+
+When a source fact is retracted, superseded, or forgotten, `mark_derived_sources_changed`
+queries `ctx.business`'s `edges` table (`dst_id = source_id AND relation = 'derived_from'`)
+and inspects each direct open dependant across `ctx.connections()` (`ctx.business` and
+`ctx.glob`). If the dependant's `sources_changed_at` is `NULL`, it stamps
+`sources_changed_at = now` on the dependant's row in whichever DB holds it (`<business>.db`
+or `global.db`), using the repo's `business -> glob` lock order (`transaction(ctx.business),
+transaction(conn)`), and `undo` clears `sources_changed_at` back to `NULL` if it still holds
+that entry's stamp. Because `edges` are per-business, retracting or superseding a `global`
+source in `toko-a` propagates only along `toko-a`'s `derived_from` edges and never reads or
+writes `toko-b.db`.
 
 ## Options evaluated
 

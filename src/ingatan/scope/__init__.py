@@ -17,8 +17,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
-from ingatan import db
-from ingatan.errors import ConfigError, ValidationError
+from ingatan import db, timeutil
+from ingatan.errors import ConfigError, IngatanError, ValidationError
 from ingatan.scope._net import (
     Deadline,
     RedirectRefused,
@@ -35,6 +35,7 @@ else:  # pragma: no cover - exercised on Python 3.10 only
 __all__ = [
     "CONFIG_NAME",
     "DEFAULT_EPISODE_SHARE",
+    "DEFAULT_MAX_PINNED",
     "DEFAULT_TOKEN_BUDGET",
     "EMBED_PROVIDERS",
     "GLOBAL_NAME",
@@ -68,8 +69,12 @@ __all__ = [
     "parse_embeddings",
     "parse_episode_share",
     "parse_llm",
+    "parse_max_pinned",
     "resolve_allowed_businesses",
     "resolve_episode_share",
+    "resolve_max_pinned",
+    "resolve_read_only",
+    "resolve_recall_token_budget",
     "resolve_scope",
     "validate_agent",
     "validate_api_base",
@@ -84,6 +89,7 @@ GLOBAL_NAME = "global"
 # `\Z`, not `$`: `$` also matches before a trailing newline, so "tokoku\n" would pass.
 NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 DEFAULT_TOKEN_BUDGET = 1000
+DEFAULT_MAX_PINNED = 20
 # `[brief] episode_share`: when facts fill the brief, the largest share of its budget given up
 # (least used facts first) so that one pending episode, cut short, is still shown. 0 never
 # gives up a fact for an episode.
@@ -154,6 +160,15 @@ class LlmConfig:
 
 
 @dataclass(frozen=True)
+class ConsolidateConfig:
+    """Optional agent-driven consolidation pass settings (`[consolidate]`). Off by default."""
+
+    enabled: bool = False
+    min_new_facts: int = 30
+    min_hours: int = 24
+
+
+@dataclass(frozen=True)
 class Scope:
     business: str
     agent: str
@@ -163,6 +178,14 @@ class Scope:
     embeddings: EmbeddingConfig = EmbeddingConfig()
     llm: LlmConfig = LlmConfig()
     episode_share: float = DEFAULT_EPISODE_SHARE
+    read_only: bool = False
+    max_pinned: int = DEFAULT_MAX_PINNED
+    recall_token_budget: int | None = None
+    timezone: str = ""
+    feedback_enabled: bool = False
+    consolidate: ConsolidateConfig = ConsolidateConfig()
+    record_misses: bool = False
+    inject_recall: bool = False
 
 
 def _warn(message: str) -> None:
@@ -272,6 +295,253 @@ def _parse_budget(config: Mapping[str, Any], origin: str) -> int | None:
     return None
 
 
+def _parse_inject_recall(
+    source: Mapping[str, str],
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> bool:
+    """`[hooks] inject_recall` (F15): opt-in, trusted home config / env only.
+
+    A project `.ingatan.toml` travels with a repository and must not turn per-prompt
+    injection on by itself (though it may disable it for that project).
+    """
+    raw_env = (source.get("INGATAN_INJECT_RECALL") or "").strip()
+    if raw_env:
+        return parse_bool(raw_env, label="INGATAN_INJECT_RECALL")
+    home_sec = home_cfg.get("hooks")
+    home_on = (
+        parse_bool(home_sec["inject_recall"], label=f"[hooks] inject_recall in {home_origin}")
+        if isinstance(home_sec, dict) and "inject_recall" in home_sec
+        else False
+    )
+    if not home_on:
+        return False
+    proj_sec = project_cfg.get("hooks")
+    if isinstance(proj_sec, dict) and "inject_recall" in proj_sec:
+        return parse_bool(
+            proj_sec["inject_recall"], label=f"[hooks] inject_recall in {project_origin}"
+        )
+    return True
+
+
+def parse_record_misses(config: Mapping[str, Any], origin: str) -> bool | None:
+    """`[stats] record_misses` of one config file, or None when unset."""
+    sec = config.get("stats")
+    if isinstance(sec, dict) and "record_misses" in sec:
+        return parse_bool(sec["record_misses"], label=f"[stats] record_misses in {origin}")
+    return None
+
+
+def resolve_record_misses(start: Path | None = None, env: Mapping[str, str] | None = None) -> bool:
+    """`[stats] record_misses` as `resolve_scope` resolves it (default False)."""
+    source = os.environ if env is None else env
+    raw_env = (source.get("INGATAN_RECORD_MISSES") or "").strip()
+    if raw_env:
+        return parse_bool(raw_env, label="INGATAN_RECORD_MISSES")
+    home = data_home(source)
+    config_file = find_config(start)
+    config = _read_config(config_file) if config_file is not None else {}
+    found = parse_record_misses(
+        config, str(config_file) if config_file is not None else CONFIG_NAME
+    )
+    if found is not None:
+        return found
+    home_val = parse_record_misses(load_home_config(home), str(home / HOME_CONFIG_NAME))
+    return bool(home_val) if home_val is not None else False
+
+
+def parse_consolidate(config: Mapping[str, Any], origin: str) -> ConsolidateConfig | None:
+    """`[consolidate]` section of one config file, or None when absent."""
+    sec = config.get("consolidate")
+    if not isinstance(sec, dict):
+        return None
+    enabled = (
+        parse_bool(sec["enabled"], label=f"[consolidate] enabled in {origin}")
+        if "enabled" in sec
+        else False
+    )
+    min_new_facts = 30
+    if "min_new_facts" in sec:
+        raw_n = sec["min_new_facts"]  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(raw_n, bool) or not isinstance(raw_n, int) or raw_n < 0:
+            raise ConfigError(
+                f"[consolidate] min_new_facts in {origin} must be a non-negative integer."
+            )
+        min_new_facts = raw_n
+    min_hours = 24
+    if "min_hours" in sec:
+        raw_h = sec["min_hours"]  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(raw_h, bool) or not isinstance(raw_h, int) or raw_h < 0:
+            raise ConfigError(
+                f"[consolidate] min_hours in {origin} must be a non-negative integer."
+            )
+        min_hours = raw_h
+    return ConsolidateConfig(enabled=enabled, min_new_facts=min_new_facts, min_hours=min_hours)
+
+
+def resolve_consolidate(
+    start: Path | None = None, env: Mapping[str, str] | None = None
+) -> ConsolidateConfig:
+    """`[consolidate]` as `resolve_scope` resolves it (default disabled)."""
+    source = os.environ if env is None else env
+    home = data_home(source)
+    config_file = find_config(start)
+    config = _read_config(config_file) if config_file is not None else {}
+    proj_origin = str(config_file) if config_file is not None else CONFIG_NAME
+    home_origin = str(home / HOME_CONFIG_NAME)
+    cfg = parse_consolidate(config, proj_origin) or parse_consolidate(
+        load_home_config(home), home_origin
+    )
+    base = cfg if cfg is not None else ConsolidateConfig()
+    raw_env = (source.get("INGATAN_CONSOLIDATE_ENABLED") or "").strip()
+    if raw_env:
+        return ConsolidateConfig(
+            enabled=parse_bool(raw_env, label="INGATAN_CONSOLIDATE_ENABLED"),
+            min_new_facts=base.min_new_facts,
+            min_hours=base.min_hours,
+        )
+    return base
+
+
+def parse_feedback_enabled(config: Mapping[str, Any], origin: str) -> bool | None:
+    """`[feedback] enabled` of one config file, or None when unset."""
+    sec = config.get("feedback")
+    if isinstance(sec, dict) and "enabled" in sec:
+        return parse_bool(sec["enabled"], label=f"[feedback] enabled in {origin}")
+    return None
+
+
+def resolve_feedback_enabled(
+    start: Path | None = None, env: Mapping[str, str] | None = None
+) -> bool:
+    """`[feedback] enabled` as `resolve_scope` resolves it (default False)."""
+    source = os.environ if env is None else env
+    raw_env = (source.get("INGATAN_FEEDBACK_ENABLED") or "").strip()
+    if raw_env:
+        return parse_bool(raw_env, label="INGATAN_FEEDBACK_ENABLED")
+    home = data_home(source)
+    config_file = find_config(start)
+    config = _read_config(config_file) if config_file is not None else {}
+    found = parse_feedback_enabled(
+        config, str(config_file) if config_file is not None else CONFIG_NAME
+    )
+    if found is not None:
+        return found
+    home_val = parse_feedback_enabled(load_home_config(home), str(home / HOME_CONFIG_NAME))
+    return bool(home_val) if home_val is not None else False
+
+
+def parse_timezone(config: Mapping[str, Any], origin: str) -> str | None:
+    """`[time] timezone` of one config file, validated against `timeutil.resolve_timezone`."""
+    sec = config.get("time")
+    if isinstance(sec, dict) and "timezone" in sec:
+        raw = sec["timezone"]  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(raw, str) or not raw.strip():
+            raise ConfigError(f"[time] timezone in {origin} must be a non-empty timezone name.")
+        value = raw.strip()
+        try:
+            timeutil.resolve_timezone(value)
+        except IngatanError as exc:
+            raise ConfigError(f"[time] timezone in {origin}: {exc.message}") from exc
+        return value
+    return None
+
+
+def _env_timezone(source: Mapping[str, str]) -> str:
+    """`INGATAN_TIMEZONE`, validated, or `""` when it is not set."""
+    raw_env = (source.get("INGATAN_TIMEZONE") or "").strip()
+    if raw_env:
+        try:
+            timeutil.resolve_timezone(raw_env)
+        except IngatanError as exc:
+            raise ConfigError(f"INGATAN_TIMEZONE: {exc.message}") from exc
+    return raw_env
+
+
+def resolve_timezone_name(start: Path | None = None, env: Mapping[str, str] | None = None) -> str:
+    """`[time] timezone` as `resolve_scope` resolves it, or `""` (machine local)."""
+    source = os.environ if env is None else env
+    raw_env = _env_timezone(source)
+    if raw_env:
+        return raw_env
+    home = data_home(source)
+    config_file = find_config(start)
+    config = _read_config(config_file) if config_file is not None else {}
+    found = parse_timezone(config, str(config_file) if config_file is not None else CONFIG_NAME)
+    if found is None:
+        found = parse_timezone(load_home_config(home), str(home / HOME_CONFIG_NAME))
+    return found or ""
+
+
+def parse_recall_token_budget(config: Mapping[str, Any], origin: str) -> int | None:
+    """`[recall] token_budget` of one config file, or None when unset."""
+    sec = config.get("recall")
+    if isinstance(sec, dict) and "token_budget" in sec:
+        raw = sec["token_budget"]  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+            raise ConfigError(f"[recall] token_budget in {origin} must be a positive integer.")
+        return raw
+    return None
+
+
+_parse_recall_budget = parse_recall_token_budget
+
+
+def resolve_recall_token_budget(
+    start: Path | None = None, env: Mapping[str, str] | None = None
+) -> int | None:
+    """`[recall] token_budget` as `resolve_scope` resolves it, or None when unset."""
+    source = os.environ if env is None else env
+    home = data_home(source)
+    config_file = find_config(start)
+    config = _read_config(config_file) if config_file is not None else {}
+    found = _parse_recall_budget(
+        config, str(config_file) if config_file is not None else CONFIG_NAME
+    )
+    if found is None:
+        found = _parse_recall_budget(load_home_config(home), str(home / HOME_CONFIG_NAME))
+    return found
+
+
+def parse_max_pinned(config: Mapping[str, Any], origin: str) -> int | None:
+    """`[brief] max_pinned` of one config file, or None when unset (non-negative int)."""
+    brief_section = config.get("brief")
+    if not isinstance(brief_section, dict) or "max_pinned" not in brief_section:
+        return None
+    raw = brief_section["max_pinned"]  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise ConfigError(f"[brief] max_pinned in {origin} must be an integer >= 0 (got {raw!r}).")
+    return raw
+
+
+def _pick_max_pinned(
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> int:
+    val = parse_max_pinned(project_cfg, project_origin)
+    if val is None:
+        val = parse_max_pinned(home_cfg, home_origin)
+    return DEFAULT_MAX_PINNED if val is None else val
+
+
+def resolve_max_pinned(start: Path | None = None, env: Mapping[str, str] | None = None) -> int:
+    """`[brief] max_pinned` as `resolve_scope` resolves it."""
+    source = os.environ if env is None else env
+    home = data_home(source)
+    config_file = find_config(start)
+    config = _read_config(config_file) if config_file is not None else {}
+    return _pick_max_pinned(
+        config,
+        str(config_file) if config_file is not None else CONFIG_NAME,
+        load_home_config(home),
+        str(home / HOME_CONFIG_NAME),
+    )
+
+
 def parse_episode_share(config: Mapping[str, Any], origin: str) -> float | None:
     """`[brief] episode_share` of one config file, or None when the file does not set it.
 
@@ -315,6 +585,56 @@ def resolve_episode_share(start: Path | None = None, env: Mapping[str, str] | No
     config_file = find_config(start)
     config = _read_config(config_file) if config_file is not None else {}
     return _pick_episode_share(
+        config,
+        str(config_file) if config_file is not None else CONFIG_NAME,
+        load_home_config(home),
+        str(home / HOME_CONFIG_NAME),
+    )
+
+
+def _parse_read_only(
+    source: Mapping[str, str],
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> bool:
+    """Resolve read-only mode: `INGATAN_READ_ONLY`, else `[server] read_only`.
+
+    Like `require_approval`, a project file may turn read-only on, but cannot turn off
+    `read_only = true` set in `<INGATAN_HOME>/config.toml`.
+    """
+    raw_env = (source.get("INGATAN_READ_ONLY") or "").strip()
+    if raw_env:
+        return parse_bool(raw_env, label="INGATAN_READ_ONLY")
+    home_server = _section(home_cfg, "server")
+    proj_server = _section(project_cfg, "server")
+    from_home = (
+        parse_bool(home_server["read_only"], label=f"[server] read_only in {home_origin}")
+        if "read_only" in home_server
+        else False
+    )
+    if "read_only" in proj_server:
+        from_project = parse_bool(
+            proj_server["read_only"], label=f"[server] read_only in {project_origin}"
+        )
+        if from_project or not from_home:
+            return from_project
+        _warn(
+            f"[server] read_only = false in {project_origin} is ignored because {home_origin} "
+            "sets read_only = true. A project file can only tighten read-only mode."
+        )
+    return from_home
+
+
+def resolve_read_only(start: Path | None = None, env: Mapping[str, str] | None = None) -> bool:
+    """`[server] read_only` / `INGATAN_READ_ONLY` as `resolve_scope` resolves it."""
+    source = os.environ if env is None else env
+    home = data_home(source)
+    config_file = find_config(start)
+    config = _read_config(config_file) if config_file is not None else {}
+    return _parse_read_only(
+        source,
         config,
         str(config_file) if config_file is not None else CONFIG_NAME,
         load_home_config(home),
@@ -769,6 +1089,7 @@ def resolve_scope(
         budget = DEFAULT_TOKEN_BUDGET
 
     require_approval = _parse_approval(source, config, project_origin, home_cfg, home_origin)
+    read_only = _parse_read_only(source, config, project_origin, home_cfg, home_origin)
     origins = {"project_origin": project_origin, "home_origin": home_origin}
     embeddings = parse_embeddings(source, config, home_cfg, **origins)
 
@@ -781,6 +1102,64 @@ def resolve_scope(
         embeddings=embeddings,
         llm=parse_llm(source, config, home_cfg, **origins),
         episode_share=_pick_episode_share(config, project_origin, home_cfg, home_origin),
+        read_only=read_only,
+        max_pinned=_pick_max_pinned(config, project_origin, home_cfg, home_origin),
+        recall_token_budget=(
+            _parse_recall_budget(config, project_origin)
+            or _parse_recall_budget(home_cfg, home_origin)
+        ),
+        timezone=(
+            _env_timezone(source)
+            or parse_timezone(config, project_origin)
+            or parse_timezone(home_cfg, home_origin)
+            or ""
+        ),
+        feedback_enabled=(
+            parse_bool(raw_fb, label="INGATAN_FEEDBACK_ENABLED")
+            if (raw_fb := (source.get("INGATAN_FEEDBACK_ENABLED") or "").strip())
+            else (
+                fb
+                if (fb := parse_feedback_enabled(config, project_origin)) is not None
+                else bool(parse_feedback_enabled(home_cfg, home_origin))
+            )
+        ),
+        consolidate=(
+            (
+                ConsolidateConfig(
+                    enabled=parse_bool(raw_c, label="INGATAN_CONSOLIDATE_ENABLED"),
+                    min_new_facts=(
+                        (
+                            parse_consolidate(config, project_origin)
+                            or parse_consolidate(home_cfg, home_origin)
+                            or ConsolidateConfig()
+                        ).min_new_facts
+                    ),
+                    min_hours=(
+                        (
+                            parse_consolidate(config, project_origin)
+                            or parse_consolidate(home_cfg, home_origin)
+                            or ConsolidateConfig()
+                        ).min_hours
+                    ),
+                )
+            )
+            if (raw_c := (source.get("INGATAN_CONSOLIDATE_ENABLED") or "").strip())
+            else (
+                parse_consolidate(config, project_origin)
+                or parse_consolidate(home_cfg, home_origin)
+                or ConsolidateConfig()
+            )
+        ),
+        record_misses=(
+            parse_bool(raw_rm, label="INGATAN_RECORD_MISSES")
+            if (raw_rm := (source.get("INGATAN_RECORD_MISSES") or "").strip())
+            else (
+                rm
+                if (rm := parse_record_misses(config, project_origin)) is not None
+                else bool(parse_record_misses(home_cfg, home_origin))
+            )
+        ),
+        inject_recall=_parse_inject_recall(source, config, project_origin, home_cfg, home_origin),
     )
 
 
@@ -1109,12 +1488,13 @@ def open_context(scope: Scope) -> Context:
     """Open the business file and `global.db` under `scope.home`, creating them if needed."""
     business_name = validate_business(scope.business)
     validate_agent(scope.agent)
-    scope.home.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        scope.home.chmod(0o700)
-    business = db.connect(db_path(scope.home, business_name))
+    if not scope.read_only:
+        scope.home.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            scope.home.chmod(0o700)
+    business = db.connect(db_path(scope.home, business_name), read_only=scope.read_only)
     try:
-        glob = db.connect(db_path(scope.home, GLOBAL_NAME))
+        glob = db.connect(db_path(scope.home, GLOBAL_NAME), read_only=scope.read_only)
     except BaseException:
         business.close()
         raise

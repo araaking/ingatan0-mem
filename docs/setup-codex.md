@@ -35,9 +35,11 @@ env = { INGATAN_BUSINESS = "tokoku", INGATAN_AGENT = "codex" }
 ```
 
 `INGATAN_BUSINESS` and `INGATAN_AGENT` are required in the block: Codex
-does not pass your shell environment to the server. The same database
-(`~/.ingatan/tokoku.db` + `global.db`) is shared with Claude Code and
-Hermes on this machine; agent notes are still separated per agent name.
+does not pass your shell environment to the server. To restrict Codex to read-only tools
+(`brief`, `recall`, `history`), pass `args = ["serve", "--read-only"]` (or set
+`INGATAN_READ_ONLY = "1"`). The same database (`~/.ingatan/tokoku.db` + `global.db`) is
+shared with Claude Code and Hermes on this machine; agent notes are still separated per
+agent name.
 
 ## Remote (HTTP): no local install
 
@@ -45,7 +47,7 @@ One Ingatan server on a machine you control serves every device
 (see `docs/setup-http.md`). Each device gets its own token:
 
 ```
-# on the server
+# on the server (add --read-only for brief/recall/history only)
 ingatan token add --business tokoku --agent codex --label "Laptop"
 ```
 

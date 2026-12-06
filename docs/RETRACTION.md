@@ -39,14 +39,21 @@ never true". It is not a softer `forget` and shares no code with it.
    expired or already retracted one is refused;
 3. resolves the fact's open conflict pairs (resolution `retract`): a withdrawn fact
    contradicts nothing any more;
-4. writes one log entry with a new op, `retract`, whose `before` holds the old `valid_to`.
+4. marks every direct open `derived_from` dependant (`src_id --derived_from--> fact_id`
+   whose `sources_changed_at` is `NULL`) with `sources_changed_at = ts` via
+   `mark_derived_sources_changed` so it surfaces as `check first` in `recall` and `brief`,
+   and names visible marked dependants in the reply;
+5. writes one log entry with a new op, `retract`, whose `before` holds the old `valid_to`
+   and whose `after` records `marked_derived` for any newly stamped dependants.
 
 Other open facts that say the same words in the same tier and category, saved under other
 entity tags, are other rows and stay open. When the retraction is applied at once, the reply
 names them, because `remember` now refuses the statement while they still read as valid.
 
-`ingatan undo` of that entry clears both columns, restores `valid_to` and reopens the pairs
-it resolved, the way undoing a `supersede` does. So a retraction made by mistake is taken
+`ingatan undo` of that entry clears both columns, restores `valid_to`, reopens the pairs
+it resolved, and clears `sources_changed_at = NULL` on every dependant in
+`after.marked_derived` whose `sources_changed_at` still matches the retraction timestamp,
+the way undoing a `supersede` does. So a retraction made by mistake is taken
 back like any other change. A retraction applied by approving a proposal puts that proposal
 back in the queue, and the fact shows `check first` again until it is decided. While the
 fact is retracted, its earlier entries (its `create`) cannot be undone: the `retract` entry

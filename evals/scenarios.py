@@ -45,9 +45,12 @@ CATEGORIES = (
     "accent",
     "ranking",
     "retract",
+    "paraphrase",
+    "temporal",
 )
 SOURCES = ("pattern", "incident")
 NEEDS = ("keywords", "trigram", "embeddings")
+SUITES = ("paraphrase",)
 BRIEF_SECTIONS = ("check first", "global", "business", "agent")
 OPS = (
     "remember",
@@ -61,8 +64,15 @@ OPS = (
     "link",
     "recall",
     "brief",
+    "ingest",
+    "alias",
+    "pin",
+    "capture",
+    "digest",
+    "rate",
+    "consolidate",
 )
-RELATIONS = ("related_to", "part_of")
+RELATIONS = ("related_to", "part_of", "derived_from")
 TIERS = ("agent", "business", "global")
 KINDS = ("stable", "volatile")
 # A fact's own category (`remember`), and the filter of a `recall` step.
@@ -75,7 +85,20 @@ _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _FIELDS: dict[str, tuple[set[str], set[str]]] = {
     "remember": (
         {"text", "keywords"},
-        {"key", "entities", "tier", "kind", "review_in_days", "category", "expect_not_saved"},
+        {
+            "key",
+            "entities",
+            "tier",
+            "kind",
+            "review_in_days",
+            "category",
+            "pinned",
+            "derived_from",
+            "slot",
+            "expect_not_saved",
+            "expect_unpinned",
+            "expect_hint",
+        },
     ),
     "supersede": ({"old", "new"}, {"as"}),
     "confirm": ({"key", "reason"}, set()),
@@ -85,6 +108,27 @@ _FIELDS: dict[str, tuple[set[str], set[str]]] = {
     "reject": ({"key"}, set()),
     "advance_days": ({"days"}, set()),
     "link": ({"from", "to"}, {"relation"}),
+    "ingest": ({"path", "content"}, set()),
+    "alias": ({"term", "expands_to"}, set()),
+    "pin": ({"key", "pinned"}, set()),
+    "capture": ({"user", "assistant"}, {"key", "session"}),
+    "digest": (
+        set(),
+        {"key", "text", "keywords", "entities", "tier", "as", "expect_first", "expect_signal"},
+    ),
+    "rate": ({"key", "outcome"}, {"reason", "session"}),
+    "consolidate": (
+        set(),
+        {
+            "action",
+            "pass_key",
+            "expect_due",
+            "expect_conflicts",
+            "expect_groups",
+            "expect_check_first",
+            "expect_twins",
+        },
+    ),
     "recall": (
         set(),
         {
@@ -98,13 +142,16 @@ _FIELDS: dict[str, tuple[set[str], set[str]]] = {
             "expect_none",
             "expect_first",
             "expect_related",
+            "expect_note",
             "repeat",
             "category",
+            "between",
+            "max_tokens",
         },
     ),
     "brief": (
         set(),
-        {"expect_in_section", "expect_not_in", "max_tokens", "expect_pending"},
+        {"expect_in_section", "expect_not_in", "max_tokens", "expect_pending", "expect_contains"},
     ),
 }
 
@@ -140,7 +187,9 @@ class Scenario:
     needs: str | None = None
     # Like `xfail`, but only for a run with an embedding model (`--embeddings`).
     xfail_embeddings: str | None = None
+    suite: str | None = None
     token_budget: int = 1000
+    max_pinned: int = 20
     require_approval: bool = False
     path: Path | None = field(default=None, compare=False)
 
@@ -184,10 +233,12 @@ def parse_scenario(
         "title",
         "category",
         "source",
+        "suite",
         "xfail",
         "xfail_embeddings",
         "needs",
         "token_budget",
+        "max_pinned",
         "require_approval",
         "actors",
         "steps",
@@ -220,9 +271,15 @@ def parse_scenario(
     needs = data.get("needs")
     if needs is not None and needs not in NEEDS:
         raise _fail(where, f"'needs' must be one of: {', '.join(NEEDS)}")
+    suite = data.get("suite")
+    if suite is not None and suite not in SUITES:
+        raise _fail(where, f"'suite' must be one of: {', '.join(SUITES)}")
     budget = data.get("token_budget", 1000)
     if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
         raise _fail(where, "'token_budget' must be a positive integer")
+    max_pinned = data.get("max_pinned", 20)
+    if isinstance(max_pinned, bool) or not isinstance(max_pinned, int) or max_pinned < 0:
+        raise _fail(where, "'max_pinned' must be a non-negative integer")
 
     raw_steps = data["steps"]
     raw_approval = data.get("require_approval")
@@ -257,7 +314,9 @@ def parse_scenario(
         xfail=xfail,
         xfail_embeddings=xfail_embeddings,
         needs=needs,
+        suite=suite,
         token_budget=budget,
+        max_pinned=max_pinned,
         require_approval=require_approval,
         path=path,
     )
@@ -353,6 +412,18 @@ def _validate_step(
         days = body.get("review_in_days")
         if days is not None and (isinstance(days, bool) or not isinstance(days, int)):
             raise _fail(at, "'review_in_days' must be an integer")
+        if "pinned" in body and not isinstance(body["pinned"], bool):
+            raise _fail(at, "'pinned' must be true or false")
+        if "derived_from" in body:
+            for dkey in _str_list(at, "derived_from", body["derived_from"], non_empty=True):
+                if dkey not in keys:
+                    raise _fail(at, f"'derived_from' refers to unknown key '{dkey}'")
+        if "slot" in body and (not isinstance(body["slot"], str) or not body["slot"].strip()):
+            raise _fail(at, "'slot' must be a non-empty string")
+        if "expect_unpinned" in body and not isinstance(body["expect_unpinned"], bool):
+            raise _fail(at, "'expect_unpinned' must be true or false")
+        if "expect_hint" in body and not isinstance(body["expect_hint"], str):
+            raise _fail(at, "'expect_hint' must be a string")
         if "expect_not_saved" in body:
             # The statement was retracted before: nothing is saved, so nothing gets a key.
             if body["expect_not_saved"] is not True:
@@ -405,6 +476,41 @@ def _validate_step(
         known("to", fact=True)
         if body.get("relation", "related_to") not in RELATIONS:
             raise _fail(at, f"'relation' must be one of: {', '.join(RELATIONS)}")
+    elif op == "ingest":
+        if not isinstance(body["path"], str) or not body["path"].strip():
+            raise _fail(at, "'path' must be a non-empty string")
+        if not isinstance(body["content"], str) or not body["content"].strip():
+            raise _fail(at, "'content' must be a non-empty string")
+    elif op == "alias":
+        if not isinstance(body["term"], str) or not body["term"].strip():
+            raise _fail(at, "'term' must be a non-empty string")
+        _str_list(at, "expands_to", body["expands_to"], non_empty=True)
+    elif op == "pin":
+        known("key", fact=True)
+        if not isinstance(body["pinned"], bool):
+            raise _fail(at, "'pinned' must be true or false")
+    elif op == "capture":
+        if not isinstance(body["user"], str) or not isinstance(body["assistant"], str):
+            raise _fail(at, "'user' and 'assistant' must be strings")
+        if "key" in body:
+            define(body["key"], "episode")
+    elif op == "digest":
+        if "key" in body:
+            known("key")
+        if "expect_first" in body:
+            known("expect_first")
+        if "as" in body:
+            define(body["as"], "fact")
+    elif op == "rate":
+        known("key", fact=True)
+        if body["outcome"] not in ("helpful", "misleading"):
+            raise _fail(at, "'outcome' must be 'helpful' or 'misleading'")
+    elif op == "consolidate":
+        if "pass_key" in body:
+            if body.get("action", "start") == "start":
+                define(body["pass_key"], "pass")
+            else:
+                known("pass_key")
     elif op == "recall":
         _validate_recall(at, body, keys)
     elif op == "brief":
@@ -471,12 +577,13 @@ def _validate_recall(at: str, body: dict[str, Any], keys: dict[str, str]) -> Non
         "expect_none",
         "expect_first",
         "expect_related",
+        "expect_note",
     }
     if not wanted & set(body):
         raise _fail(
             at,
             "a recall check needs expect_top5, expect_absent, expect_status, expect_none, "
-            "expect_first or expect_related",
+            "expect_first, expect_related or expect_note",
         )
 
 

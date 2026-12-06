@@ -16,6 +16,7 @@ from ingatan.facts._util import (
     clean_text,
     fact_dict,
     is_closed,
+    mark_derived_sources_changed,
     now_iso,
     reload_open,
     resolve_conflicts,
@@ -198,9 +199,20 @@ def _promote_and_supersede(
             (now, promoted_id, old_row["id"]),
         )
         resolved = resolve_conflicts(ctx, old_row["id"], "supersede")
+        marked_derived, visible_derived = mark_derived_sources_changed(ctx, old_row["id"], now)
+        after_entry: dict[str, Any] = {
+            "valid_to": now,
+            "superseded_by": promoted_id,
+            "promoted_from": source_row["id"],
+            "affects": [promoted_id],
+            "resolved_conflicts": resolved,
+        }
+        if marked_derived:
+            after_entry["marked_derived"] = marked_derived
         audit.write(
             old_conn,
             agent=ctx.scope.agent,
+            **audit.pass_kwargs(ctx),
             op="supersede",
             fact_id=old_row["id"],
             tier=old_row["tier"],
@@ -210,22 +222,22 @@ def _promote_and_supersede(
                 "superseded_by": old_row["superseded_by"],
                 "pending_proposal": old_row["pending_proposal"],
             },
-            after={
-                "valid_to": now,
-                "superseded_by": promoted_id,
-                "promoted_from": source_row["id"],
-                "affects": [promoted_id],
-                "resolved_conflicts": resolved,
-            },
+            after=after_entry,
         )
     if deferred and not vec:
         backfill.notify(ctx.scope)
+    derived_note = (
+        f" Derived fact(s) marked 'check first': {', '.join(visible_derived)}."
+        if visible_derived
+        else ""
+    )
     return SupersedeResult(
         old_row["id"],
         promoted_id,
         True,
         None,
-        f"{old_row['id']} is closed and replaced by promoted {old_row['tier']} fact {promoted_id}.",
+        f"{old_row['id']} is closed and replaced by promoted {old_row['tier']} fact {promoted_id}."
+        + derived_note,
     )
 
 
@@ -248,9 +260,18 @@ def _close_old(
             (now, new_id, old["id"]),
         )
         resolved = resolve_conflicts(ctx, old["id"], "supersede")
+        marked_derived, visible_derived = mark_derived_sources_changed(ctx, old["id"], now)
+        after_entry: dict[str, Any] = {
+            "valid_to": now,
+            "superseded_by": new_id,
+            "resolved_conflicts": resolved,
+        }
+        if marked_derived:
+            after_entry["marked_derived"] = marked_derived
         audit.write(
             conn,
             agent=ctx.scope.agent,
+            **audit.pass_kwargs(ctx),
             op="supersede",
             fact_id=old["id"],
             tier=old["tier"],
@@ -260,10 +281,19 @@ def _close_old(
                 "superseded_by": old["superseded_by"],
                 "pending_proposal": old["pending_proposal"],
             },
-            after={"valid_to": now, "superseded_by": new_id, "resolved_conflicts": resolved},
+            after=after_entry,
         )
+    derived_note = (
+        f" Derived fact(s) marked 'check first': {', '.join(visible_derived)}."
+        if visible_derived
+        else ""
+    )
     return SupersedeResult(
-        old["id"], new_id, True, None, f"{old['id']} is closed and now points to {new_id}."
+        old["id"],
+        new_id,
+        True,
+        None,
+        f"{old['id']} is closed and now points to {new_id}." + derived_note,
     )
 
 
@@ -355,6 +385,7 @@ def _queue_change(
         audit.write(
             conn,
             agent=ctx.scope.agent,
+            **audit.pass_kwargs(ctx),
             op="supersede",
             fact_id=old_id,
             tier=old["tier"],
@@ -402,32 +433,43 @@ def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = Fals
         row = reload_open(conn, fact_id)
         new_review = row["review_after"]
         new_mark = None
+        old_sources_changed = (
+            row["sources_changed_at"] if "sources_changed_at" in tuple(row.keys()) else None
+        )
+        new_sources_changed = old_sources_changed if settle_only else None
         if settle_only:
             new_mark = row["pending_proposal"]
         else:
             if row["kind"] == "volatile" and row["review_interval_days"]:
                 new_review = next_review(int(row["review_interval_days"]))
             conn.execute(
-                "UPDATE facts SET review_after = ?, pending_proposal = NULL WHERE id = ?",
+                "UPDATE facts SET review_after = ?, pending_proposal = NULL, "
+                "sources_changed_at = NULL WHERE id = ?",
                 (new_review, fact_id),
             )
         resolved = resolve_conflicts(ctx, fact_id, "confirm", only_with=named)
+        before_confirm: dict[str, Any] = {
+            "review_after": row["review_after"],
+            "pending_proposal": row["pending_proposal"],
+        }
+        after_confirm: dict[str, Any] = {
+            "review_after": new_review,
+            "pending_proposal": new_mark,
+            "reason": clean_reason,
+            "resolved_conflicts": resolved,
+        }
+        if old_sources_changed is not None:
+            before_confirm["sources_changed_at"] = old_sources_changed
+            after_confirm["sources_changed_at"] = new_sources_changed
         audit.write(
             conn,
             agent=ctx.scope.agent,
+            **audit.pass_kwargs(ctx),
             op="confirm",
             fact_id=fact_id,
             tier=row["tier"],
             owner=row["agent"],
-            before={
-                "review_after": row["review_after"],
-                "pending_proposal": row["pending_proposal"],
-            },
-            after={
-                "review_after": new_review,
-                "pending_proposal": new_mark,
-                "reason": clean_reason,
-                "resolved_conflicts": resolved,
-            },
+            before=before_confirm,
+            after=after_confirm,
         )
     return ConfirmResult(fact_id, new_review, len(resolved), f"Confirmed {fact_id}. Reason logged.")

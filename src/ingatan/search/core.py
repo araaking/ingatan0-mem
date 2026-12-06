@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -10,16 +11,25 @@ import unicodedata
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import Any
 
 from ingatan import timeutil
 from ingatan.db import transaction
 from ingatan.errors import ValidationError
+from ingatan.redact import MARKER, redact
 from ingatan.scope import Context
 from ingatan.search import embed, stem_id
 from ingatan.search.aliases import expand_query_with_aliases
+from ingatan.search.dates import DateWindow, parse_between, parse_query_date_window
+from ingatan.search.feedback import (
+    feedback_factor as _compute_feedback_factor,
+)
+from ingatan.search.feedback import (
+    feedback_for_fact,
+    feedback_for_facts,
+)
 from ingatan.search.stopwords import (
     CONFLICT_NOISE_WORDS,
     STOPWORDS,
@@ -39,12 +49,14 @@ __all__ = [
     "SignalDetail",
     "clear_caches",
     "drop_connection_caches",
+    "entity_counts",
     "is_valid_sql",
     "open_conflict_ids",
     "recall",
     "similar_facts",
     "similar_facts_after_seq",
     "status_of",
+    "touch_facts",
 ]
 
 CATEGORIES = ("fact", "rule", "procedure", "preference")
@@ -111,6 +123,9 @@ ALIAS_WEIGHT = 0.85
 QUALIFIER_WEIGHT = 0.5
 # Semantic embedding similarity weight in RRF (strong enough to surface synonym-only matches).
 SEMANTIC_WEIGHT = 1.5
+# Date window signal weight in RRF: orders facts overlapping a parsed date phrase ahead of
+# out-of-window word matches without hiding out-of-window matches.
+DATE_WEIGHT = 1.0
 # Query-term coverage weight in RRF scale: ensures a fact matching most specific query tokens
 # outranks older facts that only match one or two common words plus generic signals.
 COVERAGE_WEIGHT = 1.5
@@ -164,6 +179,10 @@ LEXICAL_MIN_OVERLAP_RATIO = 0.85
 _FACT_WEIGHTS = "1.0, 3.0, 2.0"
 _NOTE_WEIGHTS = "4.0, 1.0"
 
+# Recall-miss log bounds (F14, D8): opt-in via `[stats] record_misses = true`.
+MAX_RECALL_MISS_ROWS = 500
+RECALL_MISS_RETENTION_DAYS = 60
+
 # How long a recall waits for a locked file to count its hits as used (see `_touch`).
 TOUCH_BUSY_TIMEOUT_MS = 250
 
@@ -188,6 +207,10 @@ class FactHit:
     score: float
     category: str = "fact"
     pinned: bool = False
+    basis: str = "stated"
+    derived_from: tuple[str, ...] = ()
+    sources_changed: bool = False
+    slot: str | None = None
 
 
 @dataclass(frozen=True)
@@ -221,6 +244,7 @@ class RecallExplain:
     overdue_factor: float
     usage_factor: float
     conflict_reordered: bool
+    feedback_factor: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -230,6 +254,7 @@ class RecallResult:
     related: list[FactHit] = field(default_factory=lambda: [])
     explanations: dict[str, RecallExplain] = field(default_factory=dict)
     dropped: dict[str, str] = field(default_factory=dict)
+    query_date_window: tuple[str, str] | None = None
 
 
 def is_valid_sql(alias: str = "", *, as_of_mode: bool = False) -> str:
@@ -347,6 +372,7 @@ def status_of(
     fact_row: Mapping[str, Any] | sqlite3.Row,
     *,
     open_conflicts: set[str] | None = None,
+    misleading_ids: set[str] | None = None,
 ) -> str:
     """`valid`, `check first`, `possible conflict` (both joined with a comma),
     or for a closed fact `retracted` / `superseded` / `expired`.
@@ -367,7 +393,13 @@ def status_of(
     parts: list[str] = []
     review = row["review_after"]
     overdue = row["kind"] == "volatile" and review is not None and review < now
-    if overdue or row["pending_proposal"]:
+    sources_changed = "sources_changed_at" in keys and row["sources_changed_at"] is not None
+    flagged_misleading = (
+        row["id"] in misleading_ids
+        if misleading_ids is not None
+        else feedback_for_fact(ctx, str(row["id"]), reference=timeutil.parse(now)).needs_check
+    )
+    if overdue or row["pending_proposal"] or sources_changed or flagged_misleading:
         parts.append("check first")
     # An open fact is live, so it is in `open_conflicts` exactly when its partner is too.
     in_conflict = (
@@ -491,20 +523,49 @@ def _competition_ranks(values: Mapping[str, float]) -> dict[str, int]:
     return ranks
 
 
+def _derived_source_ids(ctx: Context, fact_id: str) -> tuple[str, ...]:
+    """Visible `derived_from` source ids for `fact_id`."""
+    rows = ctx.business.execute(
+        "SELECT dst_id FROM edges WHERE src_id = ? AND relation = 'derived_from' ORDER BY id ASC",
+        (fact_id,),
+    ).fetchall()
+    if not rows:
+        return ()
+    out: list[str] = []
+    for edge in rows:
+        dst_id = str(edge["dst_id"])
+        for conn in ctx.connections():
+            seen = conn.execute(
+                f"SELECT 1 FROM facts WHERE id = :id AND {ctx.visible_sql(conn)}",
+                {"id": dst_id, **ctx.params},
+            ).fetchone()
+            if seen is not None:
+                out.append(dst_id)
+                break
+    return tuple(out)
+
+
 def _hit(
     ctx: Context,
     cand: _Candidate,
     *,
     as_of: str | None = None,
     open_conflicts: set[str] | None = None,
+    misleading_ids: set[str] | None = None,
 ) -> FactHit:
     row = cand.row
     source = _json_dict(row["source"])
     keys = row.keys()
     category = str(row["category"]) if "category" in keys and row["category"] else "fact"
     pinned = bool(row["pinned"]) if "pinned" in keys else False
+    basis = str(row["basis"]) if "basis" in keys and row["basis"] else "stated"
+    sources_changed = bool("sources_changed_at" in keys and row["sources_changed_at"] is not None)
+    slot = str(row["slot"]) if "slot" in keys and row["slot"] else None
+    derived_from = _derived_source_ids(ctx, str(row["id"])) if basis == "inferred" else ()
     status = (
-        "valid (as of)" if as_of is not None else status_of(ctx, row, open_conflicts=open_conflicts)
+        "valid (as of)"
+        if as_of is not None
+        else status_of(ctx, row, open_conflicts=open_conflicts, misleading_ids=misleading_ids)
     )
     return FactHit(
         id=row["id"],
@@ -518,7 +579,86 @@ def _hit(
         score=cand.score,
         category=category,
         pinned=pinned,
+        basis=basis,
+        derived_from=derived_from,
+        sources_changed=sources_changed,
+        slot=slot,
     )
+
+
+def touch_facts(ctx: Context, fact_ids: Sequence[str]) -> None:
+    """Increment `use_count` and update `last_used` for the given visible fact ids.
+
+    No-op in read-only mode or when `fact_ids` is empty. Best effort on busy files.
+    """
+    if ctx.scope.read_only or not fact_ids:
+        return
+    ids = list(dict.fromkeys(fact_ids))
+    now = _now()
+    for conn in ctx.connections():
+        saved = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        conn.execute(f"PRAGMA busy_timeout = {TOUCH_BUSY_TIMEOUT_MS}")
+        try:
+            before = conn.total_changes
+            with transaction(conn):
+                conn.executemany(
+                    "UPDATE facts SET use_count = use_count + 1, last_used = ? WHERE id = ?",
+                    [(now, fid) for fid in ids],
+                )
+            _note_usage_writes(conn, conn.total_changes - before)
+        except sqlite3.OperationalError:
+            continue
+        finally:
+            conn.execute(f"PRAGMA busy_timeout = {saved}")
+
+
+def _record_miss(ctx: Context, query: str, *, reference: datetime) -> None:
+    """Record a zero-result query's redacted content words (opt-in `[stats] record_misses`)."""
+    redacted = redact(query or "")
+    has_marker = MARKER in redacted
+    # Strip the literal marker before tokenizing so we re-attach it verbatim.
+    clean_for_tokens = redacted.replace(MARKER, " ") if has_marker else redacted
+    raw_toks = _tokens(clean_for_tokens)
+    words: list[str] = []
+    seen: set[str] = set()
+    for tok in raw_toks:
+        cf = tok.casefold()
+        if cf in STOPWORDS or cf in seen:
+            continue
+        seen.add(cf)
+        words.append(cf)
+    if has_marker:
+        words.append(MARKER)
+    if not words:
+        return
+    words_str = " ".join(words)[:400]
+    key = hashlib.sha256(" ".join(sorted(words)).encode("utf-8")).hexdigest()[:32]
+    now = timeutil.iso(reference)
+    cutoff = timeutil.iso(reference - timedelta(days=RECALL_MISS_RETENTION_DAYS))
+    conn = ctx.business
+    saved = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+    conn.execute(f"PRAGMA busy_timeout = {TOUCH_BUSY_TIMEOUT_MS}")
+    try:
+        with transaction(conn):
+            conn.execute("DELETE FROM recall_misses WHERE last_at < ?", (cutoff,))
+            conn.execute(
+                "INSERT INTO recall_misses (key, words, n, first_at, last_at) "
+                "VALUES (?, ?, 1, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET n = n + 1, last_at = excluded.last_at",
+                (key, words_str, now, now),
+            )
+            count = int(conn.execute("SELECT count(*) FROM recall_misses").fetchone()[0])
+            if count > MAX_RECALL_MISS_ROWS:
+                conn.execute(
+                    "DELETE FROM recall_misses WHERE key IN ("
+                    "  SELECT key FROM recall_misses ORDER BY last_at ASC, key ASC LIMIT ?"
+                    ")",
+                    (count - MAX_RECALL_MISS_ROWS,),
+                )
+    except sqlite3.OperationalError:
+        return
+    finally:
+        conn.execute(f"PRAGMA busy_timeout = {saved}")
 
 
 def _touch(hits: list[FactHit], pool: dict[str, _Candidate]) -> None:
@@ -785,6 +925,90 @@ def _related_hits(
     return related
 
 
+_MENTION_OVERLAP_SQL = (
+    "EXISTS (SELECT 1 FROM fact_dates fd "
+    "WHERE fd.fact_seq = f.seq AND fd.d_start <= :d_end AND fd.d_end >= :d_start)"
+)
+
+
+_IN_WINDOW_SQL = (
+    f"((f.valid_from >= :w_start AND f.valid_from <= :w_end) OR {_MENTION_OVERLAP_SQL})"
+)
+
+
+def _window_membership(pool: Mapping[str, _Candidate], window: DateWindow) -> dict[str, float]:
+    """Exact window membership of every fact in `pool`: `{fact_id: date score}`.
+
+    A fact is in the window when its `valid_from` lies in the UTC bounds or any `fact_dates`
+    mention overlaps the calendar dates. Decided for exactly the ids given, so a window with
+    more than CANDIDATES_PER_SIGNAL facts in it never loses one. The score prefers a date
+    mention over the creation time, then recency (so `_competition_ranks` is deterministic)."""
+    by_conn: dict[int, tuple[sqlite3.Connection, list[str]]] = {}
+    for fid, cand in pool.items():
+        by_conn.setdefault(id(cand.conn), (cand.conn, []))[1].append(fid)
+    scores: dict[str, float] = {}
+    for conn, ids in by_conn.values():
+        rows = conn.execute(
+            f"SELECT f.id, f.valid_from, {_MENTION_OVERLAP_SQL} AS mention_hit "
+            "FROM facts f WHERE f.id IN (SELECT value FROM json_each(:ids)) "
+            f"AND {_IN_WINDOW_SQL} "
+            "ORDER BY mention_hit DESC, f.valid_from DESC, f.id ASC",
+            {
+                "ids": json.dumps(ids),
+                "w_start": window.start,
+                "w_end": window.end,
+                "d_start": window.start_date,
+                "d_end": window.end_date,
+            },
+        ).fetchall()
+        for idx, row in enumerate(rows):
+            scores[str(row["id"])] = 1000.0 + (100.0 if int(row["mention_hit"]) else 0.0) - idx
+    return scores
+
+
+def _date_window_matches(
+    ctx: Context,
+    window: DateWindow,
+    validity_sql: str,
+    time_param: str,
+    category: str | None,
+    *,
+    limit: int = CANDIDATES_PER_SIGNAL,
+) -> dict[str, tuple[sqlite3.Connection, sqlite3.Row, float]]:
+    """Up to `limit` visible facts in `window`, newest first: fills the pool of a purely
+    temporal query. It is not the membership test (see `_window_membership`).
+
+    Returns `{fact_id: (conn, row, score)}`."""
+    cat_sql = " AND f.category = :category" if category is not None else ""
+    found: dict[str, tuple[sqlite3.Connection, sqlite3.Row, float]] = {}
+    for conn in ctx.connections():
+        where = ctx.visible_sql(conn, alias="f")
+        params: dict[str, Any] = {
+            **ctx.params,
+            "now": time_param,
+            "w_start": window.start,
+            "w_end": window.end,
+            "d_start": window.start_date,
+            "d_end": window.end_date,
+            "lim": limit,
+        }
+        if category is not None:
+            params["category"] = category
+        rows = conn.execute(
+            f"SELECT f.*, {_MENTION_OVERLAP_SQL} AS mention_hit "
+            f"FROM facts f WHERE {where} AND {validity_sql}{cat_sql} "
+            f"AND {_IN_WINDOW_SQL} "
+            "ORDER BY mention_hit DESC, f.valid_from DESC, f.id ASC LIMIT :lim",
+            params,
+        ).fetchall()
+        for idx, row in enumerate(rows):
+            fid = str(row["id"])
+            # Score: explicit date mention slightly preferred over creation time, then recency.
+            mention_bonus = 1.0 if int(row["mention_hit"]) else 0.0
+            found[fid] = (conn, row, 1000.0 + mention_bonus * 100.0 - float(idx))
+    return found
+
+
 def recall(
     ctx: Context,
     query: str,
@@ -797,8 +1021,13 @@ def recall(
     category: str | None = None,
     include_related: bool = True,
     explain: bool = False,
+    between: Sequence[str] | None = None,
+    record_miss: bool | None = None,
 ) -> RecallResult:
     """Facts (both files, visibility applied), document notes, and related facts.
+
+    `record_miss` says whether an empty answer is logged as a recall miss (opt-in
+    `[stats] record_misses`); None means the same as `touch`.
 
     With `explain=True`, every hit carries a `RecallExplain` breakdown and gate
     drops are recorded; with the default `explain=False`, neither field is
@@ -813,12 +1042,34 @@ def recall(
         )
     if limit < 0 or limit > MAX_RECALL_LIMIT:
         raise ValidationError(f"The recall limit must be between 0 and {MAX_RECALL_LIMIT}.")
-    raw_tokens = _tokens(query)
-    if not raw_tokens or limit <= 0:
-        return RecallResult()
 
     resolved_as_of = timeutil.normalize(as_of) if as_of else None
     time_param = resolved_as_of if resolved_as_of is not None else _now()
+    ref_dt = timeutil.parse(time_param)
+    between_window = (
+        parse_between(between, tz_name=ctx.scope.timezone) if between is not None else None
+    )
+    date_window: DateWindow | None = None
+    # The words of the query are searched as written: a date-looking word (a size, a name)
+    # must never be removed from the search. The remainder after the date phrase only tells
+    # whether the query is purely temporal ("kemarin"); then the phrase itself is no topic
+    # word, so only the remainder (stopwords at most) is searched.
+    search_query = query
+    temporal_only = False
+    if query and between_window is None:
+        date_window, remainder = parse_query_date_window(
+            query, reference=ref_dt, tz_name=ctx.scope.timezone
+        )
+        if date_window is not None:
+            temporal_only = all(t.casefold() in STOPWORDS for t in _tokens(remainder))
+            if temporal_only:
+                search_query = remainder
+    window = between_window if between_window is not None else date_window
+
+    raw_tokens = _tokens(search_query)
+    if limit <= 0 or (not raw_tokens and window is None):
+        return RecallResult()
+
     if resolved_as_of is not None:
         validity_sql = is_valid_sql("f", as_of_mode=True)
     elif include_closed:
@@ -826,14 +1077,15 @@ def recall(
     else:
         validity_sql = is_valid_sql("f")
 
-    tokens = [t for t in raw_tokens if t.casefold() not in STOPWORDS] or raw_tokens
+    non_stop_tokens = [t for t in raw_tokens if t.casefold() not in STOPWORDS]
+    tokens = non_stop_tokens or raw_tokens
     non_noise = [t for t in tokens if t.casefold() not in CONFLICT_NOISE_WORDS]
     trigram_tokens = [t for t in tokens if len(t) >= MIN_TRIGRAM_LENGTH]
-    phrases = extract_identifier_phrases(query)
-    qualifiers = _qualifier_phrases(query)
+    phrases = extract_identifier_phrases(search_query)
+    qualifiers = _qualifier_phrases(search_query)
 
     # Project alias glossary expansion (deterministic, 0 ms).
-    alias_phrases = expand_query_with_aliases(ctx, query)
+    alias_phrases = expand_query_with_aliases(ctx, search_query) if search_query else []
     # Each expansion is matched as the phrase it is: "bayar di tempat" is not the three words
     # "bayar", "di" and "tempat" (an OR of them would match every fact holding "di").
     alias_terms = [p for p in alias_phrases if _WORD.search(p)][:MAX_QUERY_TOKENS]
@@ -882,6 +1134,19 @@ def recall(
             for fid, (conn, row) in sem_rows.items():
                 pool.setdefault(fid, _Candidate(row, conn))
 
+    # Optional date-window signal (F8):
+    # - `between` filters strictly to facts overlapping `[b_start, b_end]`.
+    # - A date phrase parsed from `query` adds a `date` RRF signal that orders overlapping
+    #   word matches ahead without ever hiding out-of-window word matches; if the query has
+    #   no topic words left beyond stopwords, it directly surfaces facts in that window.
+    if window is not None and not non_stop_tokens:
+        # No topic words (a pure temporal query such as "kemarin", or a `between` with an
+        # empty query): populate the pool from the window.
+        for fid, (conn, row, _) in _date_window_matches(
+            ctx, window, validity_sql, time_param, category
+        ).items():
+            pool.setdefault(fid, _Candidate(row, conn))
+
     scores: dict[str, float] = dict.fromkeys(pool, 0.0)
     details: dict[str, dict[str, SignalDetail]] | None = {} if explain else None
 
@@ -913,6 +1178,14 @@ def recall(
             delta = SEMANTIC_WEIGHT / (RRF_K + rank)
             scores[fact_id] += delta
             _record(fact_id, "semantic", rank, sem_scores[fact_id], SEMANTIC_WEIGHT, delta)
+
+    # Exact membership for every fact in the pool (used by the `date` signal and `between`).
+    date_scores = _window_membership(pool, window) if window is not None else {}
+    if date_scores:
+        for fact_id, rank in _competition_ranks(date_scores).items():
+            delta = DATE_WEIGHT / (RRF_K + rank)
+            scores[fact_id] += delta
+            _record(fact_id, "date", rank, date_scores[fact_id], DATE_WEIGHT, delta)
 
     # A signal adds nothing for a fact it did not match, so a specific entity match lifts a
     # fact above an otherwise equal one. Scope/generic entities (business name, agent name,
@@ -1026,6 +1299,13 @@ def recall(
             if before_tail is not None and dropped is not None:
                 dropped.update({fid: "tail_ratio" for fid in before_tail if fid not in pool})
 
+    # Explicit `between` filter: keep only facts overlapping `[b_start, b_end]`.
+    if between_window is not None and pool:
+        before_between = dict(pool) if dropped is not None else None
+        pool = {fid: cand for fid, cand in pool.items() if fid in date_scores}
+        if before_between is not None and dropped is not None:
+            dropped.update({fid: "between_filter" for fid in before_between if fid not in pool})
+
     # Optional cognitive category filter.
     if category is not None:
         before_cat = dict(pool) if dropped is not None else None
@@ -1083,6 +1363,23 @@ def recall(
                     usage_factors[fact_id] = factor
                 scores[fact_id] *= factor
 
+    # Feedback (F12): bounded identically to usage; positive requires >=2 distinct sessions.
+    feedback_summaries = (
+        feedback_for_facts(ctx, list(pool), reference=reference)
+        if resolved_as_of is None and pool
+        else {}
+    )
+    misleading_ids = {fid for fid, s in feedback_summaries.items() if s.needs_check}
+    feedback_factors: dict[str, float] | None = {} if explain else None
+    if feedback_summaries:
+        for fact_id, summary in feedback_summaries.items():
+            ff = _compute_feedback_factor(
+                summary, doubted=(doubted is not None and fact_id in doubted)
+            )
+            if feedback_factors is not None:
+                feedback_factors[fact_id] = ff
+            scores[fact_id] *= ff
+
     # ISO strings sort as text, so map them to ordinals for the tie-break below.
     stamps = sorted({c.row["valid_from"] for c in pool.values()})
     ordinal = {stamp: float(i) for i, stamp in enumerate(stamps)}
@@ -1096,8 +1393,17 @@ def recall(
     ordered = ordered[:limit]
     for fact_id in ordered:
         pool[fact_id].score = scores[fact_id]
-    hits = [_hit(ctx, pool[i], as_of=resolved_as_of, open_conflicts=doubted) for i in ordered]
-    if touch and hits and resolved_as_of is None:
+    hits = [
+        _hit(
+            ctx,
+            pool[i],
+            as_of=resolved_as_of,
+            open_conflicts=doubted,
+            misleading_ids=misleading_ids,
+        )
+        for i in ordered
+    ]
+    if touch and not ctx.scope.read_only and hits and resolved_as_of is None:
         _touch(hits, pool)
     related = (
         _related_hits(
@@ -1147,13 +1453,26 @@ def recall(
                     usage_factors.get(fact_id, 1.0) if usage_factors is not None else 1.0
                 ),
                 conflict_reordered=fact_id in moved,
+                feedback_factor=(
+                    feedback_factors.get(fact_id, 1.0) if feedback_factors is not None else 1.0
+                ),
             )
+    if (
+        not hits
+        and not notes
+        and ctx.scope.record_misses
+        and not ctx.scope.read_only
+        and (touch if record_miss is None else record_miss)
+        and resolved_as_of is None
+    ):
+        _record_miss(ctx, query, reference=reference)
     return RecallResult(
         facts=hits,
         notes=notes,
         related=related,
         explanations=explanations,
         dropped=dropped if dropped is not None else {},
+        query_date_window=(window.start, window.end) if window is not None else None,
     )
 
 
@@ -1310,9 +1629,11 @@ def _notes(
 # own writes are left out of the comparison.
 _GENERIC_CACHE_MAX = 16
 _cache_lock = threading.Lock()
-_generic_cache: OrderedDict[
-    tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], frozenset[str]]
+_entity_counts_cache: OrderedDict[
+    tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], dict[str, tuple[str, int]]]
 ] = OrderedDict()
+# Backwards-compatible alias for tests inspecting the entity cache directly.
+_generic_cache = _entity_counts_cache
 # Rows `_touch` changed, per connection (the connection is kept so its id is not reused).
 _usage_writes: OrderedDict[int, tuple[sqlite3.Connection, int]] = OrderedDict()
 
@@ -1327,15 +1648,15 @@ def drop_connection_caches(conn: sqlite3.Connection) -> None:
         entry = _usage_writes.get(id(conn))
         if entry is not None and entry[0] is conn:
             _usage_writes.pop(id(conn), None)
-        for key in list(_generic_cache):
-            if conn in _generic_cache[key][0]:
-                _generic_cache.pop(key, None)
+        for key in list(_entity_counts_cache):
+            if conn in _entity_counts_cache[key][0]:
+                _entity_counts_cache.pop(key, None)
 
 
 def clear_caches() -> None:
     """Drop both caches (call on server shutdown)."""
     with _cache_lock:
-        _generic_cache.clear()
+        _entity_counts_cache.clear()
         _usage_writes.clear()
 
 
@@ -1358,49 +1679,63 @@ def _change_marker(conn: sqlite3.Connection) -> tuple[int, int]:
     return version, conn.total_changes - usage
 
 
-def _generic_entities(ctx: Context, total: int, now: str) -> set[str]:
-    """Entities that represent the scope or appear too widely to signal a conflict.
+def entity_counts(ctx: Context, now: str | None = None) -> dict[str, tuple[str, int]]:
+    """Cached `{casefold_entity: (most_common_spelling, valid_fact_count)}` for `ctx`.
 
-    `total` is the number of valid visible facts. The counting is done by SQLite, so no
-    fact row is read into Python for it, and its result is reused while neither file has
-    changed (and for at most the minute of `now`, as facts open and close with time).
+    Counted inside SQLite so no fact row is read into Python, and cached until a file
+    changes (excluding `_touch` usage writes). Shared by `_generic_entities` and F10
+    entity-drift hints.
     """
-    generic = {ctx.scope.business.casefold(), ctx.scope.agent.casefold()}
-    if total < GENERIC_ENTITY_MIN_FACTS:
-        return generic
+    stamp = now if now is not None else _now()
     conns = tuple(ctx.connections())
     key = (
         tuple(id(conn) for conn in conns),
         tuple(_change_marker(conn) for conn in conns),
-        total,
         ctx.scope.agent,
-        now[:16],
+        stamp[:16],
     )
     with _cache_lock:
-        cached = _generic_cache.get(key)
+        cached = _entity_counts_cache.get(key)
         if cached is not None and all(a is b for a, b in zip(cached[0], conns, strict=True)):
-            _generic_cache.move_to_end(key)
-            return generic | cached[1]
-    counts: dict[str, int] = {}
-    for conn in ctx.connections():
+            _entity_counts_cache.move_to_end(key)
+            return cached[1]
+    # Track exact spelling counts per casefolded entity so we return the canonical spelling.
+    per_cf: dict[str, dict[str, int]] = {}
+    for conn in conns:
         rows = conn.execute(
             "SELECT j.value AS entity, count(DISTINCT f.seq) AS n "
             "FROM facts f, json_each(f.entities) j "
             f"WHERE {is_valid_sql('f')} AND {ctx.visible_sql(conn, alias='f')} "
             "GROUP BY j.value",
-            {"now": now, **ctx.params},
+            {"now": stamp, **ctx.params},
         )
         for row in rows:
-            name = str(row["entity"]).casefold().strip()
-            if name:
-                counts[name] = counts.get(name, 0) + int(row["n"])
-    cutoff = total * GENERIC_ENTITY_FREQ_RATIO
-    frequent = frozenset(name for name, freq in counts.items() if freq >= cutoff)
+            raw_name = str(row["entity"]).strip()
+            cf = raw_name.casefold()
+            if cf:
+                bucket = per_cf.setdefault(cf, {})
+                bucket[raw_name] = bucket.get(raw_name, 0) + int(row["n"])
+    result: dict[str, tuple[str, int]] = {}
+    for cf, spellings in per_cf.items():
+        total_n = sum(spellings.values())
+        best_spelling = max(spellings.items(), key=lambda kv: (kv[1], kv[0]))[0]
+        result[cf] = (best_spelling, total_n)
     with _cache_lock:
-        _generic_cache[key] = (conns, frequent)
-        _generic_cache.move_to_end(key)
-        while len(_generic_cache) > _GENERIC_CACHE_MAX:
-            _generic_cache.popitem(last=False)
+        _entity_counts_cache[key] = (conns, result)
+        _entity_counts_cache.move_to_end(key)
+        while len(_entity_counts_cache) > _GENERIC_CACHE_MAX:
+            _entity_counts_cache.popitem(last=False)
+    return result
+
+
+def _generic_entities(ctx: Context, total: int, now: str) -> set[str]:
+    """Entities that represent the scope or appear too widely to signal a conflict."""
+    generic = {ctx.scope.business.casefold(), ctx.scope.agent.casefold()}
+    if total < GENERIC_ENTITY_MIN_FACTS:
+        return generic
+    counts = entity_counts(ctx, now)
+    cutoff = total * GENERIC_ENTITY_FREQ_RATIO
+    frequent = {name for name, (_disp, freq) in counts.items() if freq >= cutoff}
     return generic | frequent
 
 

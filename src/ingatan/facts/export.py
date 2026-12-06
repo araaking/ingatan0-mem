@@ -73,18 +73,21 @@ def export_facts(
                 continue
         elif status not in ("open", "scheduled") and not include_closed:
             continue
-        links: dict[str, list[str]] = {"related_to": [], "part_of": []}
+        links: dict[str, list[str]] = {"related_to": [], "part_of": [], "derived_from": []}
         # `edges` always live in the business file (global-to-global too); querying
         # the fact's own file would miss them for global facts. Only visible targets
         # are exported so another agent's private fact ids are never leaked.
         for edge in ctx.business.execute(
             "SELECT dst_id, relation FROM edges "
-            "WHERE src_id = ? AND relation IN ('related_to', 'part_of') ORDER BY id ASC",
+            "WHERE src_id = ? AND relation IN ('related_to', 'part_of', 'derived_from') "
+            "ORDER BY id ASC",
             (str(row["id"]),),
         ).fetchall():
             dst_id = str(edge["dst_id"])
             if dst_id in visible_ids:
                 links[str(edge["relation"])].append(dst_id)
+        basis = str(row["basis"]) if "basis" in tuple(row.keys()) and row["basis"] else "stated"
+        slot = str(row["slot"]) if "slot" in tuple(row.keys()) and row["slot"] else None
         record: dict[str, Any] = {
             "id": str(row["id"]),
             "text": str(row["text"]),
@@ -94,6 +97,8 @@ def export_facts(
             "kind": str(row["kind"]),
             "category": category,
             "pinned": bool(row["pinned"]),
+            "basis": basis,
+            **({"slot": slot} if slot is not None else {}),
             "valid_from": str(row["valid_from"] or ""),
             "review_after": str(row["review_after"] or ""),
             "review_interval_days": (

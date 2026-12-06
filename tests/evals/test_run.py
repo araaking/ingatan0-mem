@@ -300,7 +300,7 @@ def test_whole_suite_metrics_are_reported(suite: RunResult, tmp_path: Path):
     assert metrics.recall_at_5 is not None and metrics.recall_at_5 > 0.8
     assert metrics.stale_rate is not None and metrics.stale_rate < 0.05
     lines = format_metrics(suite)
-    assert len(lines) == 4
+    assert len(lines) >= 6
     report = tmp_path / "latest.md"
     write_report(report, suite)
     text = report.read_text(encoding="utf-8")

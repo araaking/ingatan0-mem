@@ -24,7 +24,9 @@ token; it does not need the `ingatan` package installed.
 
 ```
 ingatan serve                                                # stdio, unchanged
+ingatan serve --read-only                                    # stdio, read-only tools only
 ingatan serve --http                                         # 127.0.0.1:8765
+ingatan serve --http --read-only                             # read-only HTTP server
 ingatan serve --http --host 0.0.0.0 --port 9000
 ingatan serve --http --forwarded-allow-ips 10.0.0.0/8        # proxy trust allowlist
 ```
@@ -45,7 +47,7 @@ A token maps to exactly one `(business, agent)` scope. This is the HTTP equivale
 `.ingatan.toml`: the client cannot choose or change its scope.
 
 ```
-ingatan token add --business kopi --agent claude-mac [--label "MacBook"]
+ingatan token add --business kopi --agent claude-mac [--label "MacBook"] [--read-only]
 ingatan token list
 ingatan token revoke <token-id>
 ```
@@ -55,9 +57,14 @@ ingatan token revoke <token-id>
   lock and an advisory lock outside `<INGATAN_HOME>` so concurrent CLI calls never lose updates.
 - Storage: `<INGATAN_HOME>/tokens.json`, written atomically (temp file, then `os.replace`),
   mode `0600` (`0700` parent folder) where the platform supports it. Each record: `id`
-  (`t_` + 8 hex chars), `hash`, `business`, `agent`, `label`, `created`.
+  (`t_` + 8 hex chars), `hash`, `business`, `agent`, `label`, `created`, and optional
+  `read_only` (`true` when created with `--read-only`).
+- **Format version 2 (fail-closed):** whenever any token has `read_only: true`, `tokens.json`
+  is written as `{"version": 2, "entries": [...]}` (`FILE_VERSION = 2`). Older Ingatan builds
+  that do not understand `read_only` refuse `version: 2` rather than silently granting write
+  access.
 - `business` and `agent` pass `validate_business` / `validate_agent`.
-- `list` shows id, business, agent, label, created. Never the token or the hash.
+- `list` shows id, business, agent, label, created, and `[read-only]` when applicable. Never the token or the hash.
 - `revoke` removes the record. A running server stops accepting the token on the next
   request (it re-reads the file when its mtime changes).
 - The token file is not part of any business database and is never returned by a tool.
@@ -71,9 +78,24 @@ ingatan token revoke <token-id>
 - Failed-auth throttling trusts `X-Forwarded-For` from configured proxy IPs
   (`--forwarded-allow-ips` / `INGATAN_HTTP_FORWARDED_ALLOW_IPS`, defaulting to `127.0.0.1,::1`).
 - The token is never written to a log, an error message or stderr.
-- A valid token routes the request to the MCP server of its scope. The eight tools, their
-  descriptions and their results are identical to stdio mode. No tool gains a scope
-  parameter.
+- A valid token routes the request to the MCP server of its scope. In normal mode, the eight
+  default tools (plus opt-in `rate`, `consolidate`, `consolidate_done` when enabled), their
+  descriptions and their results are identical to stdio mode. No tool gains a scope parameter.
+- **Read-only mode (`--read-only`, `[server] read_only = true`, `INGATAN_READ_ONLY=1`, or a
+  `--read-only` token):** `INGATAN_READ_ONLY` from the environment overrides `[server] read_only`
+  of the home config; a read-only token and `--read-only` always force read-only, whatever the
+  environment says. Registers only `brief`, `recall`, and `history` (with MCP
+  `ToolAnnotations` setting `readOnlyHint`/`destructiveHint`/`openWorldHint`); write tools are
+  hidden and refused. Databases are opened with `PRAGMA query_only = ON` without creating or
+  migrating files, `recall` runs with `touch=False`, and `brief` sets `offer_episodes=False`
+  without purging.
+- **Per-session recall ledger isolation:** `recall(skip_served=True)` tracks facts already
+  shown in the session using an in-memory `RecallLedger` keyed by `(token_signature, session_id)`
+  from the `Mcp-Session-Id` or `X-Ingatan-Session` request header (up to `MAX_HTTP_LEDGERS = 512`
+  LRU entries). The HTTP server is stateless: requests without either header receive a fresh
+  empty ledger per request, so distinct clients never share session state and `skip_served` has
+  nothing to skip for them. A client that wants `skip_served` over HTTP must send one of the
+  headers on every request.
 - Two tokens for the same business and different agents see the same business and global
   facts and their own agent notes, exactly like two local agents today.
 - Request bodies above 1 MiB are refused with `413`. If opening a scope database fails, `/mcp`
@@ -81,8 +103,9 @@ ingatan token revoke <token-id>
 
 ### Concurrency and scope lifecycle
 
-- One process, one asyncio event loop. A `Context` is opened per `(business, agent)` scope on
-  first use and cached until shutdown, config reload, token revocation, or idle expiry.
+- One process, one asyncio event loop. A `Context` is opened per `(business, agent)` scope
+  (and read-only flag: `(business, agent, True)` when read-only) on first use and cached until
+  shutdown, config reload, token revocation, or idle expiry.
 - **Per-scope cold-start locking & transient lock retries:** `_get_or_start` serializes cold
   starts per `(business, agent)` via `_scope_locks` outside `self._lock`, and `_start` opens the
   SQLite context through `scope.open_context_with_retry` (`OPEN_ATTEMPTS = 40`,

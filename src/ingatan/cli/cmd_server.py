@@ -63,6 +63,13 @@ def serve(
             ),
         ),
     ] = None,
+    read_only: Annotated[
+        bool,
+        typer.Option(
+            "--read-only",
+            help="Serve read-only tools only (brief, recall, history) with PRAGMA query_only.",
+        ),
+    ] = False,
 ) -> None:
     """Start the MCP server: on stdio, or with --http on a port (see docs/setup-http.md)."""
     if not http:
@@ -70,7 +77,7 @@ def serve(
             raise ConfigError(
                 "--host, --port and --forwarded-allow-ips only apply together with --http."
             )
-        _serve()
+        _serve(read_only=read_only)
         return
     run_http = _import("ingatan.mcp.http", "run_http")
     kwargs: dict[str, Any] = {}
@@ -80,6 +87,8 @@ def serve(
         kwargs["port"] = port
     if forwarded_allow_ips is not None:
         kwargs["forwarded_allow_ips"] = forwarded_allow_ips
+    if read_only:
+        kwargs["read_only"] = True
     run_http(**kwargs)
 
 

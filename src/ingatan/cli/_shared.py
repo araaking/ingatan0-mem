@@ -225,10 +225,13 @@ def root(
 
 
 @cli_command
-def _serve() -> None:
+def _serve(*, read_only: bool = False) -> None:
     run = _import("ingatan.mcp.server", "run")
     if _ROOT_BUSINESS is not None:
         # `run()` resolves its scope from the environment and `.ingatan.toml` only, so the
         # business named before the command has to travel the way `_resolve` passes it.
         os.environ["INGATAN_BUSINESS"] = validate_business(_ROOT_BUSINESS)
-    run()
+    if read_only:
+        run(read_only=True)
+    else:
+        run()

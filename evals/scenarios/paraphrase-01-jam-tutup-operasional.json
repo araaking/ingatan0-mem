@@ -1,0 +1,25 @@
+{
+  "id": "paraphrase-01-jam-tutup-operasional",
+  "title": "Paraphrase tanpa kata bersama: jam tutup gerai vs kapan berhenti melayani",
+  "category": "paraphrase",
+  "source": "pattern",
+  "suite": "paraphrase",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "f1",
+      "text": "Gerai utama berhenti melayani pembeli setiap pukul 21.00 WIB.",
+      "keywords": ["gerai", "pukul", "21.00"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "batas akhir operasional malam",
+      "expect_top5": ["f1"]
+    }
+  ]
+}

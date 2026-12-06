@@ -801,3 +801,16 @@ def test_names_from_the_environment_are_not_reported(
     env = {"INGATAN_HOME": str(home), "INGATAN_BUSINESS": "tokoku", "INGATAN_AGENT": "x"}
     resolve_scope(tmp_path, env=env)
     assert capsys.readouterr().err == ""
+
+
+def test_a_wrong_timezone_env_fails_resolve_scope_at_startup(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.errors import ConfigError
+    from ingatan.scope import resolve_scope
+
+    monkeypatch.setenv("INGATAN_BUSINESS", "tokoku")
+    monkeypatch.setenv("INGATAN_AGENT", "claude-code")
+    monkeypatch.setenv("INGATAN_TIMEZONE", "Asia/Jakrta")
+    with pytest.raises(ConfigError, match="INGATAN_TIMEZONE: Unknown timezone"):
+        resolve_scope()

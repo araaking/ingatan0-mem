@@ -14,6 +14,7 @@ from ingatan.cli import (  # noqa: F401  (importing registers every command)
     cmd_audit,
     cmd_backup,
     cmd_conflicts,
+    cmd_consolidate,
     cmd_ingest,
     cmd_memory,
     cmd_proposals,

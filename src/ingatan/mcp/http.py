@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import os
 import sqlite3
 import sys
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,10 +38,10 @@ from ingatan.scope import (
     open_context,
     open_context_with_retry,
 )
-from ingatan.search import clear_caches, drop_connection_caches, unload_local_models
+from ingatan.search import RecallLedger, clear_caches, drop_connection_caches, unload_local_models
 from ingatan.search import embed as embed_store
 from ingatan.search.local import limit_math_threads
-from ingatan.tokens import TokenStore
+from ingatan.tokens import TokenStore, hash_token
 
 __all__ = ["DEFAULT_HOST", "DEFAULT_PORT", "HTTPApp", "build_app", "is_loopback", "run_http"]
 
@@ -67,6 +69,26 @@ ASGIScope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
+ScopeKey = tuple[str, str] | tuple[str, str, bool]
+
+
+_CURRENT_LEDGER: contextvars.ContextVar[RecallLedger | None] = contextvars.ContextVar(
+    "ingatan_http_ledger", default=None
+)
+MAX_HTTP_LEDGERS = 512
+
+
+def _session_header(scope: ASGIScope) -> str:
+    for name, value in scope.get("headers", ()):
+        if name in (b"mcp-session-id", b"x-ingatan-session"):
+            text = value.decode("latin-1").strip()
+            if text:
+                return text[:128]
+    return ""
+
+
+def _scope_key(business: str, agent: str, read_only: bool) -> ScopeKey:
+    return (business, agent, True) if read_only else (business, agent)
 
 
 def is_loopback(host: str) -> bool:
@@ -149,12 +171,14 @@ class HTTPApp:
     OPEN_ATTEMPTS: int = 40
     OPEN_DELAY_SECONDS: float = 0.25
 
-    def __init__(self, home: Path) -> None:
+    def __init__(self, home: Path, *, read_only: bool = False) -> None:
         self.home = home
+        self.read_only = bool(read_only)
         self.tokens = TokenStore(home)
-        self._servers: dict[tuple[str, str], _ScopeServer] = {}
+        self._servers: dict[ScopeKey, _ScopeServer] = {}
         self._closing: dict[int, _ScopeServer] = {}
-        self._scope_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._scope_locks: dict[ScopeKey, asyncio.Lock] = {}
+        self._session_ledgers: OrderedDict[tuple[str, str], RecallLedger] = OrderedDict()
         self._lock: asyncio.Lock | None = None
         self._failed_auth: dict[str, list[float]] = {}
         self._last_config_error: str | None = None
@@ -190,6 +214,7 @@ class HTTPApp:
             self._servers.clear()
             self._closing.clear()
             self._scope_locks.clear()
+            self._session_ledgers.clear()
             for server in servers:
                 server.stop.set()
             await asyncio.gather(*(s.task for s in servers), return_exceptions=True)
@@ -233,11 +258,11 @@ class HTTPApp:
             server.stop.set()
             raise
 
-    def _scope_lock(self, key: tuple[str, str]) -> asyncio.Lock:
+    def _scope_lock(self, key: ScopeKey) -> asyncio.Lock:
         return self._scope_locks.setdefault(key, asyncio.Lock())
 
     def _matching_server(
-        self, key: tuple[str, str], scope: Scope, *, acquire: bool
+        self, key: ScopeKey, scope: Scope, *, acquire: bool
     ) -> _ScopeServer | None:
         found = self._servers.get(key)
         if found is None or found.context.scope != scope:
@@ -249,7 +274,7 @@ class HTTPApp:
         return found
 
     async def _get_or_start(self, scope: Scope, *, acquire: bool) -> _ScopeServer:
-        key = (scope.business, scope.agent)
+        key = _scope_key(scope.business, scope.agent, scope.read_only)
         if (found := self._matching_server(key, scope, acquire=acquire)) is not None:
             return found
         lock = self._lock
@@ -325,11 +350,20 @@ class HTTPApp:
             delay=self.OPEN_DELAY_SECONDS,
             opener=open_context,
         )
-        if embed_store.is_enabled(scope.embeddings):
+        if not scope.read_only and embed_store.is_enabled(scope.embeddings):
             backfill.notify(scope)  # catch up on what an earlier run left queued
         stop = asyncio.Event()
         try:
-            mcp_server = build_server(context, remote=True)
+
+            def _http_ledger() -> RecallLedger:
+                current = _CURRENT_LEDGER.get()
+                return current if current is not None else RecallLedger()
+
+            mcp_server = build_server(
+                context,
+                remote=True,
+                ledger_provider=_http_ledger,
+            )
             # Stateless: every request stands alone, which fits per-request token auth and
             # needs no session table. JSON responses: no server-initiated messages exist.
             mcp_server.streamable_http_app(
@@ -430,6 +464,10 @@ class HTTPApp:
             await self._maybe_evict_scopes()
             await _unauthorized(send)
             return
+        if self.read_only and not who.read_only:
+            from dataclasses import replace as _replace
+
+            who = _replace(who, read_only=True)
         self._last_config_error = None
         if self.tokens.signature != self._last_seen_sig:
             self._last_seen_sig = self.tokens.signature
@@ -447,8 +485,28 @@ class HTTPApp:
             await _respond(send, 503, {"error": "service unavailable"})
             return
         try:
-            # The SDK refuses bodies above MAX_BODY_BYTES with 413 before parsing them.
-            await server.manager.handle_request(scope, receive, send)
+            token_sig = hash_token(raw) if raw is not None else ""
+            session_id = _session_header(scope)
+            if session_id:
+                lkey = (token_sig, session_id)
+                ledger = self._session_ledgers.get(lkey)
+                if ledger is None:
+                    ledger = RecallLedger()
+                    self._session_ledgers[lkey] = ledger
+                    while len(self._session_ledgers) > MAX_HTTP_LEDGERS:
+                        self._session_ledgers.popitem(last=False)
+                else:
+                    self._session_ledgers.move_to_end(lkey)
+            else:
+                # Stateless request with no session header gets a fresh empty ledger so
+                # distinct clients never share session state.
+                ledger = RecallLedger()
+            cv_token = _CURRENT_LEDGER.set(ledger)
+            try:
+                # The SDK refuses bodies above MAX_BODY_BYTES with 413 before parsing them.
+                await server.manager.handle_request(scope, receive, send)
+            finally:
+                _CURRENT_LEDGER.reset(cv_token)
         finally:
             self._release_server(server)
 
@@ -503,11 +561,20 @@ class HTTPApp:
         if not self._servers or self._lock is None:
             return
         evicted: list[_ScopeServer] = []
-        evicted_keys: list[tuple[str, str]] = []
+        evicted_keys: list[ScopeKey] = []
         async with self._lock:
             if not self._servers:
                 return
-            active = self.tokens.active_scopes()
+            active_pairs = self.tokens.active_scopes()
+            try:
+                raw_active = self.tokens.active_scope_keys()
+            except ConfigError:
+                return  # a broken config.toml says nothing about which tokens are live
+            active = {
+                _scope_key(b, a, ro or self.read_only)
+                for b, a, ro in raw_active
+                if (b, a) in active_pairs
+            }
             now = time.monotonic()
             self._last_seen_sig = self.tokens.signature
             self._last_evict_at = now
@@ -543,15 +610,17 @@ class HTTPApp:
             raise first_exc
 
 
-def build_app(home: Path) -> HTTPApp:
+def build_app(home: Path, *, read_only: bool = False) -> HTTPApp:
     """The ASGI app for the data folder `home`. Tokens are read from `home/tokens.json`."""
-    return HTTPApp(home)
+    return HTTPApp(home, read_only=read_only)
 
 
 def run_http(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     forwarded_allow_ips: str | list[str] | None = None,
+    *,
+    read_only: bool = False,
 ) -> None:
     """Serve HTTP until interrupted. Refuses to start when no token exists."""
     limit_math_threads()
@@ -580,7 +649,7 @@ def run_http(
         else (env_forwarded or "127.0.0.1,::1")
     )
     config = uvicorn.Config(
-        build_app(home),
+        build_app(home, read_only=read_only),
         host=host,
         port=port,
         log_level="warning",

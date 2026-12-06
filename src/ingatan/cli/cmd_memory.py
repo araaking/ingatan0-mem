@@ -15,7 +15,7 @@ from typing import Annotated, Any
 import typer
 
 from ingatan import brief as brief_store
-from ingatan import facts
+from ingatan import facts, search, timeutil
 from ingatan.cli._shared import (
     AgentOption,
     BusinessOption,
@@ -73,6 +73,14 @@ def remember(
         list[str] | None,
         typer.Option("--part-of", help="Fact id of the whole it belongs to; repeatable."),
     ] = None,
+    derived_from: Annotated[
+        list[str] | None,
+        typer.Option("--derived-from", help="Source fact id this was inferred from; repeatable."),
+    ] = None,
+    slot: Annotated[
+        str | None,
+        typer.Option("--slot", help="Optional exact slot key ([a-z0-9:_-], <=80 chars)."),
+    ] = None,
     dedup: Annotated[
         bool,
         typer.Option(
@@ -100,13 +108,18 @@ def remember(
             review_after=review_after,
             related_to=related_to,
             part_of=part_of,
+            derived_from=derived_from,
+            slot=slot,
             dedup=dedup,
             check_conflicts=check_conflicts,
             source={"session": "cli"},
         )
     typer.echo(one_line(result.message))
     for item in result.similar:
-        typer.echo(f"  similar: {item['id']} ({item['status']}) {shorten(item['text'], 120)}")
+        reason = f", {item['reason']}" if item.get("reason") else ""
+        typer.echo(
+            f"  similar: {item['id']} ({item['status']}{reason}) {shorten(item['text'], 120)}"
+        )
     if result.fact_id is None and result.proposal_id is None:
         raise typer.Exit(1)  # refused: the statement was retracted
 
@@ -176,6 +189,9 @@ def brief_command(
 @app.command()
 @cli_command
 def status(
+    usage: Annotated[
+        bool, typer.Option("--usage", help="Include hot/warm/cold recall usage breakdown.")
+    ] = False,
     json_out: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
@@ -183,8 +199,12 @@ def status(
     """Count what memory holds for this business and agent."""
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         report = facts.memory_status(ctx)
+        bands = facts.usage_bands(ctx) if usage else None
     if json_out:
-        typer.echo(json.dumps(dataclasses.asdict(report), sort_keys=True))
+        payload = dataclasses.asdict(report)
+        if bands is not None:
+            payload["usage"] = dataclasses.asdict(bands)
+        typer.echo(json.dumps(payload, sort_keys=True))
         return
     open_total = sum(report.facts.values())
     typer.echo(safe(f"Business {report.business}, agent {report.agent}"))
@@ -192,6 +212,8 @@ def status(
         f"Open facts: {open_total} (agent {report.facts.get('agent', 0)}, business "
         f"{report.facts.get('business', 0)}, global {report.facts.get('global', 0)})"
     )
+    if bands is not None:
+        typer.echo(f"Usage bands: hot {bands.hot}, warm {bands.warm}, cold {bands.cold}")
     typer.echo(f"Closed facts: {report.closed}  retracted: {report.retracted}")
     typer.echo(f"Past their review date: {report.overdue}")
     typer.echo(f"Open conflicts: {report.open_conflicts}")
@@ -277,22 +299,27 @@ def review(
     list_only: Annotated[
         bool, typer.Option("--list", help="Only list them; change nothing.")
     ] = False,
+    cold: Annotated[
+        bool,
+        typer.Option("--cold", help="Review cold facts (never recalled or unused for 60+ days)."),
+    ] = False,
     limit: Annotated[int, typer.Option(help="At most this many facts.")] = 50,
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
-    """Walk through the facts past their review date: confirm, update, retract or skip."""
+    """Walk through facts past their review date (or `--cold`): confirm, update, retract or skip."""
     if limit < 1:
         raise ValidationError("--limit must be at least 1.")
     with open_ctx(business=business, agent=agent) as ctx:
-        due = facts.overdue_facts(ctx, limit=limit)
+        due = facts.cold_facts(ctx, limit=limit) if cold else facts.overdue_facts(ctx, limit=limit)
         if not due:
-            typer.echo("No fact is past its review date.")
+            typer.echo("No cold facts found." if cold else "No fact is past its review date.")
             return
+        label = "cold" if cold else "due"
         if list_only or not is_interactive():
             for fact in due:
                 typer.echo(
-                    f"{fact.id}\t{fact.tier}\tdue {fact.review_after[:10]}\t"
+                    f"{fact.id}\t{fact.tier}\t{label} {fact.review_after[:10]}\t"
                     f"{shorten(fact.text, 120)}"
                 )
             if not list_only:
@@ -303,14 +330,92 @@ def review(
                 )
             return
         user_ctx = as_user(ctx)
-        typer.echo(f"{len(due)} fact(s) past their review date. {REVIEW_MENU}.")
+        heading = "cold fact(s)" if cold else "fact(s) past their review date"
+        typer.echo(f"{len(due)} {heading}. {REVIEW_MENU}.")
         for position, fact in enumerate(due, start=1):
             typer.echo("")
-            typer.echo(
-                f"[{position}/{len(due)}] {fact.id}  [{fact.tier}]  due {fact.review_after[:10]}"
-            )
+            due_date = fact.review_after[:10]
+            typer.echo(f"[{position}/{len(due)}] {fact.id}  [{fact.tier}]  {label} {due_date}")
             typer.echo(f"    {safe(fact.text)}")
             if not _review_one(user_ctx, fact):
                 typer.echo("Stopped. Every answer so far is saved and can be undone.")
                 return
     typer.echo("Done. `ingatan log` lists what changed; `ingatan undo ID` takes it back.")
+
+
+@app.command("gaps")
+@cli_command
+def gaps_command(
+    clear: Annotated[
+        bool, typer.Option("--clear", help="Empty the recorded recall misses.")
+    ] = False,
+    limit: Annotated[int, typer.Option("--limit", min=1, help="Maximum entries to show.")] = 50,
+    business: BusinessOption = None,
+    agent: AgentOption = None,
+) -> None:
+    """List queries that returned nothing (opt-in `[stats] record_misses = true`), or clear them."""
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
+        if clear:
+            removed = facts.clear_gaps(ctx)
+            typer.echo(f"Cleared {removed} recorded recall miss(es).")
+            return
+        items = facts.list_gaps(ctx, limit=limit)
+        if not items:
+            note = (
+                "No recall misses recorded."
+                if ctx.scope.record_misses
+                else "No recall misses recorded (set `[stats] record_misses = true` to log them)."
+            )
+            typer.echo(note)
+            return
+        for item in items:
+            typer.echo(f"{item.count}\t{item.last_at[:10]}\t{safe(item.words)}")
+
+
+@app.command("slots")
+@cli_command
+def slots_command(
+    business: BusinessOption = None,
+    agent: AgentOption = None,
+) -> None:
+    """List slot keys that currently hold more than one open fact."""
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
+        now = timeutil.iso(timeutil.now())
+        grouped: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for conn in ctx.connections():
+            rows = conn.execute(
+                f"SELECT id, tier, slot, text FROM facts "
+                f"WHERE slot IS NOT NULL AND {search.is_valid_sql()} AND {ctx.visible_sql(conn)} "
+                "ORDER BY tier, slot, valid_from DESC, seq DESC",
+                {"now": now, **ctx.params},
+            ).fetchall()
+            for r in rows:
+                grouped.setdefault((str(r["tier"]), str(r["slot"])), []).append(
+                    (str(r["id"]), str(r["text"]))
+                )
+        multi = [(k, items) for k, items in sorted(grouped.items()) if len(items) > 1]
+        if not multi:
+            typer.echo("No slot has more than one open fact.")
+            return
+        for (tier, slot_name), items in multi:
+            typer.echo(f"{slot_name} [{tier}] ({len(items)} open facts):")
+            for fid, text in items:
+                typer.echo(f"  {fid}\t{shorten(text, 120)}")
+
+
+@app.command("rate")
+@cli_command
+def rate_command(
+    fact_id: Annotated[str, typer.Argument(help="Id of the fact to rate.")],
+    outcome: Annotated[str, typer.Argument(help="'helpful' or 'misleading'.")],
+    reason: Annotated[str, typer.Option("--reason", "-r", help="Why it helped or misled.")] = "",
+    session: Annotated[
+        str | None, typer.Option("--session", help="Optional session identifier.")
+    ] = None,
+    business: BusinessOption = None,
+    agent: AgentOption = None,
+) -> None:
+    """Rate a recalled fact as helpful or misleading (auditable and undoable)."""
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
+        result = facts.rate(ctx, fact_id, outcome, reason=reason, session=session)
+    typer.echo(one_line(result.message))

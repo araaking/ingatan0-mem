@@ -2,9 +2,37 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import re
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ingatan.errors import ValidationError
+
+_OFFSET_RE = re.compile(r"^(?:UTC)?([+-])(\d{1,2})(?::?(\d{2}))?$", re.IGNORECASE)
+# Fixed-offset fallback when the OS/Python build lacks the `tzdata` package (common on Windows).
+_FIXED_ZONES: dict[str, int] = {
+    "utc": 0,
+    "gmt": 0,
+    "z": 0,
+    "etc/utc": 0,
+    "etc/gmt": 0,
+    "wib": 7 * 60,
+    "wita": 8 * 60,
+    "wit": 9 * 60,
+    "asia/jakarta": 7 * 60,
+    "asia/pontianak": 7 * 60,
+    "asia/bangkok": 7 * 60,
+    "asia/ho_chi_minh": 7 * 60,
+    "asia/makassar": 8 * 60,
+    "asia/singapore": 8 * 60,
+    "asia/kuala_lumpur": 8 * 60,
+    "asia/shanghai": 8 * 60,
+    "asia/hong_kong": 8 * 60,
+    "asia/manila": 8 * 60,
+    "asia/jayapura": 9 * 60,
+    "asia/tokyo": 9 * 60,
+    "asia/seoul": 9 * 60,
+}
 
 _frozen: datetime | None = None
 
@@ -49,3 +77,44 @@ def parse(value: str) -> datetime:
 def normalize(value: str) -> str:
     """Turn a date or ISO timestamp into the stored full form."""
     return iso(parse(value))
+
+
+def resolve_timezone(name: str = "") -> tzinfo:
+    """Resolve an IANA name, fixed offset (`+07:00`, `UTC+7`), or machine local zone."""
+    cleaned = (name or "").strip()
+    if not cleaned or cleaned.casefold() == "local":
+        local_tz = datetime.now().astimezone().tzinfo
+        return local_tz if local_tz is not None else timezone.utc
+    if cleaned.casefold() in ("utc", "z", "gmt"):
+        return timezone.utc
+    match = _OFFSET_RE.match(cleaned)
+    if match:
+        sign = 1 if match.group(1) == "+" else -1
+        hours = int(match.group(2))
+        minutes = int(match.group(3) or "0")
+        if hours > 23 or minutes > 59:
+            raise ValidationError(f"Invalid timezone offset '{name}'.")
+        return timezone(timedelta(minutes=sign * (hours * 60 + minutes)))
+    try:
+        return ZoneInfo(cleaned)
+    except ZoneInfoNotFoundError:
+        offset_min = _FIXED_ZONES.get(cleaned.casefold())
+        if offset_min is not None:
+            return timezone(timedelta(minutes=offset_min))
+        raise ValidationError(
+            f"Unknown timezone '{name}'. Check the spelling, or zone data may be missing on "
+            "this machine (Windows has no system zone database). Install the `tzdata` "
+            "package, or use a fixed offset such as +07:00."
+        ) from None
+    except (ValueError, OSError):  # malformed keys: an absolute path, a directory such as "Asia"
+        raise ValidationError(
+            f"Unknown timezone '{name}'. Use an IANA name (e.g. Asia/Jakarta, UTC) "
+            "or a fixed offset such as +07:00."
+        ) from None
+
+
+def local_day_bounds_utc(start_day: date, end_day: date, tz: tzinfo) -> tuple[str, str]:
+    """Convert inclusive local calendar dates `[start_day, end_day]` into UTC ISO bounds."""
+    start_dt = datetime.combine(start_day, time(0, 0, 0), tzinfo=tz)
+    end_dt = datetime.combine(end_day, time(23, 59, 59), tzinfo=tz)
+    return iso(start_dt), iso(end_dt)

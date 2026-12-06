@@ -1,0 +1,36 @@
+{
+  "id": "temporal-01-bulan-lalu",
+  "title": "Frasa tanggal 'bulan lalu' mengangkat fakta bulan lalu ke urutan pertama tanpa menyembunyikan hasil kata lain",
+  "category": "temporal",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "nov",
+      "text": "Rapat operasional November menyepakati jadwal kirim ekspedisi jam 16.00.",
+      "keywords": ["rapat", "operasional", "jadwal", "kirim"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    { "op": "advance_days", "days": 32 },
+    {
+      "op": "remember",
+      "key": "dec",
+      "text": "Rapat operasional Desember menyepakati target pengiriman maksimal H+2.",
+      "keywords": ["rapat", "operasional", "target", "pengiriman"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    { "op": "advance_days", "days": 32 },
+    {
+      "op": "recall",
+      "query": "rapat operasional bulan lalu",
+      "limit": 5,
+      "expect_first": "dec",
+      "expect_top5": ["dec", "nov"]
+    }
+  ]
+}

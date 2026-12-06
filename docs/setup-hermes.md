@@ -137,16 +137,21 @@ episodes, the server's `brief` and `remember(..., episode=<id>)` read and close 
 The provider adds no tools — the eight tools come from the MCP server,
 so Ingatan stays usable from any MCP client, not only Hermes:
 
-- `sync_turn(user_content, assistant_content, ...)`: records one episode (redacted, cut at
-  2000 characters each). `messages` is never read, so no tool output is stored. Skipped when
-  `initialize` said `agent_context` is `subagent`, `cron` or `flush`. Hermes already runs this
-  hook on its own worker, so the write happens inline.
-- `system_prompt_block()`: the brief, built once per session (static text; recalled context
-  goes through `prefetch`). Subagent, cron and resumed
-  sessions get the brief without the "episodes to digest" section.
+- `sync_turn(user_content, assistant_content, ...)`: strips balanced `<private>...</private>`,
+  `<ingatan-context>...</ingatan-context>`, and `<system-reminder>...</system-reminder>` blocks
+  from both user and assistant text before redaction and storage (and skips turns whose user
+  text is empty after stripping), then records one episode (redacted, cut at 2000 characters
+  each). `messages` is never read, so no tool output is stored. Skipped when `initialize` said
+  `agent_context` is `subagent`, `cron` or `flush`. Hermes already runs this hook on its own
+  worker, so the write happens inline.
+- `system_prompt_block()`: the brief, wrapped in `<ingatan-context>...</ingatan-context>` so
+  replies quoting it are never captured back as episodes, built once per session (static text;
+  recalled context goes through `prefetch`). Subagent, cron and resumed sessions get the brief
+  without the "episodes to digest" section.
 - `prefetch(query)` / `queue_prefetch(query)`: per-turn recall (limit 3, no notes, no usage
-  touch), skipped for empty, slash commands and bare greetings. `queue_prefetch` warms the
-  cache for the next turn on a `spawn_context_thread` background thread.
+  touch), also wrapped in `<ingatan-context>...</ingatan-context>`, skipped for empty, slash
+  commands and bare greetings. `queue_prefetch` warms the cache for the next turn on a
+  `spawn_context_thread` background thread.
 - `on_memory_write(action, target, content, ...)`: mirrors a built-in write into Ingatan —
   `memory` to the business tier, `user` to the global tier (`add`/`replace` remember the new
   entry; `remove` is not mirrored because Ingatan forgets by fact id only).

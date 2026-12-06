@@ -107,6 +107,16 @@ def _locate(ctx: Context, log_id: int) -> tuple[sqlite3.Connection, audit.LogEnt
     raise NotFoundError(f"No log entry {log_id}.")
 
 
+def can_undo_op(op: str) -> bool:
+    """Whether entries of this op have an undo handler (a propose or forget never do)."""
+    return op in _HANDLERS
+
+
+def undone_by(ctx: Context, log_id: int) -> int | None:
+    """Id of the `undo` entry that reversed `log_id`, or None."""
+    return _undone_by(ctx, log_id)
+
+
 def _undone_by(ctx: Context, log_id: int) -> int | None:
     for conn in ctx.connections():
         row = conn.execute(
@@ -218,6 +228,24 @@ def _resolve_pairs(ctx: Context, fact_id: str, now: str) -> list[int]:
             (now, pair_id),
         )
     return ids
+
+
+def _clear_derived_marks(ctx: Context, marked_ids: Any, stamp: Any) -> list[str]:
+    """Clear `sources_changed_at` on derived dependants stamped by the entry being undone."""
+    if not isinstance(marked_ids, list) or not stamp:
+        return []
+    cleared: list[str] = []
+    for dep_id in marked_ids:
+        for conn in ctx.connections():
+            cur = conn.execute(
+                "UPDATE facts SET sources_changed_at = NULL "
+                "WHERE id = ? AND sources_changed_at = ?",
+                (str(dep_id), str(stamp)),
+            )
+            if cur.rowcount:
+                cleared.append(str(dep_id))
+                break
+    return cleared
 
 
 def _reopen_pairs(ctx: Context, pair_ids: Any, resolution: str) -> list[int]:
@@ -380,6 +408,7 @@ def _undo_supersede(
         (before.get("valid_to"), before.get("superseded_by"), pending_mark, row["id"]),
     )
     reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "supersede")
+    cleared_derived = _clear_derived_marks(ctx, after.get("marked_derived"), after.get("valid_to"))
     undo_before: dict[str, Any] = {
         "valid_to": row["valid_to"],
         "superseded_by": row["superseded_by"],
@@ -389,6 +418,8 @@ def _undo_supersede(
         "superseded_by": before.get("superseded_by"),
         "reopened_conflicts": reopened,
     }
+    if cleared_derived:
+        undo_after["cleared_derived"] = cleared_derived
     if pending_mark != row["pending_proposal"]:
         undo_before["pending_proposal"] = row["pending_proposal"]
         undo_after["pending_proposal"] = pending_mark
@@ -465,6 +496,11 @@ def _undo_confirm(
         "UPDATE facts SET review_after = ?, pending_proposal = ? WHERE id = ?",
         (before.get("review_after"), pending_mark, row["id"]),
     )
+    if "sources_changed_at" in before:
+        conn.execute(
+            "UPDATE facts SET sources_changed_at = ? WHERE id = ?",
+            (before["sources_changed_at"], row["id"]),
+        )
     undo_before: dict[str, Any] = {
         "review_after": row["review_after"],
         "pending_proposal": row["pending_proposal"],
@@ -624,6 +660,9 @@ def _undo_retract(
         (before.get("valid_to"), mark, row["id"]),
     )
     reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "retract")
+    cleared_derived = _clear_derived_marks(
+        ctx, after.get("marked_derived"), after.get("retracted_at")
+    )
     undo_before: dict[str, Any] = {
         "valid_to": row["valid_to"],
         "retracted_at": row["retracted_at"],
@@ -635,12 +674,29 @@ def _undo_retract(
         "retract_reason": None,
         "reopened_conflicts": reopened,
     }
+    if cleared_derived:
+        undo_after["cleared_derived"] = cleared_derived
     if proposal_id:
         undo_before["proposal_status"] = "approved"
         undo_after["proposal_id"] = proposal_id
         undo_after["proposal_status"] = "pending"
         undo_after["pending_proposal"] = mark
     return undo_before, undo_after
+
+
+def _undo_rate(
+    ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    fb_id = after.get("feedback_id")
+    if fb_id is None:
+        raise ValidationError(f"Log entry {entry.id} has no feedback_id to remove.")
+    cur = conn.execute("DELETE FROM fact_feedback WHERE id = ?", (int(fb_id),))
+    if cur.rowcount == 0:
+        raise ValidationError(f"Feedback #{fb_id} is already gone, so it cannot be undone.")
+    return (
+        {"feedback_id": int(fb_id), "outcome": after.get("outcome")},
+        {"removed_feedback_id": int(fb_id)},
+    )
 
 
 _HANDLERS: dict[str, Handler] = {
@@ -653,4 +709,5 @@ _HANDLERS: dict[str, Handler] = {
     "unlink": _undo_unlink,
     "pin": _undo_pin,
     "retract": _undo_retract,
+    "rate": _undo_rate,
 }

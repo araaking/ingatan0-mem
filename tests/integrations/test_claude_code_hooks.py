@@ -515,8 +515,10 @@ def test_session_start_prints_valid_hook_json_with_the_brief(
     assert (code, err) == (0, "")
     data = json.loads(out)  # exactly one JSON object and nothing else
     assert data["hookSpecificOutput"]["hookEventName"] == "SessionStart"
-    assert data["hookSpecificOutput"]["additionalContext"].startswith("# Ingatan brief")
-    assert "Rp 18.000 — ✓" in data["hookSpecificOutput"]["additionalContext"]
+    ctx_text = data["hookSpecificOutput"]["additionalContext"]
+    assert ctx_text.startswith("<ingatan-context>\n# Ingatan brief")
+    assert ctx_text.endswith("\n</ingatan-context>")
+    assert "Rp 18.000 — ✓" in ctx_text
     assert seen == [{"agent": "claude-code", "offer_episodes": True}]
 
 
@@ -551,7 +553,9 @@ def test_session_start_offers_episodes_only_for_new_sessions(
     code, out, _ = call(monkeypatch, capsys, "session-start", payload)
     assert code == 0
     assert flags == [offers]
-    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "brief"
+    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == (
+        "<ingatan-context>\nbrief\n</ingatan-context>"
+    )
 
 
 def test_session_start_with_a_failing_brief_prints_nothing(
@@ -578,7 +582,9 @@ def test_session_start_ignores_stray_prints(
     monkeypatch.setattr("ingatan.brief.build", noisy, raising=False)
     _, out, _ = call(monkeypatch, capsys, "session-start", {"cwd": str(project)})
     assert "stray" not in out
-    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "brief"
+    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == (
+        "<ingatan-context>\nbrief\n</ingatan-context>"
+    )
 
 
 def test_session_start_with_the_real_brief_when_it_exists(

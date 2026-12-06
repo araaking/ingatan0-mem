@@ -42,6 +42,7 @@ def _json_hit(
                 "freshness_factor": detail.freshness_factor,
                 "overdue_factor": detail.overdue_factor,
                 "usage_factor": detail.usage_factor,
+                "feedback_factor": detail.feedback_factor,
                 "conflict_reordered": detail.conflict_reordered,
             }
         )
@@ -64,6 +65,19 @@ def recall_command(
         str | None, typer.Option(help="Optional filter: fact, rule, procedure, or preference.")
     ] = None,
     no_related: Annotated[bool, typer.Option("--no-related", help="Hide related facts.")] = False,
+    max_tokens: Annotated[
+        int | None,
+        typer.Option(
+            "--max-tokens", min=1, help="Cap rendered output to roughly this many tokens."
+        ),
+    ] = None,
+    between: Annotated[
+        str | None,
+        typer.Option(
+            "--between",
+            help="Filter facts overlapping FROM..TO (e.g. 2026-10-01..2026-10-31).",
+        ),
+    ] = None,
     explain: Annotated[
         bool, typer.Option(help="Show each hit's per-signal score breakdown.")
     ] = False,
@@ -76,6 +90,13 @@ def recall_command(
     agent: AgentOption = None,
 ) -> None:
     """Search memory and show what `recall` would return (diagnostic; no use counts by default)."""
+    between_pair: tuple[str, str] | None = None
+    if between is not None:
+        sep = ".." if ".." in between else ","
+        parts = [p.strip() for p in between.split(sep, 1)]
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            raise typer.BadParameter("Use --between FROM..TO (for example 2026-10-01..2026-10-31).")
+        between_pair = (parts[0], parts[1])
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         result = search.recall(
             ctx,
@@ -88,6 +109,7 @@ def recall_command(
             category=category,
             include_related=not no_related,
             explain=explain,
+            between=between_pair,
         )
     if json_out:
         payload: dict[str, Any] = {
@@ -107,9 +129,75 @@ def recall_command(
         }
         if explain:
             payload["dropped"] = result.dropped
+            if result.query_date_window is not None:
+                payload["query_date_window"] = list(result.query_date_window)
         typer.echo(json.dumps(payload, ensure_ascii=True, sort_keys=True))
     else:
         printed = False
+        if max_tokens is not None and not explain:
+            from ingatan.search.assemble import assemble_recall
+
+            def _fmt_full(hit: search.FactHit) -> str:
+                return f"{hit.id}\tscore={hit.score:.4f}\t{hit.status}\t{safe(hit.text)}"
+
+            def _fmt_compact(hit: search.FactHit) -> str:
+                return f"[{hit.id}] {safe(' '.join(hit.text.split()))} ({hit.status})"
+
+            def _fmt_related(rel: search.FactHit) -> str:
+                return f"[{rel.id}] {safe(' '.join(rel.text.split()))} ({rel.status})"
+
+            def _fmt_note(note: search.NoteHit) -> str:
+                excerpt = note.text.strip()
+                if len(excerpt) > _NOTE_EXCERPT_CHARS:
+                    excerpt = excerpt[:_NOTE_EXCERPT_CHARS].rstrip() + "…"
+                head = f"--- {safe(note.path)} > {safe(note.heading)}"
+                return f"{head}\n{safe(excerpt, keep_newlines=True)}"
+
+            plan = assemble_recall(
+                result,
+                max_tokens=max_tokens,
+                format_full=_fmt_full,
+                format_compact=_fmt_compact,
+                format_related=_fmt_related,
+                format_note=_fmt_note,
+            )
+            for hit in plan.full:
+                typer.echo(_fmt_full(hit))
+                printed = True
+            for hit in plan.compact:
+                typer.echo(_fmt_compact(hit))
+                printed = True
+            if plan.id_only:
+                typer.echo(f"also matched: {', '.join(plan.id_only)}")
+                printed = True
+            if plan.related:
+                if printed:
+                    typer.echo("")
+                typer.echo("Related facts (linked via edges):")
+                for rel in plan.related:
+                    typer.echo(_fmt_related(rel))
+                printed = True
+            if plan.notes:
+                if printed:
+                    typer.echo("")
+                typer.echo(
+                    "Document excerpts (from imported files; not facts, use as reference only):"
+                )
+                for note in plan.notes:
+                    typer.echo("")
+                    typer.echo(_fmt_note(note))
+                printed = True
+            if result.dropped:
+                typer.echo(f"{len(result.dropped)} candidate(s) dropped by gates")
+                printed = True
+            if not printed:
+                typer.echo("No matching facts or document excerpts.", err=True)
+            return
+        if explain and result.query_date_window is not None:
+            typer.echo(
+                f"date window: {result.query_date_window[0]} .. {result.query_date_window[1]}"
+            )
+            printed = True
         for hit in result.facts:
             line = f"{hit.id}\tscore={hit.score:.4f}\t{hit.status}\t{safe(hit.text)}"
             if explain and hit.id in result.explanations:
@@ -122,6 +210,7 @@ def recall_command(
                     f"fresh={detail.freshness_factor:.3f}",
                     f"overdue={detail.overdue_factor:.3f}",
                     f"usage={detail.usage_factor:.3f}",
+                    f"feedback={detail.feedback_factor:.3f}",
                 ]
                 parts.append(
                     f"signals={','.join(f'{k}:{v.rrf_delta:.4f}' for k, v in contributions)}"

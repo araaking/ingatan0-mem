@@ -139,22 +139,44 @@ def extract(
 @app.command()
 @cli_command
 def ingest(
-    paths: Annotated[list[Path], typer.Argument(help="One or more Markdown files or folders.")],
+    paths: Annotated[
+        list[Path] | None, typer.Argument(help="One or more Markdown files or folders.")
+    ] = None,
+    claude_memory: Annotated[
+        bool,
+        typer.Option(
+            "--claude-memory",
+            help="Import Markdown files from Claude Code's memory folder for the current project.",
+        ),
+    ] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
     """Read Markdown documents into searchable notes.
 
     Links to files outside a folder are not followed. One run writes at most 1,000
-    changed files per path given; run it again to go on with the rest.
+    changed files per path given; run it again to go on with the rest. Pass
+    `--claude-memory` to import Claude Code's project memory files (64 KiB cap per file).
     """
-    missing = [str(path) for path in paths if not path.exists()]
+    target_paths = list(paths or [])
+    if not target_paths and not claude_memory:
+        raise ValidationError("Pass one or more Markdown paths, or --claude-memory.")
+    missing = [str(path) for path in target_paths if not path.exists()]
     if missing:
         raise NotFoundError(f"No such file or folder: {', '.join(missing)}")
     files = created = replaced = not_read = 0
     skipped: list[ingest_store.Skipped] = []
     with open_ctx(business=business, agent=agent) as ctx:
-        for path in dict.fromkeys(paths):
+        if claude_memory:
+            from ingatan.ingest.claude_memory import ingest_claude_memory
+
+            report = ingest_claude_memory(ctx)
+            files += report.files
+            created += report.created
+            replaced += report.replaced
+            not_read += report.not_read
+            skipped.extend(report.skipped)
+        for path in dict.fromkeys(target_paths):
             report = ingest_store.ingest_path(ctx, path)
             files += report.files
             created += report.created
@@ -233,6 +255,9 @@ class _ImportRecord:
     closed_non_retracted: bool
     related_to: list[str]
     part_of: list[str]
+    derived_from: list[str]
+    basis: str | None = None
+    slot: str | None = None
 
     @property
     def is_retracted(self) -> bool:
@@ -348,7 +373,7 @@ def _validate_import_records(
         entities = _record_list(rec, "entities", idx)
         has_export_id = isinstance(rec.get("id"), str) and bool(str(rec.get("id")).strip())
         relations: dict[str, list[str]] = {}
-        for rel_label in ("related_to", "part_of"):
+        for rel_label in ("related_to", "part_of", "derived_from"):
             rel_val = rec.get(rel_label)
             relations[rel_label] = []
             if rel_val is None:
@@ -428,6 +453,15 @@ def _validate_import_records(
         )
         raw_id = rec.get("id")
         export_id = str(raw_id).strip() if isinstance(raw_id, str) and raw_id.strip() else None
+        raw_basis = rec.get("basis")
+        if raw_basis is not None and raw_basis not in ("stated", "inferred"):
+            raise ValidationError(f"Record #{idx}: unknown `basis` '{raw_basis}'.")
+        raw_slot = rec.get("slot")
+        if raw_slot is not None and not isinstance(raw_slot, str):
+            raise ValidationError(f"Record #{idx}: `slot` must be a string.")
+        from ingatan.facts.create import validate_slot as _validate_slot
+
+        validated_slot = _validate_slot(raw_slot) if raw_slot is not None else None
         prepared.append(
             _ImportRecord(
                 index=idx,
@@ -451,6 +485,9 @@ def _validate_import_records(
                 closed_non_retracted=closed_non_retracted,
                 related_to=relations["related_to"],
                 part_of=relations["part_of"],
+                derived_from=relations["derived_from"],
+                basis=str(raw_basis) if raw_basis is not None else None,
+                slot=validated_slot,
             )
         )
     return prepared
@@ -840,15 +877,21 @@ def import_facts(
                                 for relation, tids in (
                                     ("related_to", rec.related_to),
                                     ("part_of", rec.part_of),
+                                    ("derived_from", rec.derived_from),
                                 )
                                 for tid in tids
                             )
                         continue
-                    immediate_links: dict[str, list[str]] = {"related_to": [], "part_of": []}
+                    immediate_links: dict[str, list[str]] = {
+                        "related_to": [],
+                        "part_of": [],
+                        "derived_from": [],
+                    }
                     deferred_rec_links: list[tuple[str, str]] = []
                     for relation, tids in (
                         ("related_to", rec.related_to),
                         ("part_of", rec.part_of),
+                        ("derived_from", rec.derived_from),
                     ):
                         for tid in tids:
                             mapped = new_ids.get(tid)
@@ -882,6 +925,9 @@ def import_facts(
                         check_conflicts=check_conflicts and not scan,
                         related_to=immediate_links["related_to"],
                         part_of=immediate_links["part_of"],
+                        derived_from=immediate_links["derived_from"],
+                        basis=rec.basis,
+                        slot=rec.slot,
                         dedup=rec.dedup,
                     )
                 except Exception as exc:

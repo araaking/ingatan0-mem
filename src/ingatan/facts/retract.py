@@ -22,7 +22,14 @@ from typing import Any
 from ingatan import audit, timeutil
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
-from ingatan.facts._util import clean_text, is_closed, now_iso, reload_open, resolve_conflicts
+from ingatan.facts._util import (
+    clean_text,
+    is_closed,
+    mark_derived_sources_changed,
+    now_iso,
+    reload_open,
+    resolve_conflicts,
+)
 from ingatan.facts.change import MAX_REASON_CHARS
 from ingatan.facts.create import insert_proposal, same_text_rows
 from ingatan.scope import Context, find_fact
@@ -89,8 +96,11 @@ def retract(
         )
     if row["tier"] != "agent" and ctx.scope.require_approval and not by_user:
         return _queue_retraction(ctx, conn, fact_id, clean_reason)
+    visible_derived: list[str] = []
     with transaction(ctx.business), transaction(conn):
-        apply_retraction(ctx, conn, fact_id, clean_reason, retracted_at=resolved_at)
+        apply_retraction(
+            ctx, conn, fact_id, clean_reason, retracted_at=resolved_at, _derived_out=visible_derived
+        )
         # Same words under other entity tags are other rows: they stay open, but the caller
         # is told, since the statement is now refused by `remember` while they still read
         # as valid.
@@ -108,6 +118,8 @@ def retract(
         f"Retracted {fact_id}. It is closed, and remembering the same statement again is "
         "refused. The user can take this back with `ingatan undo`."
     )
+    if visible_derived:
+        message += f" Derived fact(s) marked 'check first': {', '.join(visible_derived)}."
     if siblings:
         message += (
             f" {len(siblings)} other open fact(s) state the same: {', '.join(siblings)}. "
@@ -124,6 +136,7 @@ def apply_retraction(
     *,
     proposal_id: str | None = None,
     retracted_at: str | None = None,
+    _derived_out: list[str] | None = None,
 ) -> int:
     """Close the fact as retracted, resolve its open pairs and write the `retract` entry.
 
@@ -144,6 +157,9 @@ def apply_retraction(
         (ts, ts, reason, new_mark, fact_id),
     )
     resolved = resolve_conflicts(ctx, fact_id, "retract")
+    marked_derived, visible_derived = mark_derived_sources_changed(ctx, fact_id, ts)
+    if _derived_out is not None:
+        _derived_out.extend(visible_derived)
     after: dict[str, Any] = {
         "valid_to": ts,
         "retracted_at": ts,
@@ -151,11 +167,14 @@ def apply_retraction(
         "pending_proposal": new_mark,
         "resolved_conflicts": resolved,
     }
+    if marked_derived:
+        after["marked_derived"] = marked_derived
     if proposal_id is not None:
         after["proposal_id"] = proposal_id
     return audit.write(
         conn,
         agent=ctx.scope.agent,
+        **audit.pass_kwargs(ctx),
         op="retract",
         fact_id=fact_id,
         tier=str(row["tier"]),
