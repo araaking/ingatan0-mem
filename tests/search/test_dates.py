@@ -214,7 +214,9 @@ def test_date_mention_is_a_calendar_date_whatever_the_zone(ingatan_home: Path) -
         rows = ctx.business.execute("SELECT d_start, d_end FROM fact_dates").fetchall()
         assert [(x["d_start"], x["d_end"]) for x in rows] == [("2026-07-13", "2026-07-13")]
 
-    for zone in ("America/Los_Angeles", "Asia/Tokyo", "UTC"):
+    # A fixed offset for the zone west of UTC: it resolves on a machine without zone data
+    # (a Windows runner without `tzdata`), where only the names timeutil knows itself work.
+    for zone in ("-08:00", "Asia/Tokyo", "UTC"):
         with open_context(Scope("tokoku", "claude-a", ingatan_home, timezone=zone)) as ctx:
             miss = search.recall(ctx, "peluncuran produk", between=["2026-07-12", "2026-07-12"])
             assert miss.facts == [], zone
