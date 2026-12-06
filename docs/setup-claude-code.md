@@ -8,8 +8,9 @@ Marks used below: **verified** means it was checked against the Claude Code hook
 (https://code.claude.com/docs/en/hooks) or a real hooks file (notes in
 [HOOK_FINDINGS.md](HOOK_FINDINGS.md)). **not verified** means it was not checked, or it is
 standard behaviour that was not tested with Ingatan. The hook commands themselves are
-covered by the test suite; a full Claude Code session running them has not been recorded
-yet, so report anything that behaves differently.
+covered by the test suite, and they were run in real headless Claude Code sessions on
+2026-12-06 (see "Verified" below); an interactive session has not been tested, so report
+anything that behaves differently.
 
 ## 1. Install and give the project a scope
 
@@ -104,7 +105,7 @@ this in `~/.claude/settings.json` (all projects) or `.claude/settings.json` (one
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "ingatan", "args": ["hook", "stop"], "timeout": 30, "async": true }
+          { "type": "command", "command": "ingatan", "args": ["hook", "stop"], "timeout": 30 }
         ]
       }
     ]
@@ -125,6 +126,18 @@ characters each. Tool calls, tool results, thinking and file contents are never 
 `last_assistant_message` is missing, the hook falls back to the last text block of the last
 assistant line of `transcript_path`.
 
+Stop is not installed as a background hook (no `"async": true`). Claude Code ends a headless
+run (`claude -p`) without waiting for a background hook and kills it, so the capture never
+finished there. The cost is that Stop holds up the end of every turn until the capture
+returns: about one second on the Windows test machine (the UserPromptSubmit hook already runs
+before each prompt at about the same cost).
+
+**Coming from 0.1.0:** that version wrote the Stop hook with `"async": true`, and in a
+headless run it captured nothing. Upgrade Ingatan, then run `ingatan hooks install` again
+(with `--user` if you installed it there). It removes `async` from an Ingatan Stop hook that
+has it, says why, and keeps everything else in the file; a second run reports nothing to
+change. A hook of someone else keeps its own settings.
+
 Every hook exits 0 and prints nothing but the output above. A failure (locked database, bad
 input, no brief) is appended to `<data home>/capture-errors.log` and the session goes on.
 A project without `.ingatan.toml` and without the env variables is skipped silently.
@@ -136,13 +149,25 @@ A project without `.ingatan.toml` and without the env variables is skipped silen
 - SessionStart accepts plain stdout or the JSON `hookSpecificOutput.additionalContext` form
   (Ingatan uses the JSON form). Matcher values: `startup`, `resume`, `clear`, `compact`, `fork`.
 - Stop fires once per turn, not on an interrupt. `async: true` runs a hook in the background
-  without enforcing `timeout`. The `command` plus `args` form is used by claude-mem.
+  without enforcing `timeout`, which is why Ingatan does not use it for Stop (see above). The
+  `command` plus `args` form is used by claude-mem.
+- 2026-12-06, real headless sessions (`claude -p`) on Claude Code 2.1.330, Windows 11, hooks
+  written by `ingatan hooks install`, a scratch data folder. With Stop installed as in the
+  guide: three turns (a new session, the same session resumed, another new session) were all
+  captured with the right prompt and the right reply, the pending folder was empty
+  afterwards, the third session's brief listed the two earlier episodes under "Episodes to
+  digest", and `capture-errors.log` had no line. SessionStart injected the brief and the
+  model answered a question from it. With the 0.1.0 package, whose Stop hook was async, two
+  of two turns were not captured and nothing was logged.
 - Exit 0 never blocks; exit 2 does on some events, which is why these hooks never use it.
 - Transcript recipe for the last assistant text (one local transcript).
 
 ### Not verified
 
-- A real Claude Code session end to end: episodes without tool output, brief in context.
+- Not tested: an interactive (non-headless) session, the compact and clear flows, macOS and
+  Linux sessions, and the MCP server started by Claude Code in the same session. In an
+  interactive session the process stays alive between turns, so the old async hook probably
+  finished there, but that was not observed.
 - Stdin encoding of hook processes on Windows. The hooks read bytes and decode UTF-8
   (invalid bytes replaced, a BOM dropped); tests cover this with Indonesian text but not on a
   real Windows hook run.
@@ -152,7 +177,5 @@ A project without `.ingatan.toml` and without the env variables is skipped silen
   such prompts are stored like any other.
 - Where settings files live and how hooks merge across them. If both a user and a project file
   declare the hooks, they may run twice; keep them in one place.
-- `async: true` on Stop: the docs say it is supported, but nobody has measured whether the
-  pending-prompt file of the next turn can be written before a slow Stop has read the old one.
-  With `prompt_id` in both payloads each prompt has its own file, so that cannot mispair; a
-  payload without it pairs per session id, where a rare mispair is possible.
+- A payload without `prompt_id` pairs per session id, where a rare mispair is possible if
+  prompts are queued; with `prompt_id` in both payloads each prompt has its own file.

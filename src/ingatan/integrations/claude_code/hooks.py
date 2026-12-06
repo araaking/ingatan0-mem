@@ -11,6 +11,9 @@ Events:
 Rules (NFR-14): `run` always returns 0 (never 2, which would block), never prints a
 traceback, prints nothing but the intended output, and logs failures to
 `<home>/capture-errors.log`. A hook with no resolvable scope does nothing.
+
+`stop` is installed without `async` (a background hook is killed when a headless run ends), so
+it holds up the end of every turn: keep it short and silent on stdout.
 """
 
 from __future__ import annotations
@@ -123,8 +126,9 @@ def _safe_name(session_id: str) -> str:
 
 def _pending_path(scope: Scope, session_id: str, prompt_id: str = "") -> Path:
     """`pending/<session>.json`, or `pending/<session>.<prompt_id>.json` when the hook
-    payload names the prompt: Stop runs async, so the next prompt can be stored before the
-    Stop of this one has run, and a file of its own is not overwritten by it."""
+    payload names the prompt. The installer no longer runs Stop in the background, but an
+    older install still does, and prompts can be queued: the next prompt can be stored
+    before the Stop of this one has run, and a file of its own is not overwritten by it."""
     name = _safe_name(session_id)
     if prompt_id:
         name = f"{name}.{_safe_name(prompt_id)[:_PROMPT_ID_MAX]}"
@@ -201,9 +205,9 @@ def _drop_older_prompts(own: Path, claimed: Path) -> None:
     A turn that was interrupted never reaches Stop, and its file is no longer overwritten by
     the next prompt, so it would stay for PENDING_MAX_AGE_SECONDS. A newer file is the next
     prompt, waiting for its own Stop: it is never touched. An older file is also kept for
-    ORPHAN_GRACE_SECONDS: Stop hooks are async and can finish out of order (a slow start of
-    Stop 1 while a quick turn 2 has already stopped), so an older file may still have its
-    Stop on the way. `_prune_pending` removes whatever is never claimed.
+    ORPHAN_GRACE_SECONDS: a Stop that runs async (an older install) can finish out of order
+    (a slow start of Stop 1 while a quick turn 2 has already stopped), so an older file may
+    still have its Stop on the way. `_prune_pending` removes whatever is never claimed.
     """
     session = own.name.split(".", 1)[0]
     try:
@@ -228,9 +232,10 @@ def _stop(payload: dict[str, Any], scope: Scope) -> str | None:
     paths = [_pending_path(scope, session_id)]
     if prompt_id:
         paths.insert(0, _pending_path(scope, session_id, prompt_id))
-    # Claim the file with an atomic rename. Stop runs async, so the next prompt can arrive
-    # while this one is still capturing: it then writes a file this Stop neither reads nor
-    # deletes, and a prompt Stop already claimed cannot be overwritten.
+    # Claim the file with an atomic rename. An older install runs Stop async and prompts can
+    # be queued, so the next prompt can arrive while this one is still capturing: it then
+    # writes a file this Stop neither reads nor deletes, and a prompt Stop already claimed
+    # cannot be overwritten.
     claimed: Path | None = None
     for path in paths:
         candidate = path.with_name(f"{path.stem}.{uuid.uuid4().hex}{CLAIMED_SUFFIX}")

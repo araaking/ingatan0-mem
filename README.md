@@ -26,8 +26,8 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 </div>
 
 > [!WARNING]
-> **Early release (0.1.0).** Core MCP stdio usage has been exercised in real sessions; Claude Code hooks, the Hermes memory-provider plugin, and HTTP behind a reverse proxy or private network are not yet verified end to end (a local loopback socket round-trip is tested). Read [Status](#en-status) before you rely on it.<br>
-> **Rilis awal (0.1.0).** Pemakaian inti MCP stdio sudah dijalankan di sesi nyata; hook Claude Code, plugin memory-provider Hermes, dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (putaran socket loopback lokal sudah teruji). Baca [Status](#id-status) sebelum mengandalkannya.
+> **Early release (0.1.0).** Core MCP stdio usage has been exercised in real sessions, and the Claude Code hooks in real headless sessions (known issue in 0.1.0: the turns of a headless run are not captured; fixed on `main`, see Status); the Hermes memory-provider plugin and HTTP behind a reverse proxy or private network are not yet verified end to end (a local loopback socket round-trip is tested). Read [Status](#en-status) before you rely on it.<br>
+> **Rilis awal (0.1.0).** Pemakaian inti MCP stdio sudah dijalankan di sesi nyata, dan hook Claude Code di sesi headless nyata (masalah yang diketahui di 0.1.0: giliran pada run headless tidak ditangkap; sudah diperbaiki di `main`, lihat Status); plugin memory-provider Hermes dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (putaran socket loopback lokal sudah teruji). Baca [Status](#id-status) sebelum mengandalkannya.
 
 ## Architecture · Arsitektur
 
@@ -366,11 +366,11 @@ Eval berisi 67 skenario berbahasa Indonesia (60 berbasis pola + 7 skenario insid
 | Leak rate | 0,0% (0 dari 156 hasil) | 0,0% (0 dari 146 hasil) | 0 |
 | Token per brief | rata-rata 82, maksimum 256 dari 23 brief | rata-rata 76, maksimum 243 dari 22 brief | sekitar 1.000 |
 
-Pemeriksaan kode, dijalankan 2026-12-05 di Windows 11 dengan Python 3.14 (perintahnya ada di [Pengembangan](#id-pengembangan)):
+Pemeriksaan kode, dijalankan 2026-12-06 di Windows 11 dengan Python 3.14 (perintahnya ada di [Pengembangan](#id-pengembangan)):
 
 | Pemeriksaan | Hasil |
 |---|---|
-| Test (`pytest`) | 2.315 lulus, 17 dilewati (5 butuh model embedding lokal; 12 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas) |
+| Test (`pytest`) | 2.324 lulus, 17 dilewati (5 butuh model embedding lokal; 12 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas) |
 | Lint dan format (`ruff check`, `ruff format --check`) | bersih |
 | Type check (`pyright`) | 0 error, 0 peringatan |
 | Eval (`python -m evals`) | 66 lulus, 1 dilewati, 0 gagal; 0 percobaan jaringan |
@@ -429,7 +429,7 @@ Kecepatan di laptop yang sama, `scripts/bench_scale.py` (korpus sintetis 60 kata
 
 Yang **belum** diverifikasi:
 
-- Belum pernah berjalan di sesi Claude Code sungguhan. Hook dan pengaturan MCP ditulis dari dokumentasi Claude Code dan diuji dengan masukan simulasi.
+- Hook Claude Code: terverifikasi di sesi headless nyata (`claude -p`) pada Claude Code 2.1.330 di Windows 11, 2026-12-06: injeksi brief, penangkapan dengan prompt dan balasan yang benar, dan tawaran episode di sesi berikutnya. Masalah yang diketahui di 0.1.0 seperti yang dipublikasikan: hook Stop dipasang sebagai hook latar belakang, yang dimatikan Claude Code saat run headless berakhir, sehingga giliran itu tidak ditangkap. Sudah diperbaiki di `main` dan akan masuk rilis berikutnya. Untuk memperbaiki 0.1.0 secara manual, hapus `"async": true` dari hook Stop di berkas pengaturanmu; setelah rilis berikutnya, jalankan `ingatan hooks install` lagi (dengan `--user` bila kamu memasangnya di sana). Belum diuji: sesi interaktif, alur compact dan clear, sesi macOS dan Linux, dan server MCP yang dijalankan Claude Code di sesi yang sama.
 - Plugin Hermes baru dijalankan oleh satu pengguna di Hermes v0.23.3; dua bug yang ia laporkan sudah diperbaiki (lihat [docs/setup-hermes.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-hermes.md)). Sisanya ditulis dari dokumentasi upstream dan plugin pihak ketiga, dan belum diverifikasi ujung-ke-ujung oleh pengelola.
 - CI (test, lint, type check, eval, dan instalasi wheel di Windows, macOS, Linux) berjalan di GitHub; push terakhir ke `main` hijau. Proteksi branch bisa di-bypass saat push langsung ke `main`, jadi rapor CI bukan penahan otomatis.
 - Mode HTTP di balik reverse proxy/balik jaringan privat (Tailscale, WireGuard) dan oleh klien nyata belum diverifikasi ujung-ke-ujung; putaran MCP lewat socket loopback lokal sudah teruji otomatis.
@@ -826,11 +826,11 @@ The eval contains 67 scenarios in Indonesian (60 pattern-based + 7 anonymized in
 | Leak rate | 0.0% (0 of 156 results) | 0.0% (0 of 146 results) | 0 |
 | Tokens per brief | mean 82, max 256 over 23 briefs | mean 76, max 243 over 22 briefs | about 1,000 |
 
-Code checks, run on 2026-12-05 on Windows 11 with Python 3.14 (the commands are under [Development](#en-development)):
+Code checks, run on 2026-12-06 on Windows 11 with Python 3.14 (the commands are under [Development](#en-development)):
 
 | Check | Result |
 |---|---|
-| Tests (`pytest`) | 2,315 pass, 17 skipped (5 need the local embedding model; 12 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock) |
+| Tests (`pytest`) | 2,324 pass, 17 skipped (5 need the local embedding model; 12 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock) |
 | Lint and format (`ruff check`, `ruff format --check`) | clean |
 | Type check (`pyright`) | 0 errors, 0 warnings |
 | Evals (`python -m evals`) | 66 pass, 1 skipped, 0 fail; 0 network attempts |
@@ -889,7 +889,7 @@ Speed on the same laptop, `scripts/bench_scale.py` (a synthetic 60-word corpus, 
 
 What is **not** verified yet:
 
-- No run inside a real Claude Code session. The hooks and the MCP setup are written from the Claude Code documentation and tested with simulated input.
+- Claude Code hooks: verified in real headless sessions (`claude -p`) on Claude Code 2.1.330 on Windows 11, 2026-12-06: brief injection, capture with the right prompt and reply, and the episode offer in a later session. Known issue in 0.1.0 as published: the Stop hook was installed as a background hook, which Claude Code kills when a headless run ends, so those turns are not captured. It is fixed on `main` and due in the next release. To fix 0.1.0 by hand, delete `"async": true` from the Stop hook in your settings file; after the next release, run `ingatan hooks install` again (with `--user` if you installed it there). Not tested: interactive sessions, the compact and clear flows, macOS and Linux sessions, and the MCP server started by Claude Code in the same session.
 - The Hermes plugin has been run by one user on Hermes v0.23.3; the two bugs they reported are fixed (see [docs/setup-hermes.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-hermes.md)). The rest is written from upstream docs and third-party plugins and has not been verified end to end by the maintainers.
 - CI (tests, lint, type check, evals, and a wheel install on Windows, macOS and Linux) runs on GitHub; recent pushes to `main` are green. Branch protection can be bypassed on direct pushes to `main`, so the CI report is not an automatic gate.
 - HTTP behind a reverse proxy or private network (Tailscale, WireGuard) and via a real client is not yet verified end to end; a local loopback socket round-trip is automated.
