@@ -28,17 +28,15 @@ this roadmap most:
 The numbers in the headings below are the ones the items were first discussed under; the
 table above is the order to build them in.
 
-## Next: features adopted from peer projects
+## Shipped in 0.2.0: features adopted from peer projects
 
-Eighteen features came out of reading the source of fifteen other agent-memory projects:
-capture hygiene, read-only access, provenance of derived facts, date-aware recall, a
-consolidation pass run by the connected agent, and others. Their design, their order and
-the decisions still open are in [FEATURE_PLAN.md](FEATURE_PLAN.md). The work is built and not
-yet released; it ships as one release:
-
-| Release | What it brings |
-|---|---|
-| 0.2.0 | Private blocks are never captured, read-only tokens, a cap on pins, capture health in `doctor`, a harder eval harness and a stateful test of `forget`; `derived_from`, recall within a token budget, date-aware recall, corrections noticed in captured turns, entity-name hints, slot keys; feedback on recalled facts, the consolidation pass, memory-health reports, recall injected per prompt, import of Claude Code's memory files, an invariants page |
+Seventeen features that came out of reading the source of fifteen other agent-memory
+projects shipped together in 0.2.0: capture hygiene, read-only access, provenance of
+derived facts, date-aware recall, a consolidation pass run by the connected agent, and
+others. They are in the [changelog](../CHANGELOG.md). Their designs, with a note wherever
+the built feature differs, stay in [FEATURE_PLAN.md](FEATURE_PLAN.md) as the record. One
+item of that plan is still open: smaller vectors (F18), deferred until a measurement says
+it is needed.
 
 ## 1. Shared model process
 

@@ -1,6 +1,6 @@
 # Feature plan: ideas adopted from peer projects
 
-Status: F1 to F17 are built and not yet released; they ship together as 0.2.0. F18 stays deferred. Written 2026-12-06, after the 0.1.1 release. Where the built design differs from the plan, the feature carries an "As built" note; the design above it is kept.
+Status: F1 to F17 shipped together in 0.2.0 (2026-12-06); this page is kept as their design record. F18 stays deferred. Written 2026-12-06, after the 0.1.1 release. Where the built design differs from the plan, the feature carries an "As built" note; the design above it is kept.
 
 This is the task-level plan for eighteen features that came out of reading the source of
 fifteen other agent-memory projects (read only, nothing was run). [ROADMAP.md](ROADMAP.md)
