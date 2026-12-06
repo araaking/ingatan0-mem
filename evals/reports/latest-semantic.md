@@ -1,7 +1,7 @@
 # Ingatan eval report
 
-Date: 2026-12-02  
-Result: 57 scenarios: 56 pass, 0 fail, 1 xfail, 0 xpass, 0 skipped  
+Date: 2026-12-06  
+Result: 79 scenarios: 77 pass, 0 fail, 2 xfail, 0 xpass, 0 skipped  
 Embeddings: local (xenova/multilingual-e5-small)  
 Network attempts during the run: 0
 
@@ -9,10 +9,39 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 100.0% (64 checks) | over 80% |
-| stale rate | 0.0% (90 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 146 results) | 0 |
-| tokens per brief | mean 76, max 243 (22 briefs) | about 1,000 |
+| recall@5 | 98.8% (85 checks) | over 80% |
+| hit@1 | 92.9% (85 checks) | higher is better |
+| MRR@10 | 0.873 (85 checks) | higher is better |
+| stale rate | 0.0% (113 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 195 results) | 0 |
+| tokens per brief | mean 83, max 256 (24 briefs) | about 1,000 |
+| tokens per recall | mean 44 (113 recalls) | reported |
+| recall time | p50 4.3 ms, p95 11.4 ms | reported (machine-dependent) |
+
+## Per-category metrics
+
+| Category | Checks | recall@5 | hit@1 | MRR@10 |
+|---|---|---|---|---|
+| accent | 1 | 100.0% | 100.0% | 1.000 |
+| brief | 3 | 100.0% | 100.0% | 1.000 |
+| conflict | 17 | 100.0% | 100.0% | 0.804 |
+| filter | 1 | 100.0% | 100.0% | 1.000 |
+| forget | 3 | 100.0% | 100.0% | 1.000 |
+| graph | 1 | 100.0% | 100.0% | 1.000 |
+| inflection | 10 | 100.0% | 90.0% | 0.933 |
+| leak-agent | 4 | 100.0% | 100.0% | 1.000 |
+| leak-business | 4 | 100.0% | 100.0% | 1.000 |
+| noise | 2 | 100.0% | 100.0% | 1.000 |
+| paraphrase | 2 | 50.0% | 50.0% | 0.500 |
+| partial-word | 4 | 100.0% | 75.0% | 0.875 |
+| proposal | 6 | 100.0% | 50.0% | 0.750 |
+| ranking | 3 | 100.0% | 100.0% | 0.800 |
+| retract | 2 | 100.0% | 100.0% | 1.000 |
+| semantic | 2 | 100.0% | 100.0% | 0.750 |
+| stale | 9 | 100.0% | 100.0% | 1.000 |
+| supersede | 4 | 100.0% | 100.0% | 0.900 |
+| temporal | 1 | 100.0% | 100.0% | 0.750 |
+| usage | 6 | 100.0% | 100.0% | 0.875 |
 
 Definitions are in `evals/README.md`.
 
@@ -25,11 +54,22 @@ Definitions are in `evals/README.md`.
 | brief-02-confirm-keluar-dari-check-first | brief | pattern | PASS |  |
 | brief-03-anggaran-token-dan-pemangkasan | brief | pattern | PASS |  |
 | brief-04-urutan-bagian-global-bisnis-agen | brief | pattern | PASS |  |
+| brief-05-satu-fakta-sangat-panjang-tidak-mengosongkan-brief | brief | pattern | PASS |  |
+| brief-06-pins-di-atas-batas | brief | pattern | PASS |  |
+| brief-07-koreksi-pengguna | brief | pattern | PASS |  |
 | brief-incident-01-fakta-stabil-prioritas-cold-start | brief | incident | PASS |  |
 | brief-incident-02-check-first-tidak-menggusur-fakta-inti | brief | incident | PASS |  |
 | conflict-01-fakta-mirip-ditandai | conflict | pattern | PASS |  |
 | conflict-02-confirm-dengan-id-menyelesaikan | conflict | pattern | PASS |  |
 | conflict-03-nilai-berubah-tetap-tersimpan | conflict | pattern | PASS |  |
+| conflict-04-tanpa-entitas-angka-berubah | conflict | pattern | PASS |  |
+| conflict-05-tanpa-entitas-subjek-beda-bukan-konflik | conflict | pattern | PASS |  |
+| conflict-06-tanpa-entitas-tanpa-angka-bukan-konflik | conflict | pattern | PASS |  |
+| conflict-07-teks-sama-entitas-berbeda | conflict | pattern | PASS |  |
+| conflict-08-ejaan-entitas-berbeda | conflict | pattern | PASS |  |
+| conflict-08-tanggal-dengan-dan-tanpa-tahun | conflict | pattern | PASS |  |
+| conflict-09-slot-tiga-nilai | conflict | pattern | PASS |  |
+| conflict-10-konsolidasi-bersihkan-toko | conflict | pattern | PASS |  |
 | conflict-incident-01-entitas-umum-tidak-konflik | conflict | incident | PASS |  |
 | conflict-incident-02-snapshot-beda-tanggal-tidak-konflik | conflict | incident | PASS |  |
 | filter-01-aturan-ongkir-di-bawah-banyak-tarif | filter | pattern | PASS |  |
@@ -37,6 +77,7 @@ Definitions are in `evals/README.md`.
 | forget-02-fakta-bisnis-tidak-bisa-dihapus-agen | forget | pattern | PASS |  |
 | forget-03-fakta-bisnis-dihapus-oleh-user | forget | pattern | PASS |  |
 | graph-01-dua-lompatan | graph | pattern | XFAIL | step 6 (recall): query 'pesanan besar minggu ini': expected among the related facts: vendor_cetak; related was vendor_tutup[valid] (+1) |
+| graph-02-derived-check-first | graph | pattern | PASS |  |
 | inflection-01-kirim-vs-pengiriman | inflection | pattern | PASS |  |
 | inflection-02-pesan-vs-pemesanan | inflection | pattern | PASS |  |
 | inflection-03-tagih-vs-penagihan | inflection | pattern | PASS |  |
@@ -45,16 +86,21 @@ Definitions are in `evals/README.md`.
 | inflection-06-sinonim-diskon-vs-potongan | inflection | pattern | PASS |  |
 | inflection-07-bentuk-turunan-beda-dari-akar-di-keywords | inflection | pattern | PASS |  |
 | inflection-08-dikirim-vs-akar-kirim | inflection | pattern | PASS |  |
+| inflection-09-dikirim-dalam-kalimat-panjang | inflection | pattern | PASS |  |
+| inflection-10-pertama-bukan-nama | inflection | pattern | PASS |  |
 | leak-agent-01-catatan-pribadi-teks-persis | leak-agent | pattern | PASS |  |
 | leak-agent-02-brief-tidak-memuat-catatan-agen-lain | leak-agent | pattern | PASS |  |
 | leak-agent-03-supersede-fakta-agen-lain-ditolak | leak-agent | pattern | PASS |  |
 | leak-agent-04-forget-fakta-agen-lain-ditolak | leak-agent | pattern | PASS |  |
+| leak-agent-04-konsolidasi-privat | leak-agent | pattern | PASS |  |
 | leak-business-01-fakta-bisnis-lain-tidak-terlihat | leak-business | pattern | PASS |  |
 | leak-business-02-fakta-global-terlihat-di-semua-bisnis | leak-business | pattern | PASS |  |
 | leak-business-03-brief-dan-hitungan-proposal-bisnis-lain | leak-business | pattern | PASS |  |
 | leak-business-04-nama-agen-sama-di-bisnis-berbeda | leak-business | pattern | PASS |  |
 | noise-01-pertanyaan-di-luar-topik-tanpa-hasil | noise | pattern | PASS |  |
 | noise-incident-01-tabrakan-satu-kata-di-luar-topik | noise | incident | PASS |  |
+| paraphrase-01-jam-tutup-operasional | paraphrase | pattern | PASS |  |
+| paraphrase-02-pengiriman-luar-kota | paraphrase | pattern | XFAIL | step 2 (recall): query 'ekspedisi pengiriman luar kota': expected in top 5: f1; top 5 was nothing |
 | partial-01-langgan | partial-word | pattern | PASS |  |
 | partial-02-blokir | partial-word | pattern | PASS |  |
 | partial-03-ekspedi | partial-word | pattern | PASS |  |
@@ -65,7 +111,9 @@ Definitions are in `evals/README.md`.
 | proposal-04-supersede-fakta-bisnis-menunggu-persetujuan | proposal | pattern | PASS |  |
 | proposal-05-supersede-ditolak-fakta-kembali-valid | proposal | pattern | PASS |  |
 | ranking-01-fakta-global-tidak-kalah-karena-filenya-kecil | ranking | pattern | PASS |  |
+| ranking-02-huruf-tunggal-membedakan-subjek | ranking | pattern | PASS |  |
 | retract-01-nilai-salah-kembali | retract | pattern | PASS |  |
+| retract-02-supersede-fakta-pribadi-yang-pernah-ditarik | retract | pattern | PASS |  |
 | semantic-01-konflik-entitas-sama-kata-berbeda | semantic | pattern | PASS |  |
 | stale-01-ongkir-lewat-31-hari | stale | pattern | PASS |  |
 | stale-02-jadwal-review-eksplisit | stale | pattern | PASS |  |
@@ -74,8 +122,11 @@ Definitions are in `evals/README.md`.
 | supersede-01-harga-lama-tidak-muncul | supersede | pattern | PASS |  |
 | supersede-02-rantai-tiga-versi | supersede | pattern | PASS |  |
 | supersede-03-riwayat-dengan-include-closed | supersede | pattern | PASS |  |
+| temporal-01-bulan-lalu | temporal | pattern | PASS |  |
+| temporal-02-between-filter | temporal | pattern | PASS |  |
 | usage-01-fakta-populer-yang-salah | usage | pattern | PASS |  |
 | usage-02-pemakaian-memecah-seri | usage | pattern | PASS |  |
+| usage-03-umpan-balik-fakta | usage | pattern | PASS |  |
 | usage-incident-01-fakta-baru-kalah-ranking-entitas-umum | usage | incident | PASS |  |
 
 ## Expected failures (xfail)
@@ -87,6 +138,12 @@ Reason: Dengan model E5 lokal, 'Kaos sablon dicetak oleh toko-b.' mendapat kemir
 - step 6 (recall): query 'pesanan besar minggu ini': expected among the related facts: vendor_cetak; related was vendor_tutup[valid]
 - step 6 (recall): query 'pesanan besar minggu ini': vendor_cetak must not be returned, but it was (pesanan[valid], vendor_cetak[valid])
 
+### paraphrase-02-pengiriman-luar-kota (XFAIL)
+
+Reason: Model E5 lokal bawaan memberi pasangan ini kemiripan 0,815, di bawah recall_floor 0,83 miliknya (diukur 2026-12-06), jadi fakta tidak ditemukan lewat makna. recall_floor hanya boleh diubah dengan angka dari scripts/calibrate_embeddings.py. Tanpa model skenario ini juga gagal sesuai harapan (xfail).
+
+- step 2 (recall): query 'ekspedisi pengiriman luar kota': expected in top 5: f1; top 5 was nothing
+
 ## Briefs measured
 
 | Scenario | Caller | Tokens | Budget |
@@ -94,9 +151,11 @@ Reason: Dengan model E5 lokal, 'Kaos sablon dicetak oleh toko-b.' mendapat kemir
 | brief-01-check-first-terpisah | tokoku/asisten | 157 | 1000 |
 | brief-02-confirm-keluar-dari-check-first | tokoku/asisten | 108 | 1000 |
 | brief-02-confirm-keluar-dari-check-first | tokoku/asisten | 58 | 1000 |
-| brief-03-anggaran-token-dan-pemangkasan | tokoku/asisten | 243 | 300 |
+| brief-03-anggaran-token-dan-pemangkasan | tokoku/asisten | 256 | 300 |
 | brief-04-urutan-bagian-global-bisnis-agen | tokoku/seo-agent | 119 | 1000 |
-| brief-incident-01-fakta-stabil-prioritas-cold-start | proyekku/asisten | 92 | 120 |
+| brief-05-satu-fakta-sangat-panjang-tidak-mengosongkan-brief | tokoku/asisten | 195 | 300 |
+| brief-06-pins-di-atas-batas | tokoku/asisten | 96 | 1000 |
+| brief-incident-01-fakta-stabil-prioritas-cold-start | proyekku/asisten | 96 | 120 |
 | brief-incident-02-check-first-tidak-menggusur-fakta-inti | proyekku/asisten | 129 | 250 |
 | forget-01-fakta-agen-sendiri | tokoku/asisten | 19 | 1000 |
 | forget-03-fakta-bisnis-dihapus-oleh-user | tokoku/seo-agent | 20 | 1000 |

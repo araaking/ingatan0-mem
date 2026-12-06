@@ -1,0 +1,47 @@
+{
+  "dataset": "locomo",
+  "data_file": {
+    "name": "locomo10.json",
+    "sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+    "size": 2805274
+  },
+  "context_mode": "none",
+  "contexts_file": null,
+  "max_context_chars": 24000,
+  "answerer": {
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5",
+    "effort": "medium",
+    "api_base_host": null,
+    "key_env": null
+  },
+  "judge": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "api_base_host": null,
+    "key_env": null
+  },
+  "prompt_hash": "5f625bc98b935157059c92cc195bfadd0dbef550372fb9fdd0d1b6ba65e4c187",
+  "sdk_version": "1.17.0",
+  "workers": 8,
+  "questions": 400,
+  "outcomes": {
+    "CORRECT": 71,
+    "WRONG": 329,
+    "REFUSED": 0,
+    "TRUNCATED": 0,
+    "ERROR": 0
+  },
+  "context_oversize_first_facts": 0,
+  "tokens": {
+    "answerer_in": 107980,
+    "answerer_out": 15704,
+    "judge_in": 368306,
+    "judge_out": 22798
+  },
+  "ingatan_version": "0.1.1",
+  "git_commit": "3ce5aa08014790854ab881c90a0270e6bdf4880b",
+  "started": "2026-12-06T09:44:59Z",
+  "ended": "2026-12-06T09:47:14Z"
+}

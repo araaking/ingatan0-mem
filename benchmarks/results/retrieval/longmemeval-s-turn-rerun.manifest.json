@@ -1,0 +1,26 @@
+{
+  "dataset": "longmemeval",
+  "data_file": {
+    "name": "longmemeval_s_cleaned.json",
+    "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+    "size": 277383467
+  },
+  "unit": "turn",
+  "embeddings": {
+    "provider": "none",
+    "model": null
+  },
+  "top": 50,
+  "limit": null,
+  "shard": null,
+  "questions": 500,
+  "date_parse_failures": 0,
+  "facts_stored": 247003,
+  "facts_refused": 0,
+  "ingatan_version": "0.1.1",
+  "git_commit": "3ce5aa08014790854ab881c90a0270e6bdf4880b",
+  "python": "3.14.3",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "started": "2026-12-06T06:40:01Z",
+  "ended": "2026-12-06T07:03:51Z"
+}

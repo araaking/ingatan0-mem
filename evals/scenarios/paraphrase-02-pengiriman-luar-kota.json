@@ -4,6 +4,7 @@
   "category": "paraphrase",
   "source": "pattern",
   "suite": "paraphrase",
+  "xfail_embeddings": "Model E5 lokal bawaan memberi pasangan ini kemiripan 0,815, di bawah recall_floor 0,83 miliknya (diukur 2026-12-06), jadi fakta tidak ditemukan lewat makna. recall_floor hanya boleh diubah dengan angka dari scripts/calibrate_embeddings.py. Tanpa model skenario ini juga gagal sesuai harapan (xfail).",
   "actors": {
     "a": { "business": "tokoku", "agent": "asisten" }
   },

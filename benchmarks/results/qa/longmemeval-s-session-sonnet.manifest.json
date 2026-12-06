@@ -1,0 +1,50 @@
+{
+  "dataset": "longmemeval",
+  "data_file": {
+    "name": "longmemeval_s_cleaned.json",
+    "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+    "size": 277383467
+  },
+  "context_mode": "ingatan",
+  "contexts_file": {
+    "name": "lme-s-session.jsonl",
+    "sha256": "4b8c2f7c334e8ab649a73227bde69f08715631ef8a9cbe90c8317ed9fe66ebd1"
+  },
+  "max_context_chars": 24000,
+  "answerer": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "api_base_host": null,
+    "key_env": null
+  },
+  "judge": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "api_base_host": null,
+    "key_env": null
+  },
+  "prompt_hash": "5f625bc98b935157059c92cc195bfadd0dbef550372fb9fdd0d1b6ba65e4c187",
+  "sdk_version": "1.17.0",
+  "workers": 8,
+  "questions": 500,
+  "outcomes": {
+    "CORRECT": 367,
+    "WRONG": 130,
+    "REFUSED": 3,
+    "TRUNCATED": 0,
+    "ERROR": 0
+  },
+  "context_oversize_first_facts": 0,
+  "tokens": {
+    "answerer_in": 3758572,
+    "answerer_out": 42749,
+    "judge_in": 504522,
+    "judge_out": 31846
+  },
+  "ingatan_version": "0.1.1",
+  "git_commit": "3ce5aa08014790854ab881c90a0270e6bdf4880b",
+  "started": "2026-12-06T10:15:05Z",
+  "ended": "2026-12-06T10:18:49Z"
+}
