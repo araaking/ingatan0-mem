@@ -1,6 +1,6 @@
 # Ingatan: product requirements
 
-Status: draft for the MVP. Source of truth: `DESIGN.md` (27 agreed decisions). This document restates those decisions as testable requirements. Where the design was silent, the gap and the owner's later decision are in section 12.
+Status: implemented (version 0.1.0 and later). Kept as the record of the requirements and as the legend for the FR-, NFR- and OQ- ids cited in code, tests and docs. Source of truth: `DESIGN.md` (27 agreed decisions). This document restates those decisions as testable requirements. Where the design was silent, the gap and the owner's later decision are in section 12.
 
 Tags used on every requirement:
 
