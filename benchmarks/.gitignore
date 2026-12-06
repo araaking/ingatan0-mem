@@ -1,0 +1,6 @@
+# Datasets are not redistributed here; contexts hold fact text; the rest is local output.
+data/
+work/
+contexts/
+results-local/
+answers/

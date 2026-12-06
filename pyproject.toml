@@ -71,7 +71,7 @@ include = ["/src", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-src = ["src", "tests", "evals"]
+src = ["src", "tests", "evals", "benchmarks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "C4", "PT", "RUF"]
@@ -82,7 +82,18 @@ ignore = ["RUF001", "RUF002", "RUF003", "PT012", "PT018"]
 required-imports = ["from __future__ import annotations"]
 
 [tool.pyright]
-include = ["src", "tests", "evals"]
+include = ["src", "tests", "evals", "benchmarks"]
+# The ignored folders of `benchmarks/` hold downloaded data and locally installed packages.
+exclude = [
+  "**/node_modules",
+  "**/__pycache__",
+  "**/.*",
+  "benchmarks/data",
+  "benchmarks/work",
+  "benchmarks/contexts",
+  "benchmarks/answers",
+  "benchmarks/results-local",
+]
 typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]

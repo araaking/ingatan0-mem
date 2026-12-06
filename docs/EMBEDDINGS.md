@@ -141,6 +141,12 @@ first for 5 and clears the floor for 4. Most of what semantic recall finds, the 
 finds too. Keywords written by the agent (synonyms, root words) remain the main way a fact
 is found in other words.
 
+The eval scenarios show the same edge. `paraphrase-01-jam-tutup-operasional` scores 0.832, just
+over the floor, and is found. `paraphrase-02-pengiriman-luar-kota` scores 0.815, just under it,
+and is not (measured 2026-12-06, with the `query: ` and `passage: ` prefixes). It is an
+expected failure with the model; the floor is changed only with numbers from the calibration
+script.
+
 ### Conflict: 0.90, and only with a shared entity
 
 | Cut-off | Value changed | Other words | Same topic | Different topic |
@@ -372,7 +378,8 @@ INGATAN_TEST_MODEL_DIR=~/.ingatan/models python -m pytest tests/search/test_real
 
 `python -m evals --embeddings local` writes `evals/reports/latest-semantic.md`. Like the
 default run it fails if anything opens a socket. A scenario marked `xfail_embeddings` is an
-expected failure in this run only, for a limit of the model its reason names
-(`graph-01-dua-lompatan`: a fact the query does not ask about scores just above
-`recall_floor`, so it comes back as a result rather than as a related fact; see
-[evals/README.md](../evals/README.md)).
+expected failure in this run only, for a limit of the model its reason names. Two do:
+`graph-01-dua-lompatan` (a fact the query does not ask about scores just above
+`recall_floor`, so it comes back as a result rather than as a related fact) and
+`paraphrase-02-pengiriman-luar-kota` (the right fact scores 0.815, just under the floor, so
+it is not found); see [evals/README.md](../evals/README.md).

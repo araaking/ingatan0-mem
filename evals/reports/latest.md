@@ -10,13 +10,13 @@ Network attempts during the run: 0
 | Metric | Value | Target |
 |---|---|---|
 | recall@5 | 97.6% (83 checks) | over 80% |
-| hit@1 | 91.6% (83 checks) | higher is better |
-| MRR@10 | 0.868 (83 checks) | higher is better |
+| hit@1 | 90.4% (83 checks) | higher is better |
+| MRR@10 | 0.863 (83 checks) | higher is better |
 | stale rate | 0.0% (111 recall checks) | under 5% |
 | leak rate | 0.0% (0 of 175 results) | 0 |
 | tokens per brief | mean 83, max 256 (24 briefs) | about 1,000 |
 | tokens per recall | mean 40 (111 recalls) | reported |
-| recall time | p50 8.5 ms, p95 115.0 ms | reported (machine-dependent) |
+| recall time | p50 3.0 ms, p95 6.5 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
@@ -35,7 +35,7 @@ Network attempts during the run: 0
 | paraphrase | 2 | 0.0% | 0.0% | 0.000 |
 | partial-word | 4 | 100.0% | 75.0% | 0.875 |
 | proposal | 6 | 100.0% | 50.0% | 0.750 |
-| ranking | 3 | 100.0% | 100.0% | 0.800 |
+| ranking | 3 | 100.0% | 66.7% | 0.700 |
 | retract | 2 | 100.0% | 100.0% | 1.000 |
 | stale | 9 | 100.0% | 100.0% | 1.000 |
 | supersede | 4 | 100.0% | 100.0% | 0.900 |

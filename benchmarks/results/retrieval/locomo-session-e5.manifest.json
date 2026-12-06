@@ -1,0 +1,26 @@
+{
+  "dataset": "locomo",
+  "data_file": {
+    "name": "locomo10.json",
+    "sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+    "size": 2805274
+  },
+  "unit": "session",
+  "embeddings": {
+    "provider": "local",
+    "model": "xenova/multilingual-e5-small"
+  },
+  "top": 50,
+  "limit": null,
+  "shard": null,
+  "questions": 1986,
+  "date_parse_failures": 0,
+  "facts_stored": 272,
+  "facts_refused": 0,
+  "ingatan_version": "0.1.1",
+  "git_commit": "3ce5aa08014790854ab881c90a0270e6bdf4880b",
+  "python": "3.14.3",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "started": "2026-12-06T06:41:50Z",
+  "ended": "2026-12-06T06:42:42Z"
+}
