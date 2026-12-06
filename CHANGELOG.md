@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+Seventeen features adopted from reading other agent-memory projects (designs in `docs/FEATURE_PLAN.md`), and a public-benchmark harness with its first results (`benchmarks/RESULTS.md`).
+
 Schema migrations `0010`–`0016` (`derived_from` edges & provenance columns, `fact_dates`, `episodes.signal`, `facts.slot`, `fact_feedback`, `passes`, `recall_misses`). Backups created with this schema require this version or later to restore.
 
 ### Added
