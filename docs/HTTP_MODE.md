@@ -1,6 +1,6 @@
 # HTTP mode (FR-58)
 
-Status: spec for implementation. Local stdio mode stays the default and does not change.
+Status: a first version is built (`ingatan serve --http`); this document is its design, and `docs/setup-http.md` says how to run it. Local stdio mode stays the default and does not change.
 
 ## Goal
 
