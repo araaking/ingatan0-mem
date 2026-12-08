@@ -1,0 +1,173 @@
+"""Install Ingatan into Codex CLI (`$CODEX_HOME/config.toml` and `$CODEX_HOME/hooks.json`)."""
+
+from __future__ import annotations
+
+import os
+import shlex
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from ingatan.errors import ConfigError
+from ingatan.integrations._shared import (
+    ConfigChange,
+    managed_env,
+    merge_json_file,
+    merge_toml_sections,
+    resolve_ingatan_command,
+)
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover
+    import tomli as tomllib
+
+__all__ = ["codex_home", "config_toml_change", "hooks_json_change", "install_changes"]
+
+BY_HAND_TOML = "Add [mcp_servers.ingatan] and [features] hooks = true to ~/.codex/config.toml."
+BY_HAND_HOOKS = "Add SessionStart, UserPromptSubmit, and Stop hooks to ~/.codex/hooks.json."
+
+
+def codex_home(home_dir: Path | None = None, env: Mapping[str, str] | None = None) -> Path:
+    source = os.environ if env is None else env
+    raw = (source.get("CODEX_HOME") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    user_home = home_dir if home_dir is not None else Path.home()
+    return user_home / ".codex"
+
+
+def _shell_command(cmd: str, *args: str) -> str:
+    if os.name == "nt":
+        quoted_cmd = f'"{cmd}"' if any(ch.isspace() for ch in cmd) else cmd
+        return " ".join([quoted_cmd, *args])
+    return " ".join([shlex.quote(cmd), *(shlex.quote(a) for a in args)])
+
+
+def _runs_ingatan_codex_hook(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    hooks_field = entry.get("hooks")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+    handlers: list[Any] = (
+        hooks_field if isinstance(hooks_field, list) else [entry]  # pyright: ignore[reportUnknownArgumentType]
+    )
+    for handler in handlers:
+        if not isinstance(handler, dict):
+            continue
+        cmd = str(handler.get("command") or "")  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
+        args = handler.get("args")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        words = [cmd, *(str(a) for a in args)] if isinstance(args, list) else [cmd]  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
+        line = f" {' '.join(words)} "
+        if "ingatan" in line and " hook " in line:
+            return True
+    return False
+
+
+def config_toml_change(
+    home_dir: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> ConfigChange | None:
+    """Add `[mcp_servers.ingatan]` and `[features] hooks = true` to Codex `config.toml`."""
+    path = codex_home(home_dir, env) / "config.toml"
+    cmd = resolve_ingatan_command()
+    server_env = managed_env("codex", env=env)
+
+    existing_has_server = False
+    if path.is_file():
+        try:
+            parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ConfigError(f"{path} is not valid TOML ({exc}). {BY_HAND_TOML}") from exc
+        servers = parsed.get("mcp_servers")
+        if isinstance(servers, dict):
+            entry = servers.get("ingatan")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            if isinstance(entry, dict) and (entry.get("command") or entry.get("url")):  # pyright: ignore[reportUnknownMemberType]
+                existing_has_server = True
+
+    sections: dict[str, dict[str, Any]] = {"features": {"hooks": True}}
+    replace_sections: frozenset[str] = frozenset()
+    if not existing_has_server:
+        sections["mcp_servers.ingatan"] = {
+            "command": cmd,
+            "args": ["serve"],
+            "env": server_env,
+        }
+        replace_sections = frozenset({"mcp_servers.ingatan"})
+
+    return merge_toml_sections(
+        path,
+        sections,
+        replace_sections=replace_sections,
+        by_hand_hint=BY_HAND_TOML,
+    )
+
+
+def hooks_json_change(
+    home_dir: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> ConfigChange | None:
+    """Add `SessionStart`, `UserPromptSubmit`, and `Stop` entries to Codex `hooks.json`."""
+    path = codex_home(home_dir, env) / "hooks.json"
+    cmd = resolve_ingatan_command()
+    desired = {
+        "SessionStart": {
+            "type": "command",
+            "command": _shell_command(
+                cmd, "hook", "--harness", "codex", "--agent", "codex", "session-start"
+            ),
+        },
+        "UserPromptSubmit": {
+            "type": "command",
+            "command": _shell_command(
+                cmd, "hook", "--harness", "codex", "--agent", "codex", "user-prompt"
+            ),
+        },
+        "Stop": {
+            "type": "command",
+            "command": _shell_command(
+                cmd, "hook", "--harness", "codex", "--agent", "codex", "stop"
+            ),
+        },
+    }
+
+    def mutate(data: dict[str, Any]) -> bool:
+        hooks = data.setdefault("hooks", {})
+        if not isinstance(hooks, dict):
+            raise ConfigError(f"`hooks` in {path} is not a JSON object. {BY_HAND_HOOKS}")
+        changed = False
+        for event, entry in desired.items():
+            current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            if current is None:
+                hooks[event] = [entry]
+                changed = True
+            elif not isinstance(current, list):
+                raise ConfigError(f"`hooks.{event}` in {path} is not a list. {BY_HAND_HOOKS}")
+            elif not any(_runs_ingatan_codex_hook(item) for item in current):  # pyright: ignore[reportUnknownVariableType]
+                current.append(entry)  # pyright: ignore[reportUnknownMemberType]
+                changed = True
+        return changed
+
+    return merge_json_file(
+        path,
+        mutate,
+        by_hand_hint=BY_HAND_HOOKS,
+        note="Newly added Codex hooks must be approved via `/hooks` in Codex.",
+    )
+
+
+def install_changes(
+    home_dir: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> list[ConfigChange]:
+    changes: list[ConfigChange] = []
+    for change in (
+        config_toml_change(home_dir, env=env),
+        hooks_json_change(home_dir, env=env),
+    ):
+        if change is not None:
+            changes.append(change)
+    return changes

@@ -1,0 +1,89 @@
+"""Read-only status check for Codex CLI integration."""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ingatan.integrations.codex.install import _runs_ingatan_codex_hook, codex_home  # pyright: ignore[reportPrivateUsage]
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover
+    import tomli as tomllib
+
+__all__ = ["CodexStatus", "inspect_status"]
+
+
+@dataclass(frozen=True)
+class CodexStatus:
+    mcp_configured: bool
+    hooks_enabled: bool
+    hooks_installed: bool
+    missing_events: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+def inspect_status(
+    home_dir: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> CodexStatus:
+    base = codex_home(home_dir, env)
+    toml_path = base / "config.toml"
+    hooks_path = base / "hooks.json"
+    warnings: list[str] = []
+
+    mcp_ok = False
+    hooks_enabled = False
+    if toml_path.is_file():
+        try:
+            parsed = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            warnings.append(f"{toml_path} invalid TOML: {exc}")
+        else:
+            servers = parsed.get("mcp_servers")
+            if isinstance(servers, dict):
+                entry = servers.get("ingatan")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+                mcp_ok = isinstance(entry, dict) and bool(entry.get("command") or entry.get("url"))  # pyright: ignore[reportUnknownMemberType]
+            features = parsed.get("features")
+            if isinstance(features, dict):
+                hooks_enabled = features.get("hooks") is True  # pyright: ignore[reportUnknownMemberType]
+
+    required = ("SessionStart", "UserPromptSubmit", "Stop")
+    missing: list[str] = []
+    if not hooks_path.is_file():
+        missing = list(required)
+    else:
+        try:
+            data: Any = json.loads(hooks_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            warnings.append(f"{hooks_path} invalid JSON: {exc}")
+            missing = list(required)
+        else:
+            hooks_obj = data.get("hooks") if isinstance(data, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            if not isinstance(hooks_obj, dict):
+                missing = list(required)
+            else:
+                for event in required:
+                    entries = hooks_obj.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+                    if not isinstance(entries, list) or not any(
+                        _runs_ingatan_codex_hook(item)
+                        for item in entries  # pyright: ignore[reportUnknownVariableType]
+                    ):
+                        missing.append(event)
+
+    hooks_ok = hooks_path.is_file() and not missing
+    if hooks_ok and not hooks_enabled:
+        warnings.append("Codex [features] hooks = true is not set in config.toml.")
+    return CodexStatus(
+        mcp_configured=mcp_ok,
+        hooks_enabled=hooks_enabled,
+        hooks_installed=hooks_ok,
+        missing_events=tuple(missing),
+        warnings=tuple(warnings),
+    )

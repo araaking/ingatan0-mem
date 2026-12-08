@@ -1,7 +1,7 @@
 # Ingatan eval report
 
-Date: 2026-12-06  
-Result: 79 scenarios: 76 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
+Date: 2026-12-08  
+Result: 83 scenarios: 80 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
 
@@ -9,14 +9,14 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 97.6% (83 checks) | over 80% |
-| hit@1 | 90.4% (83 checks) | higher is better |
-| MRR@10 | 0.863 (83 checks) | higher is better |
-| stale rate | 0.0% (111 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 175 results) | 0 |
+| recall@5 | 97.7% (87 checks) | over 80% |
+| hit@1 | 90.8% (87 checks) | higher is better |
+| MRR@10 | 0.858 (87 checks) | higher is better |
+| stale rate | 0.0% (116 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 188 results) | 0 |
 | tokens per brief | mean 83, max 256 (24 briefs) | about 1,000 |
-| tokens per recall | mean 40 (111 recalls) | reported |
-| recall time | p50 3.0 ms, p95 6.5 ms | reported (machine-dependent) |
+| tokens per recall | mean 41 (116 recalls) | reported |
+| recall time | p50 4.3 ms, p95 23.3 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
@@ -35,11 +35,11 @@ Network attempts during the run: 0
 | paraphrase | 2 | 0.0% | 0.0% | 0.000 |
 | partial-word | 4 | 100.0% | 75.0% | 0.875 |
 | proposal | 6 | 100.0% | 50.0% | 0.750 |
-| ranking | 3 | 100.0% | 66.7% | 0.700 |
+| ranking | 5 | 100.0% | 80.0% | 0.750 |
 | retract | 2 | 100.0% | 100.0% | 1.000 |
 | stale | 9 | 100.0% | 100.0% | 1.000 |
 | supersede | 4 | 100.0% | 100.0% | 0.900 |
-| temporal | 1 | 100.0% | 100.0% | 0.750 |
+| temporal | 3 | 100.0% | 100.0% | 0.750 |
 | usage | 6 | 100.0% | 100.0% | 0.875 |
 
 Definitions are in `evals/README.md`.
@@ -111,6 +111,9 @@ Definitions are in `evals/README.md`.
 | proposal-05-supersede-ditolak-fakta-kembali-valid | proposal | pattern | PASS |  |
 | ranking-01-fakta-global-tidak-kalah-karena-filenya-kecil | ranking | pattern | PASS |  |
 | ranking-02-huruf-tunggal-membedakan-subjek | ranking | pattern | PASS |  |
+| ranking-03-multi-facet-perbandingan | ranking | pattern | PASS |  |
+| ranking-04-proper-noun-dan-bigram | ranking | pattern | PASS |  |
+| ranking-05-dialog-user-chunk-note | ranking | pattern | PASS |  |
 | retract-01-nilai-salah-kembali | retract | pattern | PASS |  |
 | retract-02-supersede-fakta-pribadi-yang-pernah-ditarik | retract | pattern | PASS |  |
 | semantic-01-konflik-entitas-sama-kata-berbeda | semantic | pattern | SKIP | needs an embedding model: skipped (run `python -m evals --embeddings local` to include it) |
@@ -123,6 +126,7 @@ Definitions are in `evals/README.md`.
 | supersede-03-riwayat-dengan-include-closed | supersede | pattern | PASS |  |
 | temporal-01-bulan-lalu | temporal | pattern | PASS |  |
 | temporal-02-between-filter | temporal | pattern | PASS |  |
+| temporal-03-hari-dan-pertama-kali | temporal | pattern | PASS |  |
 | usage-01-fakta-populer-yang-salah | usage | pattern | PASS |  |
 | usage-02-pemakaian-memecah-seri | usage | pattern | PASS |  |
 | usage-03-umpan-balik-fakta | usage | pattern | PASS |  |

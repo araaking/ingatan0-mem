@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Unified multi-harness setup & status (`ingatan setup --all`, `ingatan integrations status`)**: detects installed AI coding harnesses on the machine (`claude-code`, `antigravity`, `codex`, `opencode`, `pi`, `hermes`) and configures global MCP entries, native lifecycle hooks/plugins/extensions (`~/.gemini/config/plugins/ingatan/`, `~/.codex/config.toml` + `hooks.json`, `~/.config/opencode/plugins/ingatan.ts`, `~/.pi/agent/extensions/ingatan.ts`), and cross-agent skills in one atomic step without starting extra background daemons. Includes `--scope project|user`, `--write-gemini-md`, and unscoped global setup support.
+- **Cross-harness hook normalization & generic CLI/MCP capture (`integrations/_hooks.py`, `episodes`, `cli`)**: `ingatan hook --harness <claude-code|antigravity|codex> --agent <name>` normalizes Antigravity (`SessionStart` / `PreInvocation` / `Stop` + incremental `injectSteps` protojson reading), Codex (`notify` / `SessionStart` / `Stop` + `turn_id` deduplication), and Claude Code payloads. Added `ingatan episode capture --stdin-json [--quiet-unscoped] [--json]`, `--json` / `--as-agent` output flags on `remember`, `supersede`, `confirm`, `retract`, `history`, and `brief --offer-episodes --json`, plus opt-in `capture_episode` MCP tool (`[episodes] mcp_capture = true` / `INGATAN_MCP_CAPTURE=1`).
+- **Dialogue-aware Markdown chunking & note date tokens (`ingest/chunking.py`, migration `0017_note_chunk_metadata`)**: splits multi-turn conversation notes and oversized sections (> 1,350 chars) with `User (context):` carryover, emits `is_user_chunk=1` digests for user-heavy recall on first-person queries, and indexes normalized bilingual calendar dates/weekdays/months into `notes_fts` (`fts_date_tokens`) while keeping short prose sections untouched.
+- **Bilingual multi-facet, IDF proper-noun, bigram, soft temporal & semantic PRF ranking (`search/facets.py`, `search/dates.py`, `search/core.py`, `search/embed.py`)**: rule-based EN/ID facet decomposition for comparative/multi-entity queries, pool-IDF + proper-noun weighted term coverage, contiguous content-word bigram signal, soft temporal alignment (window proximity, Indonesian/English weekdays including `hari Minggu` vs `minggu lalu`, recency/earliness cues), and calibrated `SimilarityProfile`-gated pseudo-relevance feedback (`semantic_prf_scores`), evaluated with 4 new regression scenarios (`83 scenarios: 80 pass, 2 xfail, 1 skipped`, `recall@5 97.7%`).
+
+### Changed
+- **`notes_fts` schema (migration `0017`)**: adds `is_user_chunk` and `fts_date_tokens` columns on `notes` and recreates `notes_fts` with `secure-delete = 1` over `(heading, text, fts_date_tokens)`.
+- **Default MCP tool budget preserved**: `capture_episode` is disabled by default so the default MCP schema remains 8 tools.
+
 ## [0.2.0] - 2026-12-06
 
 Seventeen features adopted from reading other agent-memory projects (designs in `docs/FEATURE_PLAN.md`), and a public-benchmark harness with its first results (`benchmarks/RESULTS.md`).

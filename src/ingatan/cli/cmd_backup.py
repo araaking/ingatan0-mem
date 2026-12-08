@@ -252,7 +252,11 @@ def hooks_install(
     module = "ingatan.integrations.claude_code.install"
     relative: Path = _import(module, "SETTINGS_FILE")
     base = Path.home() if user else Path.cwd()
-    change = _import(module, "hooks_change")(base / relative)
+    change = (
+        _import(module, "global_hooks_change")(base)
+        if user
+        else _import(module, "hooks_change")(base / relative)
+    )
     if change is None:
         typer.echo(f"{base / relative} already runs the Ingatan hooks. Nothing to change.")
         return

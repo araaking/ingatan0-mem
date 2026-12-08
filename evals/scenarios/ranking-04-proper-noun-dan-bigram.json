@@ -1,0 +1,46 @@
+{
+  "id": "ranking-04-proper-noun-dan-bigram",
+  "title": "Kecocokan kata benda khusus langka dan bigram berurutan mengalahkan pencocokan kata umum berulang",
+  "category": "ranking",
+  "source": "pattern",
+  "actors": {
+    "asisten": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "umum1",
+      "text": "Status laporan cabang gudang harian ke-1 selesai dicek rutin.",
+      "entities": ["gudang-1"],
+      "keywords": ["status", "laporan", "cabang"]
+    },
+    {
+      "op": "remember",
+      "key": "umum2",
+      "text": "Status laporan cabang gudang harian ke-2 selesai dicek rutin.",
+      "entities": ["gudang-2"],
+      "keywords": ["status", "laporan", "cabang"]
+    },
+    {
+      "op": "remember",
+      "key": "umum3",
+      "text": "Status laporan cabang gudang harian ke-3 selesai dicek rutin.",
+      "entities": ["gudang-3"],
+      "keywords": ["status", "laporan", "cabang"]
+    },
+    {
+      "op": "remember",
+      "key": "budi",
+      "text": "Status laporan cabang Makassar dari Budi selesai diverifikasi sore ini.",
+      "entities": ["Budi", "Makassar"],
+      "keywords": ["status", "laporan", "cabang", "makassar", "budi"]
+    },
+    {
+      "op": "recall",
+      "query": "status laporan cabang Makassar Budi",
+      "limit": 5,
+      "expect_first": "budi",
+      "expect_top5": ["budi"]
+    }
+  ]
+}

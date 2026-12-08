@@ -24,7 +24,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from ingatan import audit, brief, facts, search
+from ingatan import audit, brief, episodes, facts, search
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.facts import backfill
 from ingatan.facts.create import MAX_FIELDS_PER_CALL
@@ -34,6 +34,7 @@ from ingatan.scope import (
     ConsolidateConfig,
     Context,
     EmbeddingConfig,
+    EpisodesConfig,
     Scope,
     load_embeddings,
     open_context,
@@ -41,6 +42,7 @@ from ingatan.scope import (
     resolve_allowed_businesses,
     resolve_consolidate,
     resolve_episode_share,
+    resolve_episodes_config,
     resolve_feedback_enabled,
     resolve_max_pinned,
     resolve_read_only,
@@ -851,6 +853,37 @@ def _exec_consolidate_done(ctx: Context, pass_id: int) -> str:
     return finish_pass(ctx, pass_id).message
 
 
+UserTextArg = Annotated[
+    str, Field(description="User prompt text from the conversation turn.", max_length=8000)
+]
+AssistantTextArg = Annotated[
+    str, Field(description="Final assistant reply text from the turn.", max_length=8000)
+]
+EpisodeSessionArg = Annotated[
+    str | None,
+    Field(description="Optional session identifier for grouping turns.", max_length=200),
+]
+CAPTURE_EPISODE_DOC = (
+    "Capture_episode(user_text, assistant_text, session_id?): store one conversation turn "
+    "into pending episodes (redacted, private blocks stripped) for later digestion."
+)
+
+
+def _exec_capture_episode(
+    ctx: Context,
+    user_text: str,
+    assistant_text: str,
+    session_id: str | None = None,
+) -> str:
+    captured, episode_id, signal = episodes.capture_turn(
+        ctx, user_text=user_text, assistant_text=assistant_text, session=session_id
+    )
+    if not captured:
+        return "Nothing captured (empty turn)."
+    suffix = f" (signal: {signal})" if signal else ""
+    return f"Captured episode e_{episode_id}{suffix}."
+
+
 def _exec_history(ctx: Context, id_or_entity: str, *, remote: bool = False) -> str:
     return _history_text(id_or_entity, facts.history(ctx, id_or_entity), remote=remote)
 
@@ -990,6 +1023,17 @@ _CONSOLIDATE_SPECS: tuple[_ToolSpec, ...] = (
         writes=True,
     ),
 )
+_CAPTURE_EPISODE_SPEC = _ToolSpec(
+    "capture_episode",
+    CAPTURE_EPISODE_DOC,
+    _exec_capture_episode,
+    (
+        _param("user_text", UserTextArg),
+        _param("assistant_text", AssistantTextArg),
+        _param("session_id", EpisodeSessionArg, None),
+    ),
+    writes=True,
+)
 
 # Runs a tool body for the business named by the call (None on the single-business server).
 _Invoke = Callable[[str | None, Callable[[Context], str]], Awaitable[str]]
@@ -1074,6 +1118,8 @@ def build_server(
         )
     if ctx.scope.consolidate.enabled:
         specs.extend(_CONSOLIDATE_SPECS)
+    if ctx.scope.episodes.mcp_capture:
+        specs.append(_CAPTURE_EPISODE_SPEC)
     for spec in specs:
         if ctx.scope.read_only and spec.writes:
             continue
@@ -1096,6 +1142,7 @@ def build_multi_server(
     timezone: str = "",
     feedback_enabled: bool = False,
     consolidate: ConsolidateConfig | None = None,
+    episodes: EpisodesConfig | None = None,
     record_misses: bool = False,
 ) -> tuple[MCPServer, dict[str, Context]]:
     """Build one MCP server serving an explicit allowlist of businesses (no cross-business search).
@@ -1105,6 +1152,7 @@ def build_multi_server(
     """
     resolved_embeddings = embeddings if embeddings is not None else EmbeddingConfig()
     resolved_consolidate = consolidate if consolidate is not None else ConsolidateConfig()
+    resolved_episodes = episodes if episodes is not None else EpisodesConfig()
     allowed = tuple(businesses)
     allowed_set = frozenset(allowed)
     opened: dict[str, Context] = {}
@@ -1138,6 +1186,7 @@ def build_multi_server(
                     timezone=timezone,
                     feedback_enabled=feedback_enabled,
                     consolidate=resolved_consolidate,
+                    episodes=resolved_episodes,
                     record_misses=record_misses,
                 )
                 ctx = opened[name] = _open_with_retry(scope)
@@ -1192,6 +1241,8 @@ def build_multi_server(
         )
     if resolved_consolidate.enabled:
         specs.extend(_CONSOLIDATE_SPECS)
+    if resolved_episodes.mcp_capture:
+        specs.append(_CAPTURE_EPISODE_SPEC)
     for spec in specs:
         if read_only and spec.writes:
             continue
@@ -1243,6 +1294,7 @@ def run(*, read_only: bool = False) -> None:
             tz_name = resolve_timezone_name()
             fb_enabled = resolve_feedback_enabled()
             cons_cfg = resolve_consolidate()
+            ep_cfg = resolve_episodes_config()
             rec_misses = resolve_record_misses()
         except IngatanError as exc:
             print(f"ingatan: {exc.message}", file=sys.stderr)
@@ -1261,6 +1313,7 @@ def run(*, read_only: bool = False) -> None:
             timezone=tz_name,
             feedback_enabled=fb_enabled,
             consolidate=cons_cfg,
+            episodes=ep_cfg,
             record_misses=rec_misses,
         )
         try:

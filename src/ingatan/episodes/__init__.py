@@ -26,6 +26,7 @@ __all__ = [
     "TRUNCATE_AT",
     "Episode",
     "capture",
+    "capture_turn",
     "count_failure",
     "detect_signal",
     "find",
@@ -152,6 +153,29 @@ def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | 
         )
     assert cursor.lastrowid is not None
     return cursor.lastrowid
+
+
+def capture_turn(
+    ctx: Context,
+    *,
+    user_text: str,
+    assistant_text: str,
+    session: str | None = None,
+) -> tuple[bool, int | None, str | None]:
+    """Strip private/context blocks and record one turn into `episodes` for an open context.
+
+    Returns `(captured, episode_id, signal)`. Empty turns after stripping `<private>` or
+    `<ingatan-context>` blocks are silently skipped and return `(False, None, None)`.
+    """
+    stripped_user, user_had_blocks = strip_blocks(user_text)
+    stripped_assistant, _ = strip_blocks(assistant_text)
+    if user_had_blocks and not stripped_user.strip():
+        return False, None, None
+    if not stripped_user.strip() and not stripped_assistant.strip():
+        return False, None, None
+    signal = detect_signal(stripped_user)
+    episode_id = record(ctx, stripped_user, stripped_assistant, session=session)
+    return True, episode_id, signal
 
 
 def _log_failure(home: Path | None, exc: BaseException) -> None:

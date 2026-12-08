@@ -110,6 +110,7 @@ key); conflicts are surfaced for explicit `supersede` or `confirm`.
 
 **Guarded by.**
 - `tests/search/test_semantic_profiles.py`
+- `tests/search/test_phase2_retrieval.py`
 - `tests/search/test_audit3_lexical_conflict.py`
 - `tests/search/test_conflict_order.py`
 - `tests/search/test_entity_drift.py::test_honorific_drift_hints_without_rewriting`
@@ -151,6 +152,9 @@ by default so the default tool schema stays within its size budget.
 - `tests/facts/test_feedback.py::test_mcp_rate_tool_registered_only_when_feedback_enabled`
 - `tests/facts/test_consolidate.py::test_mcp_consolidate_tools_opt_in_and_cli_log_undo_pass`
 - `tests/integrations/test_hook_inject_recall.py::test_user_prompt_injects_hits_skips_short_brief_and_repeats_and_prevents_tag_escape`
+- `tests/integrations/test_multi_harness.py`
+- `tests/cli/test_setup.py`
+- `tests/ingest/test_dialogue_chunking.py`
 
 **Known gaps.**
 - Hook latency on Windows (process startup + SQLite open) is measured manually during real

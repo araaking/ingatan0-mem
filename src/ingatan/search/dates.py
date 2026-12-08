@@ -8,6 +8,7 @@ phrases are removed from the query string; bare words such as `lalu` or `ini` ar
 from __future__ import annotations
 
 import calendar
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -19,9 +20,12 @@ from ingatan.errors import ValidationError
 
 __all__ = [
     "DateWindow",
+    "TemporalHints",
     "extract_fact_dates",
     "parse_between",
     "parse_query_date_window",
+    "parse_temporal_hints",
+    "temporal_alignment_score",
 ]
 
 _MONTH_ALT = "|".join(sorted(MONTH_MAP, key=len, reverse=True))
@@ -286,3 +290,142 @@ def parse_between(between: Sequence[str], *, tz_name: str = "") -> DateWindow:
     if start_iso > end_iso:
         raise ValidationError("`between` start date must be on or before end date.")
     return DateWindow(start_iso, end_iso, "", start_date, end_date)
+
+
+_WEEKDAY_PATTERNS: tuple[tuple[re.Pattern[str], int], ...] = (
+    (re.compile(r"\b(?:monday|senin)\b", re.IGNORECASE), 0),
+    (re.compile(r"\b(?:tuesday|selasa)\b", re.IGNORECASE), 1),
+    (re.compile(r"\b(?:wednesday|rabu)\b", re.IGNORECASE), 2),
+    (re.compile(r"\b(?:thursday|kamis)\b", re.IGNORECASE), 3),
+    (re.compile(r"\b(?:friday|jumat|jum'at)\b", re.IGNORECASE), 4),
+    (re.compile(r"\b(?:saturday|sabtu)\b", re.IGNORECASE), 5),
+    (
+        re.compile(
+            r"\bsunday\b|\bhari\s+minggu\b|\bminggu\s+(?:pagi|siang|sore|malam)\b"
+            r"|\bMinggu\b(?!\s+(?:lalu|ini|depan|ke|yang)\b)",
+        ),
+        6,
+    ),
+)
+
+_ORDERING_QUESTION_RE = re.compile(
+    r"\b(?:which\s+(?:came|happened)\s+first|before\s+or\s+after|what\s+order|chronological|"
+    r"urutan|mana\s+yang\s+(?:lebih\s+)?(?:dulu|duluan)|lebih\s+(?:dulu|duluan)\s+mana|"
+    r"sebelum\s+atau\s+sesudah)\b",
+    re.IGNORECASE,
+)
+_RECENT_CUE_RE = re.compile(
+    r"\b(?:latest|most\s+recent|newest|current|currently|terbaru|paling\s+baru|"
+    r"saat\s+ini|sekarang|terkini)\b",
+    re.IGNORECASE,
+)
+_EARLIEST_CUE_RE = re.compile(
+    r"\b(?:originally|initial|initially|earliest|at\s+first|started\s+with|"
+    r"pertama\s+kali|awal\s+mula|awalnya|mula-mula|semula|paling\s+awal)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class TemporalHints:
+    """Soft temporal cues extracted from a query (weekdays, recency/earliness intent)."""
+
+    target_weekdays: frozenset[int] = frozenset()
+    prefer_recent: bool = False
+    prefer_earliest: bool = False
+
+
+def parse_temporal_hints(query: str) -> TemporalHints:
+    """Extract weekday filters and chronological bias hints from a bilingual query."""
+    text = (query or "").strip()
+    if not text:
+        return TemporalHints()
+    weekdays = frozenset(day for pattern, day in _WEEKDAY_PATTERNS if pattern.search(text))
+    if _ORDERING_QUESTION_RE.search(text):
+        return TemporalHints(target_weekdays=weekdays)
+    recent = bool(_RECENT_CUE_RE.search(text))
+    earliest = bool(_EARLIEST_CUE_RE.search(text))
+    if recent and earliest:
+        recent = earliest = False
+    return TemporalHints(
+        target_weekdays=weekdays,
+        prefer_recent=recent,
+        prefer_earliest=earliest,
+    )
+
+
+def _date_gap_days(target: date, start: date, end: date) -> int:
+    if start <= target <= end:
+        return 0
+    if target < start:
+        return (start - target).days
+    return (target - end).days
+
+
+def temporal_alignment_score(
+    valid_from: str,
+    mentioned_dates: Sequence[tuple[str, str]],
+    *,
+    window: DateWindow | None,
+    hints: TemporalHints,
+    reference: datetime,
+    tz: tzinfo,
+) -> float:
+    """Bounded `[0.0, 1.0]` alignment score from date proximity, weekday match, and order cue."""
+    if (
+        window is None
+        and not hints.target_weekdays
+        and not hints.prefer_recent
+        and not hints.prefer_earliest
+    ):
+        return 0.0
+
+    try:
+        vf_date = timeutil.parse(valid_from).astimezone(tz).date()
+    except Exception:
+        vf_date = reference.astimezone(tz).date()
+
+    parsed_mentions: list[tuple[date, date]] = []
+    for d_start, d_end in mentioned_dates:
+        try:
+            parsed_mentions.append((date.fromisoformat(d_start), date.fromisoformat(d_end)))
+        except ValueError:
+            continue
+
+    score = 0.0
+    if window is not None:
+        try:
+            w_s = date.fromisoformat(window.start_date)
+            w_e = date.fromisoformat(window.end_date)
+        except ValueError:
+            w_s = w_e = vf_date
+        best_gap = _date_gap_days(vf_date, w_s, w_e)
+        for ms, me in parsed_mentions:
+            if ms <= w_e and me >= w_s:
+                best_gap = 0
+                break
+            gap = min(_date_gap_days(ms, w_s, w_e), _date_gap_days(me, w_s, w_e))
+            best_gap = min(best_gap, gap)
+        if best_gap == 0:
+            score += 0.45
+        elif best_gap <= 180:
+            score += 0.30 * math.exp(-float(best_gap) / 45.0)
+
+    if hints.target_weekdays:
+        single_days = [ms for ms, me in parsed_mentions if ms == me]
+        if any(day.weekday() in hints.target_weekdays for day in single_days):
+            score += 0.35
+        elif vf_date.weekday() in hints.target_weekdays:
+            score += 0.20
+
+    if hints.prefer_recent or hints.prefer_earliest:
+        ref_date = reference.astimezone(tz).date()
+        cand_dates = [ms for ms, _ in parsed_mentions] + [vf_date]
+        anchor = min(cand_dates) if hints.prefer_earliest else max(cand_dates)
+        age = max(0, (ref_date - anchor).days)
+        if hints.prefer_recent:
+            score += 0.20 * math.exp(-float(age) / 30.0)
+        else:
+            score += 0.20 * (1.0 - math.exp(-float(age) / 30.0))
+
+    return min(1.0, score)

@@ -12,15 +12,20 @@ the server, so that the caller can report it.
 
 from __future__ import annotations
 
-import difflib
 import json
-import os
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ingatan.errors import ConfigError
+from ingatan.integrations._shared import (
+    ConfigChange,
+    diff_lines,
+    managed_env,
+    merge_json_file,
+    resolve_ingatan_command,
+    write_change,
+)
 
 __all__ = [
     "HOOK_ENTRIES",
@@ -30,6 +35,9 @@ __all__ = [
     "SETTINGS_FILE",
     "ConfigChange",
     "diff_lines",
+    "global_hooks_change",
+    "global_install_changes",
+    "global_mcp_change",
     "hooks_change",
     "mcp_entry_change",
     "own_start",
@@ -42,17 +50,6 @@ SERVER_ENTRY: dict[str, Any] = {"command": "ingatan", "args": ["serve"]}
 BY_HAND = "Add the server yourself: claude mcp add --scope project ingatan -- ingatan serve"
 
 _FIRST_INDENT = re.compile(r"^([ \t]+)\S", re.MULTILINE)
-
-
-@dataclass(frozen=True)
-class ConfigChange:
-    """A file as it is now and as it would be. `before` is empty when the file is missing."""
-
-    path: Path
-    before: str
-    after: str
-    # One line for the user about why the change is made, when it is not self-evident.
-    note: str = ""
 
 
 def _read(project_dir: Path) -> tuple[Path, str, dict[str, Any], dict[str, Any]]:
@@ -127,43 +124,101 @@ def mcp_entry_change(project_dir: Path) -> ConfigChange | None:
     return ConfigChange(path=path, before=before, after=after)
 
 
-def diff_lines(change: ConfigChange) -> list[str]:
-    """The change as a unified diff, one line per item, to show before asking."""
-    return list(
-        difflib.unified_diff(
-            change.before.splitlines(),
-            change.after.splitlines(),
-            fromfile=f"{change.path} (now)",
-            tofile=f"{change.path} (after)",
-            lineterm="",
-        )
+def global_mcp_change(home_dir: Path | None = None) -> ConfigChange | None:
+    """Register `ingatan serve` globally in `~/.claude.json` under `mcpServers.ingatan`."""
+    user_home = home_dir if home_dir is not None else Path.home()
+    path = user_home / ".claude.json"
+    cmd = resolve_ingatan_command()
+    env = managed_env("claude-code")
+
+    def mutate(data: dict[str, Any]) -> bool:
+        servers = data.setdefault("mcpServers", {})
+        if not isinstance(servers, dict):
+            raise ConfigError(f"`mcpServers` in {path} is not a JSON object. {BY_HAND}")
+        existing = servers.get(SERVER_NAME)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        if _start_of(existing) is not None:
+            return False
+        base = dict(existing) if isinstance(existing, dict) else {}  # pyright: ignore[reportUnknownArgumentType]
+        servers[SERVER_NAME] = {
+            **base,
+            "type": "stdio",
+            "command": cmd,
+            "args": ["serve"],
+            "env": env,
+        }
+        return True
+
+    return merge_json_file(path, mutate, by_hand_hint=BY_HAND)
+
+
+def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
+    """Register Ingatan's three Claude Code hooks in `~/.claude/settings.json`."""
+    user_home = home_dir if home_dir is not None else Path.home()
+    settings_path = user_home / SETTINGS_FILE
+    cmd = resolve_ingatan_command()
+    # Keep bare `ingatan` when resolved via fallback; use resolved path when available so
+    # desktop/IDE runs without interactive shell PATH still reach the hook binary.
+    entries: dict[str, dict[str, Any]] = json.loads(json.dumps(HOOK_ENTRIES))
+    for event_key, entry in entries.items():
+        for handler in entry.get("hooks", []):
+            handler["command"] = cmd
+            if event_key in ("SessionStart", "UserPromptSubmit", "Stop"):
+                args = list(handler.get("args", []))
+                if "--harness" not in args:
+                    args.extend(["--harness", "claude-code", "--agent", "claude-code"])
+                handler["args"] = args
+
+    def mutate(data: dict[str, Any]) -> bool:
+        hooks = data.setdefault("hooks", {})
+        if not isinstance(hooks, dict):
+            raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
+        changed = False
+        for event, entry in entries.items():
+            current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            if current is None:
+                hooks[event] = [entry]
+                changed = True
+            elif not isinstance(current, list):
+                raise ConfigError(
+                    f"`hooks.{event}` in {settings_path} is not a list. {_HOOKS_BY_HAND}"
+                )
+            elif not _has_ingatan_hook(current):
+                current.append(entry)  # pyright: ignore[reportUnknownMemberType]
+                changed = True
+        stop_entries = hooks.get("Stop")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        migrated = False
+        for entry in stop_entries if isinstance(stop_entries, list) else []:  # pyright: ignore[reportUnknownVariableType]
+            handlers = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            for handler in handlers if isinstance(handlers, list) else []:  # pyright: ignore[reportUnknownVariableType]
+                if _runs_stop_hook(handler) and handler.get("async") is True:  # pyright: ignore[reportUnknownMemberType]
+                    del handler["async"]  # pyright: ignore[reportUnknownMemberType]
+                    migrated = True
+        return changed or migrated
+
+    raw_change = merge_json_file(settings_path, mutate, by_hand_hint=_HOOKS_BY_HAND)
+    if raw_change is None:
+        return None
+    # Detect if migration happened by comparing before/after for async removal.
+    migrated_note = (
+        _MIGRATION_NOTE
+        if '"async": true' in raw_change.before and '"async": true' not in raw_change.after
+        else ""
+    )
+    return ConfigChange(
+        path=raw_change.path,
+        before=raw_change.before,
+        after=raw_change.after,
+        note=migrated_note,
     )
 
 
-def write_change(change: ConfigChange) -> None:
-    """Write `change.after` to `change.path`, replacing the file in one step.
-
-    A symlinked file is written through to its target (replacing the link itself would turn
-    it into a regular file). The file must still hold what the diff was made from: the user
-    confirmed that diff, not whatever the file became since.
-    """
-    try:
-        target = change.path.resolve()
-        try:
-            now = target.read_bytes().decode("utf-8") if target.is_file() else ""
-        except UnicodeDecodeError:
-            now = None
-        if now != change.before:
-            raise ConfigError(
-                f"{change.path} changed since the diff was shown, so nothing was written. "
-                "Run the command again."
-            )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_name(target.name + ".tmp")
-        temporary.write_bytes(change.after.encode("utf-8"))
-        os.replace(temporary, target)
-    except OSError as exc:
-        raise ConfigError(f"Cannot write {change.path}: {exc}") from exc
+def global_install_changes(home_dir: Path | None = None) -> list[ConfigChange]:
+    """Changes for global Claude Code setup (`~/.claude.json` + `~/.claude/settings.json`)."""
+    changes: list[ConfigChange] = []
+    for change in (global_mcp_change(home_dir), global_hooks_change(home_dir)):
+        if change is not None:
+            changes.append(change)
+    return changes
 
 
 # ---- hooks ------------------------------------------------------------------------------

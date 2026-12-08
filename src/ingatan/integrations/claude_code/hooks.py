@@ -33,6 +33,12 @@ from typing import Any
 
 from ingatan import episodes, search, timeutil
 from ingatan.errors import ConfigError
+from ingatan.integrations._hooks import (
+    HOOK_HARNESSES,
+    format_hook_output,
+    normalize_hook_payload,
+    read_transcript_assistant_delta,
+)
 from ingatan.redact import redact
 from ingatan.redact.tags import neutralize_context_tags, strip_blocks, wrap_context
 from ingatan.scope import (
@@ -42,10 +48,11 @@ from ingatan.scope import (
     find_config,
     open_context,
     resolve_scope,
+    validate_agent,
 )
 from ingatan.search.assemble import brief_fact_ids
 
-__all__ = ["EVENTS", "run"]
+__all__ = ["EVENTS", "HOOK_HARNESSES", "run"]
 
 ERROR_LOG_NAME = "capture-errors.log"
 ERROR_LOG_MAX_BYTES = 256 * 1024
@@ -146,20 +153,23 @@ def _log_note(home: Path, message: str) -> None:
         pass
 
 
-def _scope(payload: Mapping[str, Any]) -> Scope | None:
+def _scope(payload: Mapping[str, Any], *, agent: str | None = None) -> Scope | None:
     """Scope from the hook's `cwd` (nearest `.ingatan.toml`) with env overrides, or None."""
-    cwd = payload.get("cwd")
-    start = Path(cwd) if isinstance(cwd, str) and cwd.strip() else None
+    norm = normalize_hook_payload(payload)
+    start = Path(norm.cwd) if norm.cwd else None
+    env = dict(os.environ)
+    if agent is not None:
+        env["INGATAN_AGENT"] = validate_agent(agent)
     try:
         # A hook's stderr reaches nobody: the first-use report is left to the server and CLI.
-        return resolve_scope(start, os.environ, report_project_choice=False)
+        return resolve_scope(start, env, report_project_choice=False)
     except ConfigError as exc:
         # No configuration at all is the normal state of a project that does not use
         # Ingatan: stay silent. A configuration that exists but is broken is logged.
         configured = (
             find_config(start) is not None
-            or bool(os.environ.get("INGATAN_BUSINESS"))
-            or bool(os.environ.get("INGATAN_AGENT"))
+            or bool(env.get("INGATAN_BUSINESS"))
+            or (agent is None and bool(env.get("INGATAN_AGENT")))
         )
         if configured:
             _log_failure(None, exc, "scope")
@@ -277,10 +287,13 @@ def _inject_recall_for_prompt(scope: Scope, session_id: str, prompt: str) -> str
 # --------------------------------------------------------------------------- handlers
 
 
-def _session_start(payload: dict[str, Any], scope: Scope) -> str | None:
+def _session_start(
+    payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
+) -> str | None:
     from ingatan import brief  # lazy: the brief module is not needed by capture events
 
-    offer = _text(payload.get("source")) not in NO_OFFER_SOURCES
+    norm = normalize_hook_payload(payload, harness)
+    offer = norm.source not in NO_OFFER_SOURCES
     ctx = open_context(scope)
     try:
         # Build once, with the largest budget whose brief fits the cap inside the wrapper:
@@ -318,28 +331,30 @@ def _session_start(payload: dict[str, Any], scope: Scope) -> str | None:
     finally:
         ctx.close()
     if not wrapped:
-        return None
-    session_id = _text(payload.get("session_id")).strip()
+        return format_hook_output(harness, "session-start", None)
+    session_id = norm.session_id
     if session_id and text:
         with contextlib.suppress(Exception):
             ids = set(brief_fact_ids(text))
             if ids:
                 _save_served(scope, session_id, _load_served(scope, session_id) | ids)
-    # ASCII-escaped JSON stays valid whatever encoding the console or pipe uses.
-    return json.dumps(
-        {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": wrapped}}
-    )
+    return format_hook_output(harness, "session-start", wrapped)
 
 
-def _user_prompt(payload: dict[str, Any], scope: Scope) -> str | None:
-    session_id = _text(payload.get("session_id")).strip()
-    prompt = _text(payload.get("prompt"))
+def _user_prompt(
+    payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
+) -> str | None:
+    norm = normalize_hook_payload(payload, harness)
+    if harness == "antigravity" and norm.invocation_num is not None and norm.invocation_num > 0:
+        return format_hook_output(harness, "user-prompt", None)
+    session_id = norm.session_id
+    prompt = norm.prompt
     if not session_id or not prompt.strip():
-        return None
+        return format_hook_output(harness, "user-prompt", None)
     prompt, _ = strip_blocks(prompt)
     if not prompt.strip():
-        return None
-    path = _pending_path(scope, session_id, _text(payload.get("prompt_id")).strip())
+        return format_hook_output(harness, "user-prompt", None)
+    path = _pending_path(scope, session_id, norm.prompt_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         scope.home.chmod(0o700)
@@ -363,17 +378,10 @@ def _user_prompt(payload: dict[str, Any], scope: Scope) -> str | None:
             injected = _inject_recall_for_prompt(scope, session_id, prompt)
         except Exception as exc:
             _log_failure(scope.home, exc, "inject-recall")
-            return None
+            return format_hook_output(harness, "user-prompt", None)
         if injected:
-            return json.dumps(
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": "UserPromptSubmit",
-                        "additionalContext": injected,
-                    }
-                }
-            )
-    return None
+            return format_hook_output(harness, "user-prompt", injected)
+    return format_hook_output(harness, "user-prompt", None)
 
 
 def _prune_pending(folder: Path) -> None:
@@ -411,22 +419,25 @@ def _drop_older_prompts(own: Path, claimed: Path) -> None:
                 other.unlink()
 
 
-def _stop(payload: dict[str, Any], scope: Scope) -> str | None:
-    if payload.get("stop_hook_active") is True:
-        return None
-    session_id = _text(payload.get("session_id")).strip()
+def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code") -> str | None:
+    norm = normalize_hook_payload(payload, harness)
+    if norm.stop_hook_active or norm.continuation_active:
+        return format_hook_output(harness, "stop", None)
+    if (
+        harness == "antigravity"
+        and norm.termination_reason
+        and norm.termination_reason != "NO_TOOL_CALL"
+    ):
+        return format_hook_output(harness, "stop", None)
+    session_id = norm.session_id
     if not session_id:
-        return None
+        return format_hook_output(harness, "stop", None)
     # The prompt's own file when the payload names it; else, or when no such file exists
     # (the two events need not carry the same id), the one file of the session.
-    prompt_id = _text(payload.get("prompt_id")).strip()
+    prompt_id = norm.prompt_id
     paths = [_pending_path(scope, session_id)]
     if prompt_id:
         paths.insert(0, _pending_path(scope, session_id, prompt_id))
-    # Claim the file with an atomic rename. An older install runs Stop async and prompts can
-    # be queued, so the next prompt can arrive while this one is still capturing: it then
-    # writes a file this Stop neither reads nor deletes, and a prompt Stop already claimed
-    # cannot be overwritten.
     claimed: Path | None = None
     for path in paths:
         candidate = path.with_name(f"{path.stem}.{uuid.uuid4().hex}{CLAIMED_SUFFIX}")
@@ -438,24 +449,34 @@ def _stop(payload: dict[str, Any], scope: Scope) -> str | None:
         if prompt_id and path == paths[0]:
             _drop_older_prompts(path, claimed)
         break
-    if claimed is None:
-        return None
-    try:
-        with contextlib.suppress(OSError):
-            os.utime(claimed)  # the file kept the prompt's age: restart it for the prune
-        pending = json.loads(claimed.read_text(encoding="utf-8"))
-        user_text = _text(pending.get("prompt")) if isinstance(pending, dict) else ""  # pyright: ignore[reportUnknownMemberType]
-        if not user_text.strip():
-            return None
-        reply = _text(payload.get("last_assistant_message"))
-        if not reply.strip():
-            reply = _last_assistant_text(_text(payload.get("transcript_path")))
-        # `capture` redacts and truncates, logs its own failures and never raises.
-        episodes.capture(scope, user_text, reply, session=session_id)
-    finally:
-        with contextlib.suppress(OSError):
-            claimed.unlink()
-    return None
+    user_text = ""
+    if claimed is not None:
+        try:
+            with contextlib.suppress(OSError):
+                os.utime(claimed)  # the file kept the prompt's age: restart it for the prune
+            pending = json.loads(claimed.read_text(encoding="utf-8"))
+            user_text = _text(pending.get("prompt")) if isinstance(pending, dict) else ""  # pyright: ignore[reportUnknownMemberType]
+        finally:
+            with contextlib.suppress(OSError):
+                claimed.unlink()
+    elif harness == "antigravity" and norm.prompt.strip():
+        stripped, _ = strip_blocks(norm.prompt)
+        user_text = redact(stripped[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[
+            : episodes.TRUNCATE_AT
+        ]
+    if not user_text.strip():
+        return format_hook_output(harness, "stop", None)
+    reply = norm.last_assistant_message
+    if not reply.strip() and norm.transcript_path:
+        if harness == "claude-code":
+            reply = _last_assistant_text(norm.transcript_path)
+        else:
+            reply = read_transcript_assistant_delta(
+                scope, norm.transcript_path
+            ) or _last_assistant_text(norm.transcript_path)
+    # `capture` redacts and truncates, logs its own failures and never raises.
+    episodes.capture(scope, user_text, reply, session=session_id)
+    return format_hook_output(harness, "stop", None)
 
 
 def _content_text(content: Any) -> str:
@@ -539,24 +560,43 @@ EVENTS: dict[str, _Handler] = {
     "user-prompt": _user_prompt,
     "stop": _stop,
 }
-# The names Claude Code itself gives these events (`hook_event_name` in the payload).
+# Event name aliases across Claude Code, Codex CLI, and Antigravity.
 EVENT_ALIASES: dict[str, str] = {
     "sessionstart": "session-start",
     "userpromptsubmit": "user-prompt",
     "user-prompt-submit": "user-prompt",
+    "pre-invocation": "user-prompt",
+    "preinvocation": "user-prompt",
 }
 
 
 # --------------------------------------------------------------------------- entry point
 
 
-def run(event: str) -> int:
+def _call_handler(
+    handler: Any,
+    payload: dict[str, Any],
+    scope: Scope,
+    harness: str,
+) -> str | None:
+    """Invoke `handler`, passing `harness` when supported (keeps monkeypatched tests working)."""
+    import inspect
+
+    sig = inspect.signature(handler)
+    if "harness" in sig.parameters:
+        return handler(payload, scope, harness=harness)  # type: ignore[no-any-return]
+    return handler(payload, scope)  # type: ignore[no-any-return]
+
+
+def run(event: str, *, harness: str = "claude-code", agent: str | None = None) -> int:
     """Run one hook event. Always returns 0 and prints only the intended output."""
     output: str | None = None
     home: Path | None = None
+    norm_harness = harness.strip().casefold() or "claude-code"
     try:
         name = event.strip().lower()
-        handler = EVENTS.get(EVENT_ALIASES.get(name, name))
+        canonical = EVENT_ALIASES.get(name, name)
+        handler = EVENTS.get(canonical)
         if handler is None:
             # Exit 0 all the same (a hook must not break the session), but leave a trace:
             # a misspelt event in settings.json would otherwise capture nothing, unseen.
@@ -567,13 +607,19 @@ def run(event: str) -> int:
             )
             return 0
         payload = _read_payload()
-        scope = _scope(payload)
+        if agent is None:
+            scope = _scope(payload)
+        else:
+            import inspect
+
+            sig = inspect.signature(_scope)
+            scope = _scope(payload, agent=agent) if "agent" in sig.parameters else _scope(payload)
         if scope is None:
             return 0
         home = scope.home
-        # Anything a library prints by accident must not reach Claude Code's stdout.
+        # Anything a library prints by accident must not reach the harness stdout.
         with contextlib.redirect_stdout(io.StringIO()):
-            output = handler(payload, scope)
+            output = _call_handler(handler, payload, scope, norm_harness)
     except Exception as exc:
         _log_failure(home, exc, event)
         output = None

@@ -85,6 +85,20 @@ hooks_app = typer.Typer(
     pretty_exceptions_enable=False,
 )
 app.add_typer(hooks_app, name="hooks")
+episode_app = typer.Typer(
+    help="Record or manage captured conversation episodes.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(episode_app, name="episode")
+integrations_app = typer.Typer(
+    help="Inspect multi-harness integration status (MCP, hooks, plugins, extensions).",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(integrations_app, name="integrations")
 
 
 AgentOption = Annotated[

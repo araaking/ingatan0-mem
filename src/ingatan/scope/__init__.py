@@ -51,6 +51,7 @@ __all__ = [
     "Context",
     "Deadline",
     "EmbeddingConfig",
+    "EpisodesConfig",
     "LlmConfig",
     "RedirectRefused",
     "Scope",
@@ -68,10 +69,12 @@ __all__ = [
     "parse_bool",
     "parse_embeddings",
     "parse_episode_share",
+    "parse_episodes_config",
     "parse_llm",
     "parse_max_pinned",
     "resolve_allowed_businesses",
     "resolve_episode_share",
+    "resolve_episodes_config",
     "resolve_max_pinned",
     "resolve_read_only",
     "resolve_recall_token_budget",
@@ -169,6 +172,13 @@ class ConsolidateConfig:
 
 
 @dataclass(frozen=True)
+class EpisodesConfig:
+    """Optional MCP episode capture settings (`[episodes]`). Off by default."""
+
+    mcp_capture: bool = False
+
+
+@dataclass(frozen=True)
 class Scope:
     business: str
     agent: str
@@ -186,6 +196,7 @@ class Scope:
     consolidate: ConsolidateConfig = ConsolidateConfig()
     record_misses: bool = False
     inject_recall: bool = False
+    episodes: EpisodesConfig = EpisodesConfig()
 
 
 def _warn(message: str) -> None:
@@ -324,6 +335,60 @@ def _parse_inject_recall(
             proj_sec["inject_recall"], label=f"[hooks] inject_recall in {project_origin}"
         )
     return True
+
+
+def parse_episodes_config(
+    source: Mapping[str, str],
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> EpisodesConfig:
+    """Resolve `[episodes] mcp_capture`: `INGATAN_MCP_CAPTURE`, else home config.
+
+    Off by default to keep the default eight-tool MCP schema budget intact. A project
+    `.ingatan.toml` may disable `mcp_capture`, never enable what home config kept off.
+    """
+    raw_env = (source.get("INGATAN_MCP_CAPTURE") or "").strip()
+    if raw_env:
+        return EpisodesConfig(mcp_capture=parse_bool(raw_env, label="INGATAN_MCP_CAPTURE"))
+    home_sec = home_cfg.get("episodes")
+    home_on = (
+        parse_bool(home_sec["mcp_capture"], label=f"[episodes] mcp_capture in {home_origin}")
+        if isinstance(home_sec, dict) and "mcp_capture" in home_sec
+        else False
+    )
+    proj_sec = project_cfg.get("episodes")
+    if isinstance(proj_sec, dict) and "mcp_capture" in proj_sec:
+        proj_on = parse_bool(
+            proj_sec["mcp_capture"], label=f"[episodes] mcp_capture in {project_origin}"
+        )
+        if not proj_on:
+            return EpisodesConfig(mcp_capture=False)
+        if not home_on:
+            _warn(
+                f"[episodes] mcp_capture = true in {project_origin} is ignored because "
+                f"{home_origin} does not enable it."
+            )
+            return EpisodesConfig(mcp_capture=False)
+    return EpisodesConfig(mcp_capture=home_on)
+
+
+def resolve_episodes_config(
+    start: Path | None = None, env: Mapping[str, str] | None = None
+) -> EpisodesConfig:
+    """`[episodes]` as `resolve_scope` resolves it (default disabled)."""
+    source = os.environ if env is None else env
+    home = data_home(source)
+    config_file = find_config(start)
+    config = _read_config(config_file) if config_file is not None else {}
+    return parse_episodes_config(
+        source,
+        config,
+        str(config_file) if config_file is not None else CONFIG_NAME,
+        load_home_config(home),
+        str(home / HOME_CONFIG_NAME),
+    )
 
 
 def parse_record_misses(config: Mapping[str, Any], origin: str) -> bool | None:
@@ -1160,6 +1225,7 @@ def resolve_scope(
             )
         ),
         inject_recall=_parse_inject_recall(source, config, project_origin, home_cfg, home_origin),
+        episodes=parse_episodes_config(source, config, project_origin, home_cfg, home_origin),
     )
 
 

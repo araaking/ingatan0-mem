@@ -133,10 +133,18 @@ def retract(
         ),
     ],
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
+    as_agent: Annotated[
+        bool,
+        typer.Option(
+            "--as-agent",
+            help="Respect require_approval instead of bypassing the queue as the user.",
+        ),
+    ] = False,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
     agent: AgentOption = None,
     business: BusinessOption = None,
 ) -> None:
-    """Withdraw a fact that was never true, as the user (any tier, no approval queue).
+    """Withdraw a fact that was never true (any tier).
 
     The fact is closed and kept with the reason; remembering the same statement again is
     refused. `ingatan undo` of the retract entry takes it back.
@@ -146,14 +154,17 @@ def retract(
         if found is None:
             raise NotFoundError(f"No fact {fact_id}.")
         row = found[1]
-        if not yes:
+        if not yes and not as_agent:
             typer.echo(f"{fact_id}  [{row['tier']}]  {safe(str(row['agent']))}")
             typer.echo(f"    {shorten(str(row['text']), 300)}")
             typer.echo(f"    reason: {shorten(reason, 300)}")
             if not typer.confirm("Retract this fact as never true?"):
                 typer.echo("Nothing was retracted.")
                 raise typer.Exit(1)
-        result = facts.retract(ctx, fact_id, reason, by_user=True)
+        result = facts.retract(ctx, fact_id, reason, by_user=not as_agent)
+    if json_out:
+        typer.echo(json.dumps(dataclasses.asdict(result), ensure_ascii=False, sort_keys=True))
+        return
     typer.echo(one_line(result.message))
 
 
