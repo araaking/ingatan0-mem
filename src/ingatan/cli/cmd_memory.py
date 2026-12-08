@@ -91,13 +91,22 @@ def remember(
         bool,
         typer.Option("--check-conflicts/--no-check-conflicts", help="Look for similar facts."),
     ] = True,
+    as_agent: Annotated[
+        bool,
+        typer.Option(
+            "--as-agent",
+            help="Respect require_approval instead of bypassing the queue as the user.",
+        ),
+    ] = False,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
-    """Save a fact as the user (business tier by default, no approval queue)."""
+    """Save a fact (as the user by default, or respecting approval mode with `--as-agent`)."""
     with open_ctx(business=business, agent=agent) as ctx:
+        target_ctx = ctx if as_agent else as_user(ctx)
         result = facts.remember(
-            as_user(ctx),
+            target_ctx,
             text,
             keywords=keyword,
             entities=entity,
@@ -114,6 +123,24 @@ def remember(
             check_conflicts=check_conflicts,
             source={"session": "cli"},
         )
+    if json_out:
+        typer.echo(
+            json.dumps(
+                {
+                    "fact_id": result.fact_id,
+                    "proposal_id": result.proposal_id,
+                    "similar": result.similar,
+                    "message": result.message,
+                    "entity_hints": list(result.entity_hints),
+                    "refused": result.fact_id is None and result.proposal_id is None,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+        if result.fact_id is None and result.proposal_id is None:
+            raise typer.Exit(1)
+        return
     typer.echo(one_line(result.message))
     for item in result.similar:
         reason = f", {item['reason']}" if item.get("reason") else ""
@@ -129,12 +156,23 @@ def remember(
 def supersede(
     old: Annotated[str, typer.Argument(help="Id of the outdated fact.")],
     new: Annotated[str, typer.Argument(help="Id of the fact that replaces it.")],
+    as_agent: Annotated[
+        bool,
+        typer.Option(
+            "--as-agent",
+            help="Respect require_approval instead of bypassing the queue as the user.",
+        ),
+    ] = False,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
-    """Replace an outdated fact by a newer one, as the user (no approval queue)."""
+    """Replace an outdated fact by a newer one."""
     with open_ctx(business=business, agent=agent) as ctx:
-        result = facts.supersede(as_user(ctx), old, new)
+        result = facts.supersede(ctx if as_agent else as_user(ctx), old, new)
+    if json_out:
+        typer.echo(json.dumps(dataclasses.asdict(result), ensure_ascii=False, sort_keys=True))
+        return
     typer.echo(one_line(result.message))
 
 
@@ -148,12 +186,20 @@ def confirm(
             "--reason", "-r", help="Why it still holds; name the other fact id for a conflict."
         ),
     ] = DEFAULT_CONFIRM_REASON,
+    as_agent: Annotated[
+        bool,
+        typer.Option("--as-agent", help="Run under agent scope instead of forcing user mode."),
+    ] = False,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
     """Confirm that a fact is still true: its review date moves on, its doubt is cleared."""
     with open_ctx(business=business, agent=agent) as ctx:
-        result = facts.confirm(as_user(ctx), fact_id, reason)
+        result = facts.confirm(ctx if as_agent else as_user(ctx), fact_id, reason)
+    if json_out:
+        typer.echo(json.dumps(dataclasses.asdict(result), ensure_ascii=False, sort_keys=True))
+        return
     typer.echo(one_line(result.message))
 
 
@@ -167,10 +213,18 @@ def brief_command(
         int | None,
         typer.Option(help="Token budget to build it with (default: the configured one)."),
     ] = None,
+    offer_episodes: Annotated[
+        bool,
+        typer.Option(
+            "--offer-episodes",
+            help="Also offer pending captured turns in the brief (marks them offered).",
+        ),
+    ] = False,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
-    """Print the brief an agent gets at session start (without offering it any episode)."""
+    """Print the brief an agent gets at session start."""
     if budget is not None and budget < 1:
         raise ValidationError("--budget must be at least 1.")
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
@@ -179,11 +233,61 @@ def brief_command(
             view = Context(
                 dataclasses.replace(ctx.scope, token_budget=budget), ctx.business, ctx.glob
             )
-        text = brief_store.build(view, offer_episodes=False)
+        text = brief_store.build(view, offer_episodes=offer_episodes)
         used = brief_store.estimate_tokens(text)
         limit = view.scope.token_budget
+        resolved_business = view.scope.business
+        resolved_agent = view.scope.agent
+    if json_out:
+        typer.echo(
+            json.dumps(
+                {
+                    "business": resolved_business,
+                    "agent": resolved_agent,
+                    "brief": text,
+                    "estimated_tokens": used,
+                    "token_budget": limit,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+        return
     typer.echo(safe(text, keep_newlines=True))
     typer.echo(f"About {used} of {limit} tokens.", err=True)
+
+
+@app.command("history")
+@cli_command
+def history_command(
+    id_or_entity: Annotated[str, typer.Argument(help="Fact id, proposal id, or entity name.")],
+    limit: Annotated[int, typer.Option("--limit", "-n", min=1, help="Max entries to show.")] = 50,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+    business: BusinessOption = None,
+    agent: AgentOption = None,
+) -> None:
+    """Show the change history of one fact/proposal or everything stored about an entity."""
+    from ingatan.cli.render import log_line
+
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
+        entries = facts.history(ctx, id_or_entity)[-limit:]
+    if json_out:
+        typer.echo(
+            json.dumps(
+                {
+                    "target": id_or_entity,
+                    "entries": [dataclasses.asdict(entry) for entry in entries],
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+        return
+    if not entries:
+        typer.echo(f"No history for {id_or_entity}.")
+        return
+    for entry in entries:
+        typer.echo(log_line(entry))
 
 
 @app.command()

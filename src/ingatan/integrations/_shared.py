@@ -1,0 +1,354 @@
+"""Shared atomic config merge, executable resolution, and managed-file helpers."""
+
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import re
+import shutil
+import sys
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ingatan.errors import ConfigError
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover - Python 3.10 fallback
+    import tomli as tomllib
+
+__all__ = [
+    "ConfigChange",
+    "diff_lines",
+    "ensure_managed_text_file",
+    "managed_env",
+    "merge_json_file",
+    "merge_managed_markdown",
+    "merge_toml_sections",
+    "resolve_ingatan_command",
+    "write_change",
+]
+
+_FIRST_INDENT = re.compile(r"^([ \t]+)\S", re.MULTILINE)
+_TOML_SECTION_RE = re.compile(r"^\s*\[([^\[\]\r\n]+)\]\s*(?:#.*)?$")
+_TOML_ARRAY_TABLE_RE = re.compile(r"^\s*\[\[([^\[\]\r\n]+)\]\]\s*(?:#.*)?$")
+
+
+@dataclass(frozen=True)
+class ConfigChange:
+    """A file as it is now and as it would be. `before` is empty when the file is missing."""
+
+    path: Path
+    before: str
+    after: str
+    note: str = ""
+
+
+def diff_lines(change: ConfigChange) -> list[str]:
+    """The change as a unified diff, one line per item, to show before asking."""
+    return list(
+        difflib.unified_diff(
+            change.before.splitlines(),
+            change.after.splitlines(),
+            fromfile=f"{change.path} (now)",
+            tofile=f"{change.path} (after)",
+            lineterm="",
+        )
+    )
+
+
+def write_change(change: ConfigChange) -> None:
+    """Write `change.after` to `change.path`, replacing the file atomically.
+
+    A symlinked file is written through to its target. Refuses if the file changed
+    between diff preview and confirmation.
+    """
+    try:
+        target = change.path.resolve()
+        try:
+            now = target.read_bytes().decode("utf-8") if target.is_file() else ""
+        except UnicodeDecodeError:
+            now = None
+        if now != change.before:
+            raise ConfigError(
+                f"{change.path} changed since the diff was shown, so nothing was written. "
+                "Run the command again."
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".tmp")
+        temporary.write_bytes(change.after.encode("utf-8"))
+        os.replace(temporary, target)
+    except OSError as exc:
+        raise ConfigError(f"Cannot write {change.path}: {exc}") from exc
+
+
+def resolve_ingatan_command() -> str:
+    """Best launcher path for GUI/IDE clients that do not inherit interactive shell `PATH`."""
+    argv0 = (sys.argv[0] if sys.argv else "").strip()
+    if argv0:
+        candidate = Path(argv0)
+        if candidate.stem.casefold() == "ingatan" and candidate.is_file():
+            return str(candidate.resolve())
+    found = shutil.which("ingatan")
+    if found:
+        return str(Path(found).resolve())
+    return "ingatan"
+
+
+def managed_env(agent: str, *, env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Environment block for a global entry: pins `INGATAN_AGENT` and `INGATAN_HOME`."""
+    source = os.environ if env is None else env
+    out = {"INGATAN_AGENT": agent}
+    home = (source.get("INGATAN_HOME") or "").strip()
+    if home:
+        out["INGATAN_HOME"] = home
+    return out
+
+
+def merge_json_file(
+    path: Path,
+    mutator: Callable[[dict[str, Any]], bool],
+    *,
+    by_hand_hint: str,
+    note: str = "",
+) -> ConfigChange | None:
+    """Read a JSON object file, apply `mutator(data)`, and return `ConfigChange` if changed."""
+    try:
+        before = path.read_bytes().decode("utf-8") if path.is_file() else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"Cannot read {path}: {exc}. {by_hand_hint}") from exc
+    data: dict[str, Any] = {}
+    if before.strip():
+        try:
+            parsed = json.loads(before)
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"{path} is not valid JSON ({exc}). {by_hand_hint}") from exc
+        if not isinstance(parsed, dict):
+            raise ConfigError(f"{path} does not hold a JSON object. {by_hand_hint}")
+        data = parsed  # pyright: ignore[reportUnknownVariableType]
+    if not mutator(data):
+        return None
+    indent_match = _FIRST_INDENT.search(before)
+    indent: str | int = indent_match.group(1) if indent_match else 2
+    after = json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
+    if "\r\n" in before:
+        after = after.replace("\n", "\r\n")
+    return ConfigChange(path=path, before=before, after=after, note=note)
+
+
+def _format_toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        items = ", ".join(_format_toml_value(item) for item in value)  # pyright: ignore[reportUnknownVariableType]
+        return f"[{items}]"
+    if isinstance(value, Mapping):
+        pairs = ", ".join(
+            f"{_format_toml_key(str(k))} = {_format_toml_value(v)}"  # pyright: ignore[reportUnknownArgumentType]
+            for k, v in value.items()  # pyright: ignore[reportUnknownVariableType]
+        )
+        return f"{{ {pairs} }}" if pairs else "{}"
+    raise TypeError(f"Unsupported TOML value: {type(value).__name__}")
+
+
+def _format_toml_key(key: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        return key
+    return json.dumps(key, ensure_ascii=False)
+
+
+def _toml_header_key(line: str) -> tuple[str | None, bool]:
+    arr = _TOML_ARRAY_TABLE_RE.match(line)
+    if arr:
+        return arr.group(1).strip(), True
+    sec = _TOML_SECTION_RE.match(line)
+    if sec:
+        return sec.group(1).strip(), False
+    return None, False
+
+
+def _render_toml_section(section: str, values: Mapping[str, Any]) -> list[str]:
+    lines = [f"[{section}]"]
+    for key, val in values.items():
+        lines.append(f"{_format_toml_key(key)} = {_format_toml_value(val)}")
+    return lines
+
+
+def _upsert_toml_keys_in_block(block_lines: list[str], values: Mapping[str, Any]) -> list[str]:
+    """Update or append keys in an existing `[section]` line block, preserving comments."""
+    result: list[str] = []
+    seen: set[str] = set()
+    key_pattern = re.compile(r"^(\s*)([A-Za-z0-9_.-]+|\"[^\"]+\")\s*=")
+    for idx, line in enumerate(block_lines):
+        if idx == 0:
+            result.append(line)
+            continue
+        match = key_pattern.match(line)
+        if match:
+            raw_key = match.group(2).strip().strip('"')
+            if raw_key in values:
+                seen.add(raw_key)
+                result.append(
+                    f"{match.group(1)}{_format_toml_key(raw_key)} = "
+                    f"{_format_toml_value(values[raw_key])}"
+                )
+                continue
+        result.append(line)
+    # Insert missing keys before trailing blank lines so formatting stays tidy.
+    insert_at = len(result)
+    while insert_at > 1 and not result[insert_at - 1].strip():
+        insert_at -= 1
+    additions = [
+        f"{_format_toml_key(k)} = {_format_toml_value(v)}"
+        for k, v in values.items()
+        if k not in seen
+    ]
+    return result[:insert_at] + additions + result[insert_at:]
+
+
+def merge_toml_sections(
+    path: Path,
+    sections: Mapping[str, Mapping[str, Any]],
+    *,
+    replace_sections: frozenset[str] = frozenset(),
+    by_hand_hint: str,
+    note: str = "",
+) -> ConfigChange | None:
+    """Safely upsert TOML `[section]` tables, keeping top-level keys above all `[tables]`.
+
+    Validates both existing and resulting TOML with `tomllib.loads` so an invalid source
+    file or merge never damages user configuration.
+    """
+    try:
+        before = path.read_bytes().decode("utf-8") if path.is_file() else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"Cannot read {path}: {exc}. {by_hand_hint}") from exc
+    if before.strip():
+        try:
+            tomllib.loads(before)
+        except Exception as exc:
+            raise ConfigError(f"{path} is not valid TOML ({exc}). {by_hand_hint}") from exc
+
+    newline = "\r\n" if "\r\n" in before else "\n"
+    raw_lines = before.replace("\r\n", "\n").splitlines() if before else []
+
+    preamble: list[str] = []
+    blocks: list[tuple[str, bool, list[str]]] = []
+    current_name: str | None = None
+    current_is_array = False
+    current_lines: list[str] = []
+
+    for line in raw_lines:
+        header, is_array = _toml_header_key(line)
+        if header is not None:
+            if current_name is None:
+                preamble = current_lines
+            else:
+                blocks.append((current_name, current_is_array, current_lines))
+            current_name = header
+            current_is_array = is_array
+            current_lines = [line]
+        else:
+            current_lines.append(line)
+    if current_name is None:
+        preamble = current_lines
+    else:
+        blocks.append((current_name, current_is_array, current_lines))
+
+    updated_sections: set[str] = set()
+    new_blocks: list[tuple[str, bool, list[str]]] = []
+    for name, is_array, lines in blocks:
+        # Remove dotted sub-tables when replacing a table we own (e.g. [mcp_servers.ingatan.env]).
+        if not is_array and any(name.startswith(f"{owned}.") for owned in replace_sections):
+            continue
+        if not is_array and name in sections:
+            updated_sections.add(name)
+            if name in replace_sections:
+                lines = _render_toml_section(name, sections[name])
+            else:
+                lines = _upsert_toml_keys_in_block(lines, sections[name])
+        new_blocks.append((name, is_array, lines))
+
+    for name, values in sections.items():
+        if name not in updated_sections:
+            new_blocks.append((name, False, _render_toml_section(name, values)))
+
+    out_lines: list[str] = list(preamble)
+    for _, _, block in new_blocks:
+        if out_lines and out_lines[-1].strip():
+            out_lines.append("")
+        out_lines.extend(block)
+    after_lf = "\n".join(out_lines).rstrip("\n") + "\n"
+    try:
+        tomllib.loads(after_lf)
+    except Exception as exc:
+        raise ConfigError(f"Generated invalid TOML for {path}: {exc}. {by_hand_hint}") from exc
+    after = after_lf.replace("\n", newline)
+    if after == before:
+        return None
+    return ConfigChange(path=path, before=before, after=after, note=note)
+
+
+def merge_managed_markdown(
+    path: Path,
+    body: str,
+    *,
+    marker: str = "ingatan",
+    note: str = "",
+) -> ConfigChange | None:
+    """Upsert a `<!-- <marker>:start --> ... <!-- <marker>:end -->` block in Markdown."""
+    try:
+        before = path.read_bytes().decode("utf-8") if path.is_file() else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"Cannot read {path}: {exc}") from exc
+
+    newline = "\r\n" if "\r\n" in before else "\n"
+    start_tag = f"<!-- {marker}:start -->"
+    end_tag = f"<!-- {marker}:end -->"
+    block = f"{start_tag}\n{body.strip()}\n{end_tag}"
+    normalized = before.replace("\r\n", "\n")
+
+    pattern = re.compile(
+        rf"{re.escape(start_tag)}.*?{re.escape(end_tag)}",
+        re.DOTALL,
+    )
+    if pattern.search(normalized):
+        after_lf = pattern.sub(lambda _: block, normalized, count=1)
+        if not after_lf.endswith("\n"):
+            after_lf += "\n"
+    elif normalized.strip():
+        after_lf = normalized.rstrip("\n") + "\n\n" + block + "\n"
+    else:
+        after_lf = block + "\n"
+
+    after = after_lf.replace("\n", newline)
+    if after == before:
+        return None
+    return ConfigChange(path=path, before=before, after=after, note=note)
+
+
+def ensure_managed_text_file(
+    path: Path,
+    content: str,
+    *,
+    note: str = "",
+) -> ConfigChange | None:
+    """Create or update a standalone managed file (`SKILL.md`, `plugin.json`, `*.ts`)."""
+    try:
+        before = path.read_bytes().decode("utf-8") if path.is_file() else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"Cannot read {path}: {exc}") from exc
+    normalized_content = content.rstrip("\n") + "\n"
+    after = normalized_content.replace("\n", "\r\n") if "\r\n" in before else normalized_content
+    if after == before:
+        return None
+    return ConfigChange(path=path, before=before, after=after, note=note)

@@ -25,6 +25,7 @@ from pathlib import Path
 from ingatan import audit, timeutil
 from ingatan.db import transaction
 from ingatan.errors import IngatanError, NotFoundError
+from ingatan.ingest.chunking import NoteChunk, chunk_section
 from ingatan.ingest.markdown import split_sections
 from ingatan.redact import redact
 from ingatan.scope import Context
@@ -195,11 +196,12 @@ def ingest_path(
         if hashes == {digest}:
             skipped.append(Skipped(stored, "unchanged"))
             continue
-        sections = [
-            (redact(section.heading), redact(section.text))
+        chunks: list[NoteChunk] = [
+            chunk
             for section in split_sections(content, file.name)
+            for chunk in chunk_section(redact(section.heading), redact(section.text))
         ]
-        if not sections and not hashes:
+        if not chunks and not hashes:
             # Nothing to store, and no older notes of this file to remove: say so, or the
             # file would be counted and then show up nowhere in the report.
             skipped.append(Skipped(stored, "empty file"))
@@ -211,11 +213,11 @@ def ingest_path(
         vectors = (
             embed_store.embed_batch(
                 ctx.scope.embeddings,
-                [f"{heading}\n{text}".strip() for heading, text in sections],
+                [f"{chunk.heading}\n{chunk.text}".strip() for chunk in chunks],
                 is_query=False,
             )
             if embeddings_on
-            else [None for _ in sections]
+            else [None for _ in chunks]
         )
         now = timeutil.iso(timeutil.now())
         with transaction(ctx.business):
@@ -235,19 +237,28 @@ def ingest_path(
                 (stored,),
             )
             removed = ctx.business.execute("DELETE FROM notes WHERE path = ?", (stored,)).rowcount
-            for (heading, text), vector in zip(sections, vectors, strict=True):
+            for chunk, vector in zip(chunks, vectors, strict=True):
                 note_id = ctx.business.execute(
-                    "INSERT INTO notes (path, heading, text, file_hash, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (stored, heading, text, digest, now),
+                    "INSERT INTO notes "
+                    "(path, heading, text, file_hash, created_at, is_user_chunk, fts_date_tokens) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        stored,
+                        chunk.heading,
+                        chunk.text,
+                        digest,
+                        now,
+                        1 if chunk.is_user_chunk else 0,
+                        chunk.fts_date_tokens,
+                    ),
                 ).lastrowid
                 if note_id is not None and embeddings_on:
                     # An empty vector means "could not embed": store nothing, compute nothing.
                     embed_store.store_note_embedding(
                         ctx.business,
                         int(note_id),
-                        heading,
-                        text,
+                        chunk.heading,
+                        chunk.text,
                         ctx.scope.embeddings,
                         vector=vector or [],
                     )
@@ -259,9 +270,9 @@ def ingest_path(
                     tier="business",
                     owner=ctx.scope.agent,
                     before=None,
-                    after={"path": stored, "heading": heading, "text": text},
+                    after={"path": stored, "heading": chunk.heading, "text": chunk.text},
                 )
-        created += len(sections)
+        created += len(chunks)
         replaced += removed
     if replaced:
         # Deleted note pages are zeroed by secure_delete; checkpoint so WAL

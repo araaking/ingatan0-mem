@@ -1,21 +1,28 @@
 # Set up Ingatan in Codex
 
-Codex is treated like any other MCP client: it connects to the same eight
-tools (`brief`, `recall`, `remember`, `supersede`, `confirm`, `retract`,
-`forget`, `history`) over stdio locally or streamable HTTP remotely. Codex has no
-Ingatan hooks, so there is no automatic brief injection or turn capture —
-the agent calls `brief` itself at the start of a session, as in HTTP mode.
-Marks follow the other guides: **not verified** means the pattern below
-follows MCP client conventions and has not been run with Ingatan against
-a real Codex yet.
+Codex integrates through the same eight MCP tools (`brief`, `recall`, `remember`,
+`supersede`, `confirm`, `retract`, `forget`, `history`) plus Codex CLI lifecycle
+hooks when configured via `ingatan setup`:
 
-## Local (stdio): install and scope
+```bash
+ingatan setup --client codex --yes
+# or configure every detected harness on this machine:
+ingatan setup --all --yes
+```
+
+Inspect installation state with `ingatan integrations status`.
+
+Marks follow the other guides: **not verified** means the TOML/hook pattern follows
+Codex CLI conventions and has not been run end-to-end against a live Codex session
+on every platform.
+
+## Local (stdio): automatic setup or manual config
 
 ```
 uv tool install ingatan          # or: pip install ingatan
 ```
 
-Give the project a scope (or set env variables instead):
+Give a project its own scope (or set global defaults):
 
 ```toml
 # .ingatan.toml
@@ -23,9 +30,14 @@ business = "tokoku"
 agent = "codex"
 ```
 
-Then add the server to your Codex MCP configuration. Codex reads
-`~/.codex/config.toml`; the table below is the usual shape — verify the
-exact keys against your Codex version (*not verified*):
+Running `ingatan setup --client codex --yes` atomically merges the following into
+`~/.codex/config.toml` and `~/.codex/hooks.json` without overwriting other tables:
+
+1. `[mcp_servers.ingatan]` (`command = "ingatan"`, `args = ["serve"]`, `env = { INGATAN_AGENT = "codex" }`).
+2. `developer_instructions` marker reminder pointing Codex at `brief` / `recall` / `remember`.
+3. `notify` handler invoking `ingatan hook --harness codex --agent codex --quiet-unscoped stop` plus `~/.codex/hooks.json` entries for `SessionStart` and `Stop`.
+
+Manual `~/.codex/config.toml` snippet (add `INGATAN_BUSINESS = "tokoku"` if no project `.ingatan.toml` exists):
 
 ```toml
 [mcp_servers.ingatan]
@@ -34,12 +46,7 @@ args = ["serve"]
 env = { INGATAN_BUSINESS = "tokoku", INGATAN_AGENT = "codex" }
 ```
 
-`INGATAN_BUSINESS` and `INGATAN_AGENT` are required in the block: Codex
-does not pass your shell environment to the server. To restrict Codex to read-only tools
-(`brief`, `recall`, `history`), pass `args = ["serve", "--read-only"]` (or set
-`INGATAN_READ_ONLY = "1"`). The same database (`~/.ingatan/tokoku.db` + `global.db`) is
-shared with Claude Code and Hermes on this machine; agent notes are still separated per
-agent name.
+To restrict Codex to read-only tools (`brief`, `recall`, `history`), pass `args = ["serve", "--read-only"]` (or set `INGATAN_READ_ONLY = "1"`). The same database (`~/.ingatan/tokoku.db` + `global.db`) is shared across harnesses on this machine; agent notes are still separated per agent name.
 
 ## Remote (HTTP): no local install
 

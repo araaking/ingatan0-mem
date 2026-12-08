@@ -64,7 +64,8 @@ def test_setup_without_terminal_needs_the_names(invoke: Invoke) -> None:
 def test_setup_rejects_an_unknown_client(invoke: Invoke) -> None:
     result = invoke(*BASE, "--no-semantic", "--client", "emacs")
     assert result.exit_code == 1, result.output
-    assert "claude-code, hermes, none" in result.output
+    assert "Unknown client" in result.output
+    assert "claude-code" in result.output and "codex" in result.output and "none" in result.output
 
 
 def test_setup_asks_on_a_terminal_for_what_was_not_passed(

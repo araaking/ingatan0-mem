@@ -130,12 +130,26 @@ def _sources(
     return notes, values
 
 
-def _check_config(env: dict[str, str]) -> tuple[Check, str | None, Scope | None]:
+def _check_config(
+    env: dict[str, str], *, require_business: bool = True
+) -> tuple[Check, str | None, Scope | None]:
     """The config check, business name to inspect, and resolved Scope (if valid)."""
     notes, values = _sources(env)
     try:
         scope = resolve_scope(env=env)
     except ConfigError as exc:
+        if (
+            not require_business
+            and find_config() is None
+            and not (env.get("INGATAN_BUSINESS") or "").strip()
+        ):
+            return (
+                Check(
+                    "config", "skip", "global setup (no business pinned in current folder)", notes
+                ),
+                None,
+                None,
+            )
         return (
             Check("config", "FAIL", exc.message, notes),
             _valid_business(values["business"]),
@@ -449,6 +463,16 @@ def _check_capture(scope: Scope | None, home: Path) -> Check:
     module = "ingatan.integrations.claude_code.status"
     health = _import(module, "inspect_capture_health")(scope, home)
     status, detail, notes = _import(module, "one_line_summary")(health)
+    try:
+        all_statuses = _import("ingatan.integrations.status", "inspect_all_integrations")(
+            scope, home
+        )
+        summary = _import("ingatan.integrations.status", "one_line_integrations_summary")(
+            all_statuses
+        )
+        notes = [*notes, summary]
+    except IngatanError:
+        pass
     return Check("capture", status, detail, notes)
 
 
@@ -467,6 +491,7 @@ def run_checks(
     agent: str | None = None,
     probe_embeddings: bool = True,
     deep: bool = False,
+    require_business: bool = True,
 ) -> list[Check]:
     env = dict(os.environ)
     if business is not None:
@@ -497,7 +522,7 @@ def run_checks(
             "It needs SQLite 3.42 or newer, and `forget` relies on it.",
         ),
     ]
-    config, resolved_business, scope = _check_config(env)
+    config, resolved_business, scope = _check_config(env, require_business=require_business)
     checks.append(config)
     checks.append(_check_embeddings(scope, probe=probe_embeddings))
     home = data_home(env)

@@ -1,0 +1,45 @@
+{
+  "id": "temporal-03-hari-dan-pertama-kali",
+  "title": "Pencarian hari dalam sepekan dan frasa 'pertama kali' mengangkat fakta yang sesuai tanpa kehilangan fakta sejajar",
+  "category": "temporal",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "senin",
+      "text": "Audit gudang kopi berlangsung pada 2026-10-05 dengan tim inti.",
+      "keywords": ["audit", "gudang", "kopi", "tim"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "advance_days",
+      "days": 10
+    },
+    {
+      "op": "remember",
+      "key": "selasa",
+      "text": "Audit gudang kopi berlangsung pada 2026-10-06 dengan tim cadangan.",
+      "keywords": ["audit", "gudang", "kopi", "tim"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "audit gudang kopi hari Senin",
+      "limit": 5,
+      "expect_first": "senin",
+      "expect_top5": ["senin", "selasa"]
+    },
+    {
+      "op": "recall",
+      "query": "kapan pertama kali audit gudang kopi dilakukan?",
+      "limit": 5,
+      "expect_first": "senin",
+      "expect_top5": ["senin", "selasa"]
+    }
+  ]
+}

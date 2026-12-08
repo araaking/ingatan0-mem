@@ -1,0 +1,59 @@
+{
+  "id": "ranking-03-multi-facet-perbandingan",
+  "title": "Kueri perbandingan dua entitas mengangkat kedua fakta utama walau banyak pengganggu bertopik sama",
+  "category": "ranking",
+  "source": "pattern",
+  "actors": {
+    "asisten": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "jne",
+      "text": "Ekspedisi JNE mematok tarif reguler Rp 18.000 per kg untuk paket Surabaya.",
+      "entities": ["JNE", "Surabaya"],
+      "keywords": ["ekspedisi", "tarif", "reguler", "surabaya"]
+    },
+    {
+      "op": "remember",
+      "key": "sicepat",
+      "text": "Ekspedisi SiCepat mematok tarif reguler Rp 16.500 per kg untuk paket Surabaya.",
+      "entities": ["SiCepat", "Surabaya"],
+      "keywords": ["ekspedisi", "tarif", "reguler", "surabaya"]
+    },
+    {
+      "op": "remember",
+      "key": "lain1",
+      "text": "Catatan tarif ekspedisi internal rute barat memakai armada ke-1.",
+      "entities": ["armada-1"],
+      "keywords": ["catatan", "tarif", "ekspedisi"]
+    },
+    {
+      "op": "remember",
+      "key": "lain2",
+      "text": "Catatan tarif ekspedisi internal rute barat memakai armada ke-2.",
+      "entities": ["armada-2"],
+      "keywords": ["catatan", "tarif", "ekspedisi"]
+    },
+    {
+      "op": "remember",
+      "key": "lain3",
+      "text": "Catatan tarif ekspedisi internal rute timur memakai armada ke-3.",
+      "entities": ["armada-3"],
+      "keywords": ["catatan", "tarif", "ekspedisi"]
+    },
+    {
+      "op": "remember",
+      "key": "lain4",
+      "text": "Catatan tarif ekspedisi internal rute selatan memakai armada ke-4.",
+      "entities": ["armada-4"],
+      "keywords": ["catatan", "tarif", "ekspedisi"]
+    },
+    {
+      "op": "recall",
+      "query": "bandingkan tarif JNE dan tarif SiCepat",
+      "limit": 5,
+      "expect_top5": ["jne", "sicepat"]
+    }
+  ]
+}

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
+import json
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -10,7 +12,7 @@ from typing import Annotated, Any
 
 import typer
 
-from ingatan import facts
+from ingatan import db, facts
 from ingatan.cli import doctor as doctor_checks
 from ingatan.cli import setup as setup_steps
 from ingatan.cli._shared import (
@@ -18,9 +20,11 @@ from ingatan.cli._shared import (
     BusinessOption,
     _import,
     _pick_business,
+    _resolve,
     _serve,
     app,
     cli_command,
+    integrations_app,
     is_interactive,
     open_ctx,
 )
@@ -28,9 +32,11 @@ from ingatan.cli.render import safe
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.scope import (
     CONFIG_NAME,
+    GLOBAL_NAME,
     Scope,
     data_home,
     db_path,
+    find_config,
     open_context,
     remember_project_choice,
     resolve_scope,
@@ -163,8 +169,91 @@ def init(
 
 # ---- setup ---------------------------------------------------------------------------
 
-SETUP_CLIENTS = ("claude-code", "hermes", "none")
+SETUP_CLIENTS = (
+    "claude-code",
+    "antigravity",
+    "codex",
+    "opencode",
+    "pi",
+    "hermes",
+    "all",
+    "none",
+)
+SETUP_SCOPES = ("auto", "global", "project")
+_GLOBAL_FIRST_CLIENTS = frozenset({"antigravity", "codex", "opencode", "pi", "all"})
 _NO_TERMINAL = "(there is no terminal to ask on)"
+
+
+def _apply_changes(
+    label: str,
+    changes: list[Any],
+    *,
+    assume_yes: bool,
+    interactive: bool,
+) -> bool:
+    """Show unified diffs for `changes`, ask once unless `assume_yes`, and write approved ones."""
+    if not changes:
+        typer.echo(f"{label}: already configured. Nothing to change.")
+        return True
+    shared = "ingatan.integrations._shared"
+    diff_fn = _import(shared, "diff_lines")
+    write_fn = _import(shared, "write_change")
+    for change in changes:
+        typer.echo(f"{label}: update {change.path}:")
+        if change.note:
+            typer.echo(f"  Note: {safe(change.note)}")
+        for line in diff_fn(change):
+            typer.echo(safe(line))
+    if assume_yes:
+        approved = True
+    elif interactive:
+        approved = typer.confirm(f"Apply {len(changes)} change(s) for {label}?", default=False)
+    else:
+        raise ConfigError(
+            f"setup needs your confirmation before writing {changes[0].path}. "
+            f"Pass --yes {_NO_TERMINAL}."
+        )
+    if not approved:
+        typer.echo(f"Left {label} files unchanged.")
+        return False
+    for change in changes:
+        write_fn(change)
+        typer.echo(f"Wrote {change.path}.")
+    return True
+
+
+def _setup_hermes(scope: Scope | None) -> None:
+    if scope is None:
+        typer.echo(
+            "Hermes: detected on this machine. Run `ingatan setup --client hermes --business "
+            "<name>` inside a project folder to print its config.yaml block."
+        )
+        return
+    block = _import("ingatan.integrations.hermes.install", "mcp_block")
+    typer.echo(
+        "Hermes: add this to $HERMES_HOME/config.yaml (Ingatan does not edit that file), "
+        "then run /reload-mcp:"
+    )
+    home = str(scope.home.resolve()) if os.environ.get("INGATAN_HOME", "").strip() else None
+    typer.echo(block(scope.business, scope.agent, home))
+    typer.echo("The memory-provider plugin is described in docs/setup-hermes.md.")
+
+
+def _configure_global_harness(
+    harness: str,
+    *,
+    assume_yes: bool,
+    interactive: bool,
+    write_gemini_md: bool,
+    scope: Scope | None,
+) -> None:
+    if harness == "hermes":
+        _setup_hermes(scope)
+        return
+    changes = _import("ingatan.integrations.status", "collect_global_changes")(
+        harness, write_gemini_md=write_gemini_md
+    )
+    _apply_changes(harness, changes, assume_yes=assume_yes, interactive=interactive)
 
 
 def _setup_claude_code(*, assume_yes: bool, interactive: bool) -> None:
@@ -227,6 +316,28 @@ def setup(
         str | None,
         typer.Option(metavar="NAME", help=f"Client to configure: {', '.join(SETUP_CLIENTS)}."),
     ] = None,
+    all_clients: Annotated[
+        bool,
+        typer.Option(
+            "--all",
+            help="Auto-detect and configure every installed harness globally in one pass.",
+        ),
+    ] = False,
+    setup_scope: Annotated[
+        str,
+        typer.Option(
+            "--scope",
+            metavar="SCOPE",
+            help="Where client configs live: auto, global, or project.",
+        ),
+    ] = "auto",
+    write_gemini_md: Annotated[
+        bool,
+        typer.Option(
+            "--write-gemini-md/--no-write-gemini-md",
+            help="Manage an Ingatan reminder block inside ~/.gemini/GEMINI.md for Antigravity.",
+        ),
+    ] = True,
     assume_yes: Annotated[
         bool,
         typer.Option(
@@ -237,16 +348,39 @@ def setup(
         ),
     ] = False,
 ) -> None:
-    """Guided setup: project, optional semantic search, client, then the health check.
+    """Guided setup: project/global store, optional semantic search, client(s), and health check.
 
     Every question has an option, so a script can run this without a terminal. Safe to run
     twice: what is already set up is left as it is.
     """
     interactive = is_interactive()
+    norm_scope = setup_scope.strip().casefold()
+    if norm_scope not in SETUP_SCOPES:
+        raise ConfigError(
+            f"Unknown --scope {setup_scope!r}. Use one of: {', '.join(SETUP_SCOPES)}."
+        )
+    if all_clients:
+        if client is not None and client.strip().casefold() != "all":
+            raise ConfigError("Pass either --all or --client NAME, not two different clients.")
+        client = "all"
     if client is not None and client.strip().casefold() not in SETUP_CLIENTS:
         raise ConfigError(f"Unknown client {client!r}. Use one of: {', '.join(SETUP_CLIENTS)}.")
-    if not interactive:
-        if semantic is None:
+
+    chosen_upfront = client.strip().casefold() if client is not None else None
+    has_local_project = (
+        _pick_business(business) is not None
+        or (Path.cwd() / CONFIG_NAME).is_file()
+        or bool((os.environ.get("INGATAN_BUSINESS") or "").strip())
+    )
+    global_unscoped = (
+        not has_local_project
+        and chosen_upfront is not None
+        and (norm_scope == "global" or chosen_upfront in _GLOBAL_FIRST_CLIENTS)
+    )
+    is_all = chosen_upfront == "all"
+
+    if not interactive and not global_unscoped:
+        if semantic is None and not is_all:
             raise ConfigError(
                 "setup needs to know whether to use semantic search. "
                 f"Pass --semantic or --no-semantic {_NO_TERMINAL}."
@@ -257,20 +391,42 @@ def setup(
                 f"{', '.join(SETUP_CLIENTS)} {_NO_TERMINAL}."
             )
 
-    scope = _init_project(_pick_business(business), agent, command="setup")
-
-    if semantic is None:
-        semantic = typer.confirm(
-            "Use semantic search? It downloads a model of about 123 MB once", default=False
-        )
-    if semantic:
-        setup_steps.enable_semantic(
-            model=None,
-            use_home_config=False,
-            reindex=True,
-            echo=typer.echo,
-            business=scope.business,
-        )
+    scope: Scope | None = None
+    if has_local_project or not global_unscoped:
+        scope = _init_project(_pick_business(business), agent, command="setup")
+        if semantic is None:
+            semantic = (
+                typer.confirm(
+                    "Use semantic search? It downloads a model of about 123 MB once",
+                    default=False,
+                )
+                if interactive
+                else False
+            )
+        if semantic:
+            setup_steps.enable_semantic(
+                model=None,
+                use_home_config=False,
+                reindex=True,
+                echo=typer.echo,
+                business=scope.business,
+            )
+    else:
+        home = data_home()
+        home.mkdir(parents=True, exist_ok=True)
+        db.connect(db_path(home, GLOBAL_NAME)).close()
+        if find_config() is not None:
+            with contextlib.suppress(ConfigError):
+                scope = resolve_scope()
+                with open_context(scope):
+                    pass
+        if semantic is True:
+            setup_steps.enable_semantic(
+                model=None,
+                use_home_config=True,
+                reindex=False,
+                echo=typer.echo,
+            )
 
     answer = (
         client
@@ -280,26 +436,82 @@ def setup(
     chosen = answer.strip().casefold()
     if chosen not in SETUP_CLIENTS:
         raise ConfigError(f"Unknown client {answer!r}. Use one of: {', '.join(SETUP_CLIENTS)}.")
-    if chosen == "claude-code":
-        _setup_claude_code(assume_yes=assume_yes, interactive=interactive)
-    elif chosen == "hermes":
-        block = _import("ingatan.integrations.hermes.install", "mcp_block")
-        typer.echo(
-            "Hermes: add this to $HERMES_HOME/config.yaml (Ingatan does not edit that file), "
-            "then run /reload-mcp:"
-        )
-        # Only when the data folder was chosen: the default needs no line, and a block
-        # without a path in it can be shared as it is.
-        # As a full path: Hermes starts the server from a folder of its own.
-        home = str(scope.home.resolve()) if os.environ.get("INGATAN_HOME", "").strip() else None
-        typer.echo(block(scope.business, scope.agent, home))
-        typer.echo("The memory-provider plugin is described in docs/setup-hermes.md.")
+    effective_scope = (
+        "global" if norm_scope == "global" or chosen in _GLOBAL_FIRST_CLIENTS else "project"
+    )
 
-    checks = doctor_checks.run_checks()
+    if chosen == "claude-code":
+        if effective_scope == "global":
+            _configure_global_harness(
+                "claude-code",
+                assume_yes=assume_yes,
+                interactive=interactive,
+                write_gemini_md=write_gemini_md,
+                scope=scope,
+            )
+        else:
+            _setup_claude_code(assume_yes=assume_yes, interactive=interactive)
+    elif chosen == "hermes":
+        _setup_hermes(scope)
+    elif chosen in ("antigravity", "codex", "opencode", "pi"):
+        _configure_global_harness(
+            chosen,
+            assume_yes=assume_yes,
+            interactive=interactive,
+            write_gemini_md=write_gemini_md,
+            scope=scope,
+        )
+    elif chosen == "all":
+        detections = _import("ingatan.integrations.detect", "detect_harnesses")()
+        found = [item.name for item in detections if item.detected]
+        if not found:
+            supported = ", ".join(c for c in SETUP_CLIENTS if c not in ("all", "none"))
+            typer.echo(
+                "No supported harnesses detected on this machine. Pass --client <name> to "
+                f"configure one explicitly ({supported})."
+            )
+        else:
+            typer.echo(f"Detected harness(es): {', '.join(found)}")
+            for name in found:
+                _configure_global_harness(
+                    name,
+                    assume_yes=assume_yes,
+                    interactive=interactive,
+                    write_gemini_md=write_gemini_md,
+                    scope=scope,
+                )
+
+    checks = doctor_checks.run_checks(require_business=scope is not None)
     typer.echo(doctor_checks.render(checks))
     if any(check.failed for check in checks):
         raise typer.Exit(1)
     typer.echo("Setup complete.")
+
+
+@integrations_app.command("status")
+@cli_command
+def integrations_status(
+    json_out: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
+    business: BusinessOption = None,
+) -> None:
+    """Inspect detected and configured coding agent harnesses on this machine."""
+    home = data_home()
+    try:
+        scope: Scope | None = _resolve(business=business)
+    except ConfigError:
+        scope = None
+    statuses = _import("ingatan.integrations.status", "inspect_all_integrations")(scope, home)
+    if json_out:
+        typer.echo(
+            json.dumps(
+                [dataclasses.asdict(item) for item in statuses],
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+        return
+    rendered = _import("ingatan.integrations.status", "render_integrations_status")(statuses)
+    typer.echo(safe(rendered, keep_newlines=True))
 
 
 # ---- doctor --------------------------------------------------------------------------
@@ -397,16 +609,34 @@ def _log_hook_failure(event: str, exc: BaseException) -> None:
 
 
 @app.command()
-def hook(event: Annotated[str, typer.Argument(help="Claude Code hook event name.")]) -> None:
-    """Claude Code hook entry point: session-start, user-prompt or stop.
+def hook(
+    event: Annotated[str, typer.Argument(help="Hook event name.")],
+    harness: Annotated[
+        str,
+        typer.Option("--harness", help="Source harness: claude-code, codex, or antigravity."),
+    ] = "claude-code",
+    agent: Annotated[
+        str | None,
+        typer.Option("--agent", help="Optional agent override for hook scope."),
+    ] = None,
+) -> None:
+    """Hook entry point for Claude Code, Codex CLI, and Antigravity.
 
     Reads the hook JSON on stdin and always exits 0. A hook must never disturb the agent
     session: on any failure (an unknown event included) one line goes to capture-errors.log
     in the data folder and nothing to stdout or stderr.
     """
     try:
+        import inspect
+
         run = _import("ingatan.integrations.claude_code.hooks", "run")
-        run(event)
+        sig = inspect.signature(run)
+        kwargs: dict[str, Any] = {}
+        if "harness" in sig.parameters:
+            kwargs["harness"] = harness
+        if "agent" in sig.parameters and agent is not None:
+            kwargs["agent"] = agent
+        run(event, **kwargs)
     except (Exception, SystemExit) as exc:
         _log_hook_failure(event, exc)
     raise typer.Exit(0)

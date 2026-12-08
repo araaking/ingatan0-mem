@@ -1,0 +1,306 @@
+"""Self-contained Pi Code TypeScript extension for brief injection and turn capture."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+
+__all__ = ["render_pi_extension"]
+
+_TEMPLATE = """// ingatan-extension-version: 1
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+const INGATAN_CMD = __INGATAN_CMD__;
+const BASE_ENV = __BASE_ENV__;
+
+function childEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, ...BASE_ENV };
+}
+
+type RunResult = { ok: boolean; stdout: string; stderr: string };
+
+async function runIngatan(args: string[], cwd: string): Promise<RunResult> {
+  try {
+    const { stdout, stderr } = await execFileAsync(INGATAN_CMD, args, {
+      cwd,
+      env: childEnv(),
+      timeout: 15000,
+      maxBuffer: 1024 * 1024,
+    });
+    return { ok: true, stdout: stdout || "", stderr: stderr || "" };
+  } catch (err: any) {
+    return {
+      ok: false,
+      stdout: typeof err?.stdout === "string" ? err.stdout : "",
+      stderr: typeof err?.stderr === "string" ? err.stderr : String(err?.message || err),
+    };
+  }
+}
+
+async function captureEpisode(
+  cwd: string,
+  userText: string,
+  assistantText: string,
+  sessionID: string,
+): Promise<void> {
+  try {
+    await new Promise<void>((resolve) => {
+      const child = spawn(
+        INGATAN_CMD,
+        ["episode", "capture", "--stdin-json", "--quiet-unscoped", "--json"],
+        { cwd, env: childEnv(), stdio: ["pipe", "ignore", "ignore"] },
+      );
+      child.on("error", () => resolve());
+      child.on("close", () => resolve());
+      child.stdin.write(
+        JSON.stringify({
+          user_text: userText,
+          assistant_text: assistantText,
+          session_id: sessionID,
+        }),
+      );
+      child.stdin.end();
+    });
+  } catch {
+  }
+}
+
+function extractMessageText(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (block && typeof block === "object" && (block as any).type === "text") {
+      const txt = (block as any).text;
+      if (typeof txt === "string" && txt.trim()) parts.push(txt.trim());
+    }
+  }
+  return parts.join("\\n").trim();
+}
+
+function textResult(text: string) {
+  return { content: [{ type: "text", text }], details: {} };
+}
+
+export default function (pi: any) {
+  let briefInjected = false;
+  let sessionId = "pi-session";
+
+  pi.registerTool({
+    name: "ingatan_brief",
+    label: "Ingatan Brief",
+    description: "Get the Ingatan session-start brief for this workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        budget: { type: "integer", description: "Optional token budget." },
+      },
+    },
+    async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+      const args = ["brief", "--json"];
+      if (typeof params?.budget === "number") args.push("--budget", String(params.budget));
+      const res = await runIngatan(args, ctx?.cwd || process.cwd());
+      return textResult(res.ok ? res.stdout : res.stderr || "Failed to fetch brief.");
+    },
+  });
+
+  pi.registerTool({
+    name: "ingatan_recall",
+    label: "Ingatan Recall",
+    description: "Search Ingatan memory for facts and document excerpts.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search keywords (EN/ID synonyms help)." },
+        limit: { type: "integer", description: "Maximum facts to return." },
+        notes: { type: "integer", description: "Maximum document note excerpts." },
+      },
+      required: ["query"],
+    },
+    async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+      const args = ["recall", String(params.query), "--json"];
+      if (typeof params?.limit === "number") args.push("--limit", String(params.limit));
+      if (typeof params?.notes === "number") args.push("--notes", String(params.notes));
+      const res = await runIngatan(args, ctx?.cwd || process.cwd());
+      return textResult(res.ok ? res.stdout : res.stderr || "Recall failed.");
+    },
+  });
+
+  pi.registerTool({
+    name: "ingatan_remember",
+    label: "Ingatan Remember",
+    description: "Save a self-contained fact to Ingatan (respects approval mode).",
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Self-contained fact statement." },
+        tier: { type: "string", enum: ["agent", "business", "global"] },
+        category: { type: "string", enum: ["fact", "rule", "procedure", "preference"] },
+        kind: { type: "string", enum: ["stable", "volatile"] },
+        pinned: { type: "boolean" },
+        keywords: { type: "array", items: { type: "string" } },
+        entities: { type: "array", items: { type: "string" } },
+      },
+      required: ["text"],
+    },
+    async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+      const args = ["remember", String(params.text), "--as-agent", "--json"];
+      if (params?.tier) args.push("--tier", String(params.tier));
+      if (params?.category) args.push("--category", String(params.category));
+      if (params?.kind) args.push("--kind", String(params.kind));
+      if (params?.pinned) args.push("--pin");
+      if (Array.isArray(params?.keywords)) {
+        for (const k of params.keywords) args.push("--keyword", String(k));
+      }
+      if (Array.isArray(params?.entities)) {
+        for (const e of params.entities) args.push("--entity", String(e));
+      }
+      const res = await runIngatan(args, ctx?.cwd || process.cwd());
+      return textResult(res.stdout || res.stderr || "Remember failed.");
+    },
+  });
+
+  pi.registerTool({
+    name: "ingatan_supersede",
+    label: "Ingatan Supersede",
+    description: "Replace an outdated fact id with a newer fact id.",
+    parameters: {
+      type: "object",
+      properties: {
+        old_id: { type: "string" },
+        new_id: { type: "string" },
+      },
+      required: ["old_id", "new_id"],
+    },
+    async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+      const res = await runIngatan(
+        ["supersede", String(params.old_id), String(params.new_id), "--as-agent", "--json"],
+        ctx?.cwd || process.cwd(),
+      );
+      return textResult(res.stdout || res.stderr || "Supersede failed.");
+    },
+  });
+
+  pi.registerTool({
+    name: "ingatan_confirm",
+    label: "Ingatan Confirm",
+    description: "Confirm an unverified or overdue fact is still true.",
+    parameters: {
+      type: "object",
+      properties: {
+        fact_id: { type: "string" },
+        reason: { type: "string" },
+      },
+      required: ["fact_id"],
+    },
+    async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+      const args = ["confirm", String(params.fact_id), "--as-agent", "--json"];
+      if (params?.reason) args.push("--reason", String(params.reason));
+      const res = await runIngatan(args, ctx?.cwd || process.cwd());
+      return textResult(res.stdout || res.stderr || "Confirm failed.");
+    },
+  });
+
+  pi.registerTool({
+    name: "ingatan_retract",
+    label: "Ingatan Retract",
+    description: "Retract a fact that was never true with a reason.",
+    parameters: {
+      type: "object",
+      properties: {
+        fact_id: { type: "string" },
+        reason: { type: "string" },
+      },
+      required: ["fact_id", "reason"],
+    },
+    async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+      const res = await runIngatan(
+        [
+          "retract",
+          String(params.fact_id),
+          "--reason",
+          String(params.reason),
+          "--as-agent",
+          "--json",
+        ],
+        ctx?.cwd || process.cwd(),
+      );
+      return textResult(res.stdout || res.stderr || "Retract failed.");
+    },
+  });
+
+  pi.registerTool({
+    name: "ingatan_history",
+    label: "Ingatan History",
+    description: "Inspect audit history of a fact id, proposal id, or entity.",
+    parameters: {
+      type: "object",
+      properties: {
+        target: { type: "string" },
+        limit: { type: "integer" },
+      },
+      required: ["target"],
+    },
+    async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+      const args = ["history", String(params.target), "--json"];
+      if (typeof params?.limit === "number") args.push("--limit", String(params.limit));
+      const res = await runIngatan(args, ctx?.cwd || process.cwd());
+      return textResult(res.stdout || res.stderr || "History failed.");
+    },
+  });
+
+  pi.on("session_start", async (event: any) => {
+    briefInjected = false;
+    if (typeof event?.sessionId === "string" && event.sessionId) {
+      sessionId = event.sessionId;
+    }
+  });
+
+  pi.on("before_agent_start", async (event: any, ctx: any) => {
+    if (briefInjected) return undefined;
+    briefInjected = true;
+    const cwd = ctx?.cwd || process.cwd();
+    const res = await runIngatan(["brief", "--json", "--offer-episodes"], cwd);
+    if (!res.ok || !res.stdout.trim()) return undefined;
+    try {
+      const parsed = JSON.parse(res.stdout);
+      const brief = typeof parsed.brief === "string" ? parsed.brief.trim() : "";
+      if (!brief) return undefined;
+      const basePrompt = typeof event?.systemPrompt === "string" ? event.systemPrompt : "";
+      const block = `<ingatan-context>\\n${brief}\\n</ingatan-context>`;
+      return { systemPrompt: basePrompt ? `${basePrompt}\\n\\n${block}` : block };
+    } catch {
+      return undefined;
+    }
+  });
+
+  pi.on("agent_end", async (event: any, ctx: any) => {
+    const msgs = Array.isArray(event?.messages) ? event.messages : [];
+    let lastUser = "";
+    let lastAssistant = "";
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const msg = msgs[i];
+      if (!msg || typeof msg !== "object") continue;
+      if (!lastAssistant && msg.role === "assistant") {
+        lastAssistant = extractMessageText(msg.content);
+      } else if (msg.role === "user") {
+        lastUser = extractMessageText(msg.content);
+        if (lastUser) break;
+      }
+    }
+    if (lastUser) {
+      await captureEpisode(ctx?.cwd || process.cwd(), lastUser, lastAssistant, sessionId);
+    }
+  });
+}
+"""
+
+
+def render_pi_extension(cmd: str, env: Mapping[str, str]) -> str:
+    return (
+        _TEMPLATE.replace("__INGATAN_CMD__", json.dumps(cmd, ensure_ascii=False))
+        .replace("__BASE_ENV__", json.dumps(dict(env), ensure_ascii=False))
+        .lstrip("\n")
+    )

@@ -31,12 +31,14 @@ from ingatan.scope import (
     DEFAULT_MAX_PINNED,
     DEFAULT_TOKEN_BUDGET,
     ConsolidateConfig,
+    EpisodesConfig,
     Scope,
     load_home_config,
     parse_bool,
     parse_consolidate,
     parse_embeddings,
     parse_episode_share,
+    parse_episodes_config,
     parse_feedback_enabled,
     parse_max_pinned,
     parse_recall_token_budget,
@@ -471,6 +473,9 @@ class TokenStore:
         fb_enabled = bool(parse_feedback_enabled(home_cfg, home_origin))
         cons_cfg = parse_consolidate(home_cfg, home_origin) or ConsolidateConfig()
         rec_misses = bool(parse_record_misses(home_cfg, home_origin))
+        ep_cfg: EpisodesConfig = parse_episodes_config(
+            os.environ, {}, home_origin, home_cfg, home_origin
+        )
         return Scope(
             business=business,
             agent=agent,
@@ -486,4 +491,5 @@ class TokenStore:
             feedback_enabled=fb_enabled,
             consolidate=cons_cfg,
             record_misses=rec_misses,
+            episodes=ep_cfg,
         )

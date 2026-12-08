@@ -137,26 +137,23 @@ Tanpa `uv`, `pipx install ingatan` atau `pip install ingatan` juga bisa. Untuk m
 
 ```bash
 cd proyek-kamu
-ingatan setup   # nama bisnis dan agen, pencarian semantik (opsional), klien, lalu pemeriksaan doctor
+ingatan setup --all   # satu perintah untuk mendeteksi & menyambungkan semua harness di mesin (atau `ingatan setup` terpandu)
 ```
 
-`setup` aman dijalankan dua kali, dan setiap pertanyaannya punya opsi sehingga bisa dijalankan tanpa terminal: `ingatan setup --business tokoku --agent claude-code --no-semantic --client claude-code --yes`. Untuk Claude Code ia menambahkan server ke `.mcp.json` proyek: perubahannya ditampilkan dulu dan baru ditulis setelah kamu setuju. Untuk Hermes ia mencetak blok `mcp_servers` untuk ditempel dan tidak menulis berkas apa pun. Kalau hanya butuh berkas konfigurasi dan database, `ingatan init --business tokoku --agent claude-code` lalu `ingatan doctor` tetap ada.
+`setup` aman dijalankan dua kali, dan setiap pertanyaannya punya opsi sehingga bisa dijalankan tanpa terminal: `ingatan setup --business tokoku --agent claude-code --no-semantic --client claude-code --yes`, atau `ingatan setup --all --yes` untuk menyambungkan Antigravity, Claude Code, Codex CLI, OpenCode, Pi Code, dan Hermes Agent secara global.
 
-Panduan per agen, termasuk bagian yang tidak diurus `setup` (hook dan plugin):
+Panduan per agen (server MCP, skill, dan hook/plugin penangkap percakapan):
 
 | Agen | Panduan | Isi |
 |---|---|---|
-| Claude Code | [docs/setup-claude-code.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-claude-code.md) | Server MCP, plus hook opsional untuk menyuntikkan brief dan menangkap percakapan |
-| Hermes Agent | [docs/setup-hermes.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-hermes.md) | Server MCP, plus plugin memory provider (tangkap turn, suntik brief, recall per-turn, cerminkan tulisan `MEMORY.md`/`USER.md`) |
-| Codex | [docs/setup-codex.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-codex.md) | Server MCP (stdio lokal atau HTTP), brief manual, tanpa hook |
+| Antigravity | [docs/setup-antigravity.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-antigravity.md) | Server MCP global, plugin `SessionStart`/`PreInvocation`/`Stop` + pembacaan transkrip bertahap, skill, dan `GEMINI.md` opsional |
+| Claude Code | [docs/setup-claude-code.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-claude-code.md) | Server MCP (proyek/user), plus hook untuk menyuntikkan brief dan menangkap percakapan |
+| Codex CLI | [docs/setup-codex.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-codex.md) | Server MCP di `~/.codex/config.toml`, `notify` / `Stop` hook, dan `developer_instructions` |
+| OpenCode | [docs/setup-opencode.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-opencode.md) | Server MCP dan plugin TypeScript bawaan (`~/.config/opencode/plugins/ingatan.ts`) |
+| Pi Code | [docs/setup-pi.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-pi.md) | Ekstensi TypeScript + tool native (`~/.pi/agent/extensions/ingatan.ts`) dan skill |
+| Hermes Agent | [docs/setup-hermes.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-hermes.md) | Server MCP, plus plugin memory provider (tangkap turn, suntik brief, recall per-turn, cerminkan `MEMORY.md`/`USER.md`) |
 
-Untuk Claude Code, bentuk singkatnya:
-
-```bash
-claude mcp add --scope project ingatan -- ingatan serve
-```
-
-Kedua panduan menandai mana yang sudah dan belum diverifikasi, ditambah `docs/setup-codex.md`.
+Untuk proyek baru yang belum punya `.ingatan.toml`, jalankan `ingatan init --business tokoku --agent asisten` lalu `ingatan doctor`.
 
 Begitu tersambung, agen memakai tool seperti ini:
 
@@ -337,7 +334,10 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 |---|---|
 | `ingatan` / `ingatan serve [--read-only]` | Menjalankan server MCP lewat stdio (mode multi-bisnis via `INGATAN_BUSINESSES`; `--read-only` hanya melayani `brief`, `recall`, `history` dengan `PRAGMA query_only`) |
 | `ingatan serve --http [--host H] [--port P] [--forwarded-allow-ips IPS] [--read-only]` | Menjalankan server MCP lewat HTTP (bearer token) |
-| `ingatan setup [--business B] [--agent A] [--semantic\|--no-semantic] [--client claude-code\|hermes\|none] [--yes]` | Penyiapan terpandu: proyek, pencarian semantik opsional, klien, lalu pemeriksaan `doctor` |
+| `ingatan setup [--business B] [--agent A] [--semantic\|--no-semantic] [--client ...] [--scope project\|user] [--all] [--write-gemini-md] [--yes]` | Penyiapan terpandu atau otomatis (`--all` menyambungkan semua harness yang terdeteksi di mesin) |
+| `ingatan integrations status` | Memeriksa status konfigurasi MCP, hook/plugin, dan skill lintas harness AI yang terdeteksi |
+| `ingatan hook [--harness claude-code\|antigravity\|codex] [--agent NAMA]` | Menjalankan adapter lifecycle hook normalisasi (prompt, brief, atau capture pasca-jawaban) |
+| `ingatan episode capture --stdin-json [--quiet-unscoped] [--json]` | Menangkap satu giliran percakapan (`user` + `assistant`) lewat kontrak CLI JSON |
 | `ingatan token add --business B --agent A [--label L] [--read-only]`, `list`, `revoke <id>` | Mengelola token mode HTTP (`--read-only` membatasi token ke `brief`, `recall`, `history`) |
 | `ingatan init [--business NAMA \| -b NAMA] [--agent NAMA]` | Membuat `.ingatan.toml` dan database |
 | `ingatan doctor [--deep] [--business NAMA]` | Memeriksa Python, fitur SQLite, konfigurasi, embedding, kesehatan hook capture, database (`quick_check`, gagal bila rusak), dan folder data (`--deep` menambah `integrity_check`, pemeriksaan FTS5, dan pemeriksaan higienitas memori secara baca-saja) |
@@ -395,33 +395,33 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 ### Angka terukur
 
-Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-06, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (dijalankan 2026-12-06), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-08, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (baseline model lokal 2026-12-06 pada 79 skenario), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-Eval berisi 79 skenario berbahasa Indonesia (72 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan; dua skenario `paraphrase` ditandai *xfail* tanpa model embedding karena memang tidak berbagi kata atau akar kata; dengan model, satu dari keduanya ditemukan dan satu tidak (lihat di bawah). Kolom bawaan (FTS5 saja) dan kolom model lokal sama-sama run 2026-12-06 pada kode saat ini dengan 79 skenario; kolom model lokal dijalankan dengan `python -m evals --embeddings local`. Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
+Eval terkini berisi 83 skenario berbahasa Indonesia (76 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan; dua skenario `paraphrase` ditandai *xfail* tanpa model embedding karena memang tidak berbagi kata atau akar kata; dengan model, satu dari keduanya ditemukan dan satu tidak (lihat di bawah). Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
-| Metrik | Bawaan (FTS5 saja) | Dengan model lokal | Target tebakan awal |
+| Metrik | Bawaan (FTS5 saja, 2026-12-08) | Dengan model lokal (baseline 2026-12-06) | Target tebakan awal |
 |---|---|---|---|
-| Skenario | 79: 76 lulus, 2 xfail, 1 dilewati | 79: 77 lulus, 2 xfail | tidak ada |
-| recall@5 | 97,6% dari 83 pemeriksaan (100% di luar `paraphrase`) | 98,8% dari 85 pemeriksaan | di atas 80% |
-| hit@1 / MRR@10 | 91,6% / 0,868 dari 83 pemeriksaan | 92,9% / 0,873 dari 85 pemeriksaan | makin tinggi makin baik |
-| Stale rate | 0,0% dari 111 pemeriksaan recall | 0,0% dari 113 pemeriksaan recall | di bawah 5% |
-| Leak rate | 0,0% (0 dari 175 hasil) | 0,0% (0 dari 195 hasil) | 0 |
+| Skenario | 83: 80 lulus, 2 xfail, 1 dilewati | 79: 77 lulus, 2 xfail | tidak ada |
+| recall@5 | 97,7% dari 87 pemeriksaan (100% di luar `paraphrase`) | 98,8% dari 85 pemeriksaan | di atas 80% |
+| hit@1 / MRR@10 | 90,8% / 0,858 dari 87 pemeriksaan | 92,9% / 0,873 dari 85 pemeriksaan | makin tinggi makin baik |
+| Stale rate | 0,0% dari 116 pemeriksaan recall | 0,0% dari 113 pemeriksaan recall | di bawah 5% |
+| Leak rate | 0,0% (0 dari 188 hasil) | 0,0% (0 dari 195 hasil) | 0 |
 | Token per brief | rata-rata 83, maksimum 256 dari 24 brief | rata-rata 83, maksimum 256 dari 24 brief | sekitar 1.000 |
-| Token per recall | rata-rata 40 dari 111 recall | rata-rata 44 dari 113 recall | dilaporkan |
+| Token per recall | rata-rata 41 dari 116 recall | rata-rata 44 dari 113 recall | dilaporkan |
 
-Pemeriksaan kode, dijalankan 2026-12-06 di Windows 11 dengan Python 3.14 (perintahnya ada di [Pengembangan](#id-pengembangan)):
+Pemeriksaan kode, dijalankan 2026-12-08 di Windows 11 dengan Python 3.14 (perintahnya ada di [Pengembangan](#id-pengembangan); run penuh memakai `--basetemp` di luar konfigurasi `.ingatan.toml` di profil user host):
 
 | Pemeriksaan | Hasil |
 |---|---|
-| Test (`pytest`) | 2.632 lulus, 17 dilewati (5 butuh model embedding lokal; 12 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas) |
-| Lint dan format (`ruff check`, `ruff format --check`) | bersih |
+| Test (`pytest`) | 2.650 lulus, 17 dilewati (5 butuh model embedding lokal; 12 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas) |
+| Lint dan format (`ruff check`, `ruff format --check`) | bersih (333 berkas terformat) |
 | Type check (`pyright`) | 0 error, 0 peringatan |
-| Eval (`python -m evals`) | 76 lulus, 2 xfail, 1 dilewati, 0 gagal; 0 percobaan jaringan |
-| Eval dengan model lokal (`--embeddings local`) | 77 lulus, 2 xfail, 0 dilewati, 0 gagal dari 79 skenario; 0 percobaan jaringan |
+| Eval (`python -m evals`) | 80 lulus, 2 xfail, 1 dilewati, 0 gagal dari 83 skenario; 0 percobaan jaringan |
+| Eval dengan model lokal (`--embeddings local`, baseline 2026-12-06) | 77 lulus, 2 xfail, 0 dilewati, 0 gagal dari 79 skenario; 0 percobaan jaringan |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori: 79 skenario (76 lulus, 2 xfail paraphrase, 1 dilewati semantic).">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori: 83 skenario (80 lulus, 2 xfail paraphrase, 1 dilewati semantic).">
 </picture>
 
 <details>
@@ -434,22 +434,22 @@ Pemeriksaan kode, dijalankan 2026-12-06 di Windows 11 dengan Python 3.14 (perint
 | brief | 9 | 7 | 2 | 9 | 0 | 0 |
 | leak-agent | 5 | 5 | 0 | 5 | 0 | 0 |
 | proposal | 5 | 5 | 0 | 5 | 0 | 0 |
+| ranking | 5 | 5 | 0 | 5 | 0 | 0 |
 | leak-business | 4 | 4 | 0 | 4 | 0 | 0 |
 | partial-word | 4 | 3 | 1 | 4 | 0 | 0 |
 | stale | 4 | 4 | 0 | 4 | 0 | 0 |
 | usage | 4 | 3 | 1 | 4 | 0 | 0 |
 | forget | 3 | 3 | 0 | 3 | 0 | 0 |
 | supersede | 3 | 3 | 0 | 3 | 0 | 0 |
+| temporal | 3 | 3 | 0 | 3 | 0 | 0 |
 | graph | 2 | 2 | 0 | 2 | 0 | 0 |
 | noise | 2 | 1 | 1 | 2 | 0 | 0 |
 | paraphrase | 2 | 2 | 0 | 0 | 2 | 0 |
-| ranking | 2 | 2 | 0 | 2 | 0 | 0 |
 | retract | 2 | 2 | 0 | 2 | 0 | 0 |
-| temporal | 2 | 2 | 0 | 2 | 0 | 0 |
 | accent | 1 | 1 | 0 | 1 | 0 | 0 |
 | filter | 1 | 1 | 0 | 1 | 0 | 0 |
 | semantic | 1 | 1 | 0 | 0 | 0 | 1 |
-| **Total** | **79** | **72** | **7** | **76** | **2** | **1** |
+| **Total** | **83** | **76** | **7** | **80** | **2** | **1** |
 
 </details>
 
@@ -528,8 +528,8 @@ src/ingatan/
   extract/       ekstraksi fakta opsional dari episode dan catatan
   mcp/           server MCP (stdio, dan HTTP di http.py)
   cli/           perintah untuk manusia
-  integrations/  hook Claude Code dan plugin Hermes
-evals/           harness dan 79 skenario
+  integrations/  adaptor & hook untuk Antigravity, Claude Code, Codex, OpenCode, Pi Code, dan Hermes
+evals/           harness dan 83 skenario
 tests/           satu folder per modul
 docs/            desain, PRD, peta jalan, kontrak, embedding, RAM, panduan setup
 scripts/         pengukuran: RAM, kecepatan, kalibrasi embedding; grafik eval
@@ -664,26 +664,23 @@ Without `uv`, `pipx install ingatan` or `pip install ingatan` works too. To inst
 
 ```bash
 cd your-project
-ingatan setup   # business and agent name, semantic search (optional), your client, then the doctor checks
+ingatan setup --all   # one command to detect and connect every harness on this machine (or guided `ingatan setup`)
 ```
 
-`setup` is safe to run twice, and every question has an option, so it runs without a terminal: `ingatan setup --business tokoku --agent claude-code --no-semantic --client claude-code --yes`. For Claude Code it adds the server to the project's `.mcp.json`: the change is shown first and written only after you agree. For Hermes it prints the `mcp_servers` block to paste and writes no file. If you only want the config file and the databases, `ingatan init --business tokoku --agent claude-code` followed by `ingatan doctor` is still there.
+`setup` is safe to run twice, and every question has an option, so it runs without a terminal: `ingatan setup --business tokoku --agent claude-code --no-semantic --client claude-code --yes`, or `ingatan setup --all --yes` to wire Antigravity, Claude Code, Codex CLI, OpenCode, Pi Code, and Hermes Agent globally.
 
-The guide for each agent, including what `setup` leaves to you (hooks and the plugin):
+The guide for each agent (MCP server, skill, and capture hooks/plugins):
 
 | Agent | Guide | Covers |
 |---|---|---|
-| Claude Code | [docs/setup-claude-code.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-claude-code.md) | The MCP server, plus optional hooks that inject the brief and capture turns |
+| Antigravity | [docs/setup-antigravity.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-antigravity.md) | Global MCP server, `SessionStart`/`PreInvocation`/`Stop` plugin + incremental transcript reader, skill, and optional `GEMINI.md` block |
+| Claude Code | [docs/setup-claude-code.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-claude-code.md) | The MCP server (project/user), plus hooks that inject the brief and capture turns |
+| Codex CLI | [docs/setup-codex.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-codex.md) | MCP server in `~/.codex/config.toml`, `notify` / `Stop` capture hooks, and `developer_instructions` |
+| OpenCode | [docs/setup-opencode.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-opencode.md) | MCP server and native TypeScript plugin (`~/.config/opencode/plugins/ingatan.ts`) |
+| Pi Code | [docs/setup-pi.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-pi.md) | Native TypeScript extension + tools (`~/.pi/agent/extensions/ingatan.ts`) and skill |
 | Hermes Agent | [docs/setup-hermes.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-hermes.md) | The MCP server, plus a memory-provider plugin (captures turns, injects the brief, prefetches per-turn recall, mirrors `MEMORY.md`/`USER.md` writes) |
-| Codex | [docs/setup-codex.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-codex.md) | The MCP server (local stdio or HTTP), manual brief, no hooks |
 
-For Claude Code the short form is:
-
-```bash
-claude mcp add --scope project ingatan -- ingatan serve
-```
-
-All three guides mark what has and has not been verified.
+For a new folder without a `.ingatan.toml`, run `ingatan init --business tokoku --agent assistant` followed by `ingatan doctor`.
 
 Once connected, an agent uses the tools like this:
 
@@ -864,7 +861,10 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 |---|---|
 | `ingatan` / `ingatan serve [--read-only]` | Start the MCP server on stdio (supports multi-business allowlist via `INGATAN_BUSINESSES`; `--read-only` serves `brief`, `recall`, `history` with `PRAGMA query_only`) |
 | `ingatan serve --http [--host H] [--port P] [--forwarded-allow-ips IPS] [--read-only]` | Start the MCP server over HTTP (bearer tokens) |
-| `ingatan setup [--business B] [--agent A] [--semantic\|--no-semantic] [--client claude-code\|hermes\|none] [--yes]` | Guided setup: project, optional semantic search, client, then the `doctor` checks |
+| `ingatan setup [--business B] [--agent A] [--semantic\|--no-semantic] [--client ...] [--scope project\|user] [--all] [--write-gemini-md] [--yes]` | Guided setup or one-command `--all` installation across detected AI harnesses |
+| `ingatan integrations status` | Inspect global MCP, hook/plugin, and skill configuration across detected AI harnesses |
+| `ingatan hook [--harness claude-code\|antigravity\|codex] [--agent NAME]` | Run normalized lifecycle hook adapter (prompt injection, brief, or post-turn capture) |
+| `ingatan episode capture --stdin-json [--quiet-unscoped] [--json]` | Capture a conversation turn (`user` + `assistant`) via CLI JSON contract |
 | `ingatan token add --business B --agent A [--label L] [--read-only]`, `list`, `revoke <id>` | Manage the HTTP-mode tokens (`--read-only` restricts the token to `brief`, `recall`, `history`) |
 | `ingatan init [--business NAME \| -b NAME] [--agent NAME]` | Create `.ingatan.toml` and the databases |
 | `ingatan doctor [--deep] [--business NAME]` | Check Python, SQLite features, config, embeddings, capture hook health, databases (`quick_check`, fails on damage) and the data folder (`--deep` adds `integrity_check`, the FTS5 check and read-only memory hygiene checks) |
@@ -922,33 +922,33 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 ### Measured numbers
 
-Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-06, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (run on 2026-12-06), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-08, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (2026-12-06 local-model baseline over 79 scenarios), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-The eval contains 79 scenarios in Indonesian (72 pattern-based + 7 anonymized incident scenarios). One needs an embedding model and is skipped in the default run; two `paraphrase` scenarios are expected failures (`xfail`) without an embedding model because query and fact share zero words or roots; with the model, one of the two is found and one is not (see below). The default (FTS5 only) column and the local-model column are both runs of 2026-12-06 on the current code with 79 scenarios; the local-model column was run with `python -m evals --embeddings local`. These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
+The current eval contains 83 scenarios in Indonesian (76 pattern-based + 7 anonymized incident scenarios). One needs an embedding model and is skipped in the default run; two `paraphrase` scenarios are expected failures (`xfail`) without an embedding model because query and fact share zero words or roots; with the model, one of the two is found and one is not (see below). These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
-| Metric | Default (FTS5 only) | With the local model | First-guess target |
+| Metric | Default (FTS5 only, 2026-12-08) | With the local model (2026-12-06 baseline) | First-guess target |
 |---|---|---|---|
-| Scenarios | 79: 76 pass, 2 xfail, 1 skipped | 79: 77 pass, 2 xfail | none |
-| recall@5 | 97.6% over 83 checks (100% outside `paraphrase`) | 98.8% over 85 checks | over 80% |
-| hit@1 / MRR@10 | 91.6% / 0.868 over 83 checks | 92.9% / 0.873 over 85 checks | higher is better |
-| Stale rate | 0.0% over 111 recall checks | 0.0% over 113 recall checks | under 5% |
-| Leak rate | 0.0% (0 of 175 results) | 0.0% (0 of 195 results) | 0 |
+| Scenarios | 83: 80 pass, 2 xfail, 1 skipped | 79: 77 pass, 2 xfail | none |
+| recall@5 | 97.7% over 87 checks (100% outside `paraphrase`) | 98.8% over 85 checks | over 80% |
+| hit@1 / MRR@10 | 90.8% / 0.858 over 87 checks | 92.9% / 0.873 over 85 checks | higher is better |
+| Stale rate | 0.0% over 116 recall checks | 0.0% over 113 recall checks | under 5% |
+| Leak rate | 0.0% (0 of 188 results) | 0.0% (0 of 195 results) | 0 |
 | Tokens per brief | mean 83, max 256 over 24 briefs | mean 83, max 256 over 24 briefs | about 1,000 |
-| Tokens per recall | mean 40 over 111 recalls | mean 44 over 113 recalls | reported |
+| Tokens per recall | mean 41 over 116 recalls | mean 44 over 113 recalls | reported |
 
-Code checks, run on 2026-12-06 on Windows 11 with Python 3.14 (the commands are under [Development](#en-development)):
+Code checks, run on 2026-12-08 on Windows 11 with Python 3.14 (the commands are under [Development](#en-development); full local suite run used `--basetemp` outside host user `.ingatan.toml` ancestors):
 
 | Check | Result |
 |---|---|
-| Tests (`pytest`) | 2,632 pass, 17 skipped (5 need the local embedding model; 12 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock) |
-| Lint and format (`ruff check`, `ruff format --check`) | clean |
+| Tests (`pytest`) | 2,650 pass, 17 skipped (5 need the local embedding model; 12 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock) |
+| Lint and format (`ruff check`, `ruff format --check`) | clean (333 files formatted) |
 | Type check (`pyright`) | 0 errors, 0 warnings |
-| Evals (`python -m evals`) | 76 pass, 2 xfail, 1 skipped, 0 fail; 0 network attempts |
-| Evals with the local model (`--embeddings local`) | 77 pass, 2 xfail, 0 skipped, 0 fail over 79 scenarios; 0 network attempts |
+| Evals (`python -m evals`) | 80 pass, 2 xfail, 1 skipped, 0 fail over 83 scenarios; 0 network attempts |
+| Evals with the local model (`--embeddings local`, 2026-12-06 baseline) | 77 pass, 2 xfail, 0 skipped, 0 fail over 79 scenarios; 0 network attempts |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category: 79 scenarios (76 pass, 2 xfail paraphrase, 1 skipped semantic).">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category: 83 scenarios (80 pass, 2 xfail paraphrase, 1 skipped semantic).">
 </picture>
 
 <details>
@@ -961,22 +961,22 @@ Code checks, run on 2026-12-06 on Windows 11 with Python 3.14 (the commands are 
 | brief | 9 | 7 | 2 | 9 | 0 | 0 |
 | leak-agent | 5 | 5 | 0 | 5 | 0 | 0 |
 | proposal | 5 | 5 | 0 | 5 | 0 | 0 |
+| ranking | 5 | 5 | 0 | 5 | 0 | 0 |
 | leak-business | 4 | 4 | 0 | 4 | 0 | 0 |
 | partial-word | 4 | 3 | 1 | 4 | 0 | 0 |
 | stale | 4 | 4 | 0 | 4 | 0 | 0 |
 | usage | 4 | 3 | 1 | 4 | 0 | 0 |
 | forget | 3 | 3 | 0 | 3 | 0 | 0 |
 | supersede | 3 | 3 | 0 | 3 | 0 | 0 |
+| temporal | 3 | 3 | 0 | 3 | 0 | 0 |
 | graph | 2 | 2 | 0 | 2 | 0 | 0 |
 | noise | 2 | 1 | 1 | 2 | 0 | 0 |
 | paraphrase | 2 | 2 | 0 | 0 | 2 | 0 |
-| ranking | 2 | 2 | 0 | 2 | 0 | 0 |
 | retract | 2 | 2 | 0 | 2 | 0 | 0 |
-| temporal | 2 | 2 | 0 | 2 | 0 | 0 |
 | accent | 1 | 1 | 0 | 1 | 0 | 0 |
 | filter | 1 | 1 | 0 | 1 | 0 | 0 |
 | semantic | 1 | 1 | 0 | 0 | 0 | 1 |
-| **Total** | **79** | **72** | **7** | **76** | **2** | **1** |
+| **Total** | **83** | **76** | **7** | **80** | **2** | **1** |
 
 </details>
 
@@ -1055,8 +1055,8 @@ src/ingatan/
   extract/       optional LLM fact extraction from episodes and notes
   mcp/           MCP server (stdio, and HTTP in http.py)
   cli/           commands for humans
-  integrations/  Claude Code hooks and the Hermes plugin
-evals/           harness and 79 scenarios
+  integrations/  adapters & hooks for Antigravity, Claude Code, Codex, OpenCode, Pi Code, and Hermes
+evals/           harness and 83 scenarios
 tests/           one folder per module
 docs/            design, PRD, roadmap, contract, embeddings, RAM, setup guides
 scripts/         measurements: RAM, speed, embedding calibration; eval charts

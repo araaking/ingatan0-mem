@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -22,7 +23,14 @@ from ingatan.redact import MARKER, redact
 from ingatan.scope import Context
 from ingatan.search import embed, stem_id
 from ingatan.search.aliases import expand_query_with_aliases
-from ingatan.search.dates import DateWindow, parse_between, parse_query_date_window
+from ingatan.search.dates import (
+    DateWindow,
+    parse_between,
+    parse_query_date_window,
+    parse_temporal_hints,
+    temporal_alignment_score,
+)
+from ingatan.search.facets import extract_query_facets
 from ingatan.search.feedback import (
     feedback_factor as _compute_feedback_factor,
 )
@@ -115,6 +123,11 @@ LEXICAL_TAIL_RATIO = 0.25
 NOTE_TAIL_RATIO = 0.35
 # Identifier phrase bonus (e.g. `sync_report` -> `"sync report"` matching `sync_report.py`).
 PHRASE_WEIGHT = 1.0
+# Contiguous content-word bigram phrase boost in RRF.
+BIGRAM_PHRASE_WEIGHT = 0.55
+# Multi-facet sub-retrieval signal weight and per-facet FTS cap.
+FACET_WEIGHT = 0.65
+CANDIDATES_PER_FACET = 20
 # Project alias glossary expansion weight.
 ALIAS_WEIGHT = 0.85
 # Qualifier phrase ("toko b", "gudang 2"): a one-character word names the subject of the word
@@ -123,12 +136,20 @@ ALIAS_WEIGHT = 0.85
 QUALIFIER_WEIGHT = 0.5
 # Semantic embedding similarity weight in RRF (strong enough to surface synonym-only matches).
 SEMANTIC_WEIGHT = 1.5
+# Pseudo-relevance feedback expanded semantic signal in RRF.
+SEMANTIC_PRF_WEIGHT = 0.45
 # Date window signal weight in RRF: orders facts overlapping a parsed date phrase ahead of
 # out-of-window word matches without hiding out-of-window matches.
 DATE_WEIGHT = 1.0
+# Soft temporal alignment boost (weekday, window proximity, earliness/recency cue).
+TEMPORAL_SOFT_WEIGHT = 0.25 / (RRF_K + 1)
 # Query-term coverage weight in RRF scale: ensures a fact matching most specific query tokens
 # outranks older facts that only match one or two common words plus generic signals.
 COVERAGE_WEIGHT = 1.5
+# Proper-noun weight inside IDF term coverage.
+PROPER_NOUN_WEIGHT = 1.45
+# Relative boost for user-turn dialogue digest chunks on first-person queries.
+USER_CHUNK_BOOST = 1.16
 # Gentle discount for volatile facts whose `review_after` has passed (`check first`) when
 # competing against fresh valid facts. Never hides an overdue fact when it is the best match.
 OVERDUE_FACTOR = 0.94
@@ -175,9 +196,12 @@ SIMILAR_CANDIDATE_LIMIT = 200
 LEXICAL_MIN_SHARED_WORDS = 3
 LEXICAL_MIN_OVERLAP_RATIO = 0.85
 
-# Column weights for bm25(): (text, entities, keywords) and (heading, text).
+# Column weights for bm25(): (text, entities, keywords), notes_fts (heading, text, fts_date_tokens),
+# and notes_tri (heading, text).
 _FACT_WEIGHTS = "1.0, 3.0, 2.0"
 _NOTE_WEIGHTS = "4.0, 1.0"
+_NOTE_FTS_WEIGHTS = "4.0, 1.0, 0.5"
+_NOTE_TRI_WEIGHTS = "4.0, 1.0"
 
 # Recall-miss log bounds (F14, D8): opt-in via `[stats] record_misses = true`.
 MAX_RECALL_MISS_ROWS = 500
@@ -192,6 +216,11 @@ TOUCH_BUSY_TIMEOUT_MS = 250
 # it is also a real word ("Near Mart").
 _CONNECTIVE_WORDS = frozenset({"and", "or", "not"})
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_CLAUSE_BOUNDARY_RE = re.compile(r"[,.;:!?()\n]+")
+_FIRST_PERSON_QUERY_RE = re.compile(
+    r"\b(?:i|i'm|i've|i'd|my|me|mine|aku|saya|punyaku|milikku)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -322,6 +351,78 @@ def _qualifier_phrases(query: str) -> list[str]:
     return found[:MAX_QUERY_TOKENS]
 
 
+def _bigram_phrases(query: str) -> list[str]:
+    """Adjacent content-word bigrams inside contiguous clauses, in order."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for clause in _CLAUSE_BOUNDARY_RE.split(unicodedata.normalize("NFC", query or "")):
+        words = _WORD.findall(clause)
+        for first, second in pairwise(words):
+            a_cf = first.casefold()
+            b_cf = second.casefold()
+            if (
+                len(first) < 2
+                or len(second) < 2
+                or a_cf in STOPWORDS
+                or b_cf in STOPWORDS
+                or a_cf in _CONNECTIVE_WORDS
+                or b_cf in _CONNECTIVE_WORDS
+            ):
+                continue
+            phrase = f"{first} {second}"
+            key = phrase.casefold()
+            if key not in seen:
+                seen.add(key)
+                found.append(phrase)
+                if len(found) >= MAX_QUERY_TOKENS:
+                    return found
+    return found
+
+
+def _is_proper_noun_token(tok: str, idx: int) -> bool:
+    """True when `tok` carries proper-noun or identifier casing/shape cues."""
+    if len(tok) < 2:
+        return False
+    if idx > 0 and tok[0].isupper():
+        return True
+    if tok.isupper() and any(ch.isalpha() for ch in tok):
+        return True
+    if any(ch.isupper() for ch in tok[1:]):
+        return True
+    return "_" in tok or "-" in tok or "." in tok
+
+
+def _is_first_person_user_query(query: str) -> bool:
+    return bool(_FIRST_PERSON_QUERY_RE.search(query or ""))
+
+
+def _fact_dates_for_pool(pool: Mapping[str, _Candidate]) -> dict[str, list[tuple[str, str]]]:
+    """Batch-load extracted calendar dates (`fact_dates`) for facts currently in `pool`."""
+    if not pool:
+        return {}
+    by_conn: dict[int, tuple[sqlite3.Connection, list[tuple[str, int]]]] = {}
+    for fid, cand in pool.items():
+        seq = cand.row["seq"] if "seq" in set(cand.row.keys()) else None
+        if seq is not None:
+            by_conn.setdefault(id(cand.conn), (cand.conn, []))[1].append((fid, int(seq)))
+    out: dict[str, list[tuple[str, str]]] = {}
+    for conn, items in by_conn.values():
+        seq_to_fid = {seq: fid for fid, seq in items}
+        seqs = list(seq_to_fid)
+        for start in range(0, len(seqs), 250):
+            chunk = seqs[start : start + 250]
+            marks = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT fact_seq, d_start, d_end FROM fact_dates WHERE fact_seq IN ({marks})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                fid = seq_to_fid.get(int(row["fact_seq"]))
+                if fid is not None:
+                    out.setdefault(fid, []).append((str(row["d_start"]), str(row["d_end"])))
+    return out
+
+
 def _expansions(tokens: Sequence[str]) -> list[str]:
     """Extra query terms: roots of the tokens, never a token itself, capped in number."""
     have = {t.casefold() for t in tokens}
@@ -447,6 +548,8 @@ def _fact_matches(
     validity: str,
     time_param: str,
     category: str | None = None,
+    *,
+    limit: int = CANDIDATES_PER_SIGNAL,
 ) -> list[sqlite3.Row]:
     # The category is part of the query, not a filter on its results: the results are cut
     # at CANDIDATES_PER_SIGNAL, and a rule ranked below that many facts would be lost.
@@ -457,7 +560,7 @@ def _fact_matches(
         f"WHERE {table} MATCH :q AND {validity} AND {ctx.visible_sql(conn, alias='f')}"
         f"{in_category} ORDER BY bm LIMIT :lim"
     )
-    params: dict[str, Any] = {"q": match, "now": time_param, "lim": CANDIDATES_PER_SIGNAL}
+    params: dict[str, Any] = {"q": match, "now": time_param, "lim": limit}
     if category is not None:
         params["category"] = category
     params.update(ctx.params)
@@ -473,6 +576,8 @@ def _bm25_scores(
     pool: dict[str, _Candidate],
     strength: dict[str, float] | None = None,
     category: str | None = None,
+    *,
+    limit: int = CANDIDATES_PER_SIGNAL,
 ) -> dict[str, float]:
     """How well every candidate of one index matches, from both files. Fills `pool`.
 
@@ -486,7 +591,7 @@ def _bm25_scores(
     """
     scores: dict[str, float] = {}
     for conn in ctx.connections():
-        rows = _fact_matches(ctx, conn, table, match, validity, time_param, category)
+        rows = _fact_matches(ctx, conn, table, match, validity, time_param, category, limit=limit)
         top = max((abs(float(row["bm"])) for row in rows), default=0.0)
         for row in rows:
             pool.setdefault(row["id"], _Candidate(row, conn))
@@ -1065,6 +1170,7 @@ def recall(
             if temporal_only:
                 search_query = remainder
     window = between_window if between_window is not None else date_window
+    temporal_hints = parse_temporal_hints(query or "")
 
     raw_tokens = _tokens(search_query)
     if limit <= 0 or (not raw_tokens and window is None):
@@ -1082,7 +1188,9 @@ def recall(
     non_noise = [t for t in tokens if t.casefold() not in CONFLICT_NOISE_WORDS]
     trigram_tokens = [t for t in tokens if len(t) >= MIN_TRIGRAM_LENGTH]
     phrases = extract_identifier_phrases(search_query)
+    bigrams = _bigram_phrases(search_query)
     qualifiers = _qualifier_phrases(search_query)
+    facets = extract_query_facets(search_query)
 
     # Project alias glossary expansion (deterministic, 0 ms).
     alias_phrases = expand_query_with_aliases(ctx, search_query) if search_query else []
@@ -1106,9 +1214,62 @@ def recall(
     word_bm = lexical("facts_fts", tokens, lexical_strength)
     tri_bm = lexical("facts_tri", trigram_tokens, lexical_strength)
     phrase_bm = lexical("facts_fts", phrases)
+    bigram_bm = lexical("facts_fts", bigrams)
     qualifier_bm = lexical("facts_fts", qualifiers)
     alias_word_bm = lexical("facts_fts", alias_terms)
     alias_tri_bm = lexical("facts_tri", alias_tri)
+
+    # Bounded per-facet sub-retrieval for comparative / multi-entity queries.
+    facet_scores: dict[str, float] = {}
+    if len(facets) >= 2:
+        facet_hits_count: dict[str, int] = {}
+        facet_best_rrf: dict[str, float] = {}
+        for facet_text in facets:
+            f_raw = _tokens(facet_text)
+            f_toks = [t for t in f_raw if t.casefold() not in STOPWORDS] or f_raw
+            f_tri = [t for t in f_toks if len(t) >= MIN_TRIGRAM_LENGTH]
+            if not f_toks:
+                continue
+            f_word = _bm25_scores(
+                ctx,
+                "facts_fts",
+                _match(f_toks),
+                validity_sql,
+                time_param,
+                pool,
+                None,
+                category,
+                limit=CANDIDATES_PER_FACET,
+            )
+            f_trigram = (
+                _bm25_scores(
+                    ctx,
+                    "facts_tri",
+                    _match(f_tri),
+                    validity_sql,
+                    time_param,
+                    pool,
+                    None,
+                    category,
+                    limit=CANDIDATES_PER_FACET,
+                )
+                if f_tri
+                else {}
+            )
+            merged_facet: dict[str, float] = {}
+            for fid, score in f_word.items():
+                merged_facet[fid] = score
+            for fid, score in f_trigram.items():
+                merged_facet[fid] = max(merged_facet.get(fid, 0.0), score * 0.9)
+            if not merged_facet:
+                continue
+            ranks = _competition_ranks(merged_facet)
+            for fid, f_rank in ranks.items():
+                facet_hits_count[fid] = facet_hits_count.get(fid, 0) + 1
+                facet_best_rrf[fid] = max(facet_best_rrf.get(fid, 0.0), 1.0 / (10.0 + f_rank))
+        for fid, base_f in facet_best_rrf.items():
+            multi_bonus = 0.15 * float(min(facet_hits_count.get(fid, 1) - 1, 2))
+            facet_scores[fid] = base_f * (1.0 + multi_bonus)
 
     # Roots of the query words, against both indexes, as separate and weaker signals.
     extra = _expansions(tokens)
@@ -1120,6 +1281,7 @@ def recall(
     # Optional semantic embedding signal (pluggable, fails gracefully to empty).
     query_vec: list[float] | None = None
     sem_scores: dict[str, float] = {}
+    prf_scores: dict[str, float] = {}
     if embed.is_enabled(ctx.scope.embeddings):
         query_vec = embed.embed_text(ctx.scope.embeddings, query, is_query=True)
         if query_vec:
@@ -1133,6 +1295,24 @@ def recall(
             )
             for fid, (conn, row) in sem_rows.items():
                 pool.setdefault(fid, _Candidate(row, conn))
+            if sem_scores:
+                anchor_floor = embed.similarity_profile(ctx.scope.embeddings).conflict
+                anchor_seeds = [
+                    fid
+                    for fid, sim in sorted(sem_scores.items(), key=lambda item: (-item[1], item[0]))
+                    if sim >= anchor_floor
+                ][:2]
+                if anchor_seeds:
+                    prf_scores, prf_rows = embed.semantic_prf_scores(
+                        ctx,
+                        query_vec,
+                        anchor_seeds,
+                        validity_sql=validity_sql,
+                        time_param=time_param,
+                        category=category,
+                    )
+                    for fid, (conn, row) in prf_rows.items():
+                        pool.setdefault(fid, _Candidate(row, conn))
 
     # Optional date-window signal (F8):
     # - `between` filters strictly to facts overlapping `[b_start, b_end]`.
@@ -1161,11 +1341,13 @@ def recall(
         ((word_bm, 1.0), "word"),
         ((tri_bm, 1.0), "tri"),
         ((phrase_bm, PHRASE_WEIGHT), "phrase"),
+        ((bigram_bm, BIGRAM_PHRASE_WEIGHT), "bigram"),
         ((qualifier_bm, QUALIFIER_WEIGHT), "qualifier"),
         ((alias_word_bm, ALIAS_WEIGHT), "alias_word"),
         ((alias_tri_bm, ALIAS_WEIGHT), "alias_tri"),
         ((exp_word_bm, EXPANDED_WEIGHT), "exp_word"),
         ((exp_tri_bm, EXPANDED_WEIGHT), "exp_tri"),
+        ((facet_scores, FACET_WEIGHT), "facet"),
     ):
         # A higher share is a better match; equal shares share a rank.
         for fact_id, rank in _competition_ranks(bm).items():
@@ -1178,6 +1360,12 @@ def recall(
             delta = SEMANTIC_WEIGHT / (RRF_K + rank)
             scores[fact_id] += delta
             _record(fact_id, "semantic", rank, sem_scores[fact_id], SEMANTIC_WEIGHT, delta)
+
+    if prf_scores:
+        for fact_id, rank in _competition_ranks(prf_scores).items():
+            delta = SEMANTIC_PRF_WEIGHT / (RRF_K + rank)
+            scores[fact_id] += delta
+            _record(fact_id, "semantic_prf", rank, prf_scores[fact_id], SEMANTIC_PRF_WEIGHT, delta)
 
     # Exact membership for every fact in the pool (used by the `date` signal and `between`).
     date_scores = _window_membership(pool, window) if window is not None else {}
@@ -1213,6 +1401,7 @@ def recall(
     blobs: dict[str, str] = {}
     word_sets: dict[str, set[str]] = {}
     specific_counts: dict[str, int] = {}
+    cov_counts: dict[str, tuple[int, int]] = {}
     matched_indices_by_fact: dict[str, set[int]] = {}
     coverage_bonuses: dict[str, float] | None = {} if explain else None
     for fact_id, cand in pool.items():
@@ -1222,13 +1411,47 @@ def recall(
         word_sets[fact_id] = words
         exact_spec, root_spec, matched_idx = _term_coverage(blob, target_terms, extra, words=words)
         specific_counts[fact_id] = exact_spec + root_spec
+        cov_counts[fact_id] = (exact_spec, root_spec)
         matched_indices_by_fact[fact_id] = matched_idx
-        if target_terms:
-            cov = (exact_spec + EXPANDED_WEIGHT * root_spec) / len(target_terms)
-            bonus = COVERAGE_WEIGHT * cov / (RRF_K + 1)
-            scores[fact_id] += bonus
-            if coverage_bonuses is not None:
-                coverage_bonuses[fact_id] = bonus
+
+    if pool and target_terms:
+        n_docs = max(len(pool), 2)
+        term_weights: dict[int, float] = {}
+        for idx, tok in enumerate(target_terms):
+            df = sum(1 for m in matched_indices_by_fact.values() if idx in m)
+            idf = math.log(1.0 + (n_docs + 0.5) / (df + 0.5))
+            p_mult = PROPER_NOUN_WEIGHT if _is_proper_noun_token(tok, idx) else 1.0
+            term_weights[idx] = idf * p_mult
+        total_term_weight = sum(term_weights.values())
+        if total_term_weight > 0.0:
+            folded_terms = [_fold(t) for t in target_terms]
+            for fact_id in pool:
+                exact_spec, root_spec = cov_counts[fact_id]
+                matched_idx = matched_indices_by_fact[fact_id]
+                if not matched_idx:
+                    cov = (
+                        (exact_spec + EXPANDED_WEIGHT * root_spec) / len(target_terms)
+                        if root_spec
+                        else 0.0
+                    )
+                else:
+                    words = word_sets[fact_id]
+                    blob = blobs[fact_id]
+                    weighted_hits = 0.0
+                    for idx in matched_idx:
+                        if root_spec == 0:
+                            is_exact = True
+                        elif exact_spec == 0:
+                            is_exact = False
+                        else:
+                            ft = folded_terms[idx]
+                            is_exact = ft in words or (len(ft) >= MIN_TRIGRAM_LENGTH and ft in blob)
+                        weighted_hits += term_weights[idx] * (1.0 if is_exact else EXPANDED_WEIGHT)
+                    cov = weighted_hits / total_term_weight
+                bonus = COVERAGE_WEIGHT * cov / (RRF_K + 1)
+                scores[fact_id] += bonus
+                if coverage_bonuses is not None:
+                    coverage_bonuses[fact_id] = bonus
 
     dropped: dict[str, str] | None = {} if explain else None
 
@@ -1317,6 +1540,40 @@ def recall(
         if before_cat is not None and dropped is not None:
             dropped.update({fid: "category_filter" for fid in before_cat if fid not in pool})
 
+    # Soft temporal alignment (window proximity, weekday match, recency/earliness tie-break),
+    # strictly gated on kept candidates with topical or temporal relevance.
+    reference = timeutil.parse(time_param)
+    if pool and (
+        window is not None
+        or temporal_hints.target_weekdays
+        or temporal_hints.prefer_recent
+        or temporal_hints.prefer_earliest
+    ):
+        tz = timeutil.resolve_timezone(ctx.scope.timezone)
+        mentions_by_fid = _fact_dates_for_pool(pool)
+        for fact_id, cand in pool.items():
+            if (
+                non_stop_tokens
+                and specific_counts.get(fact_id, 0) == 0
+                and fact_id not in entity_counts
+                and fact_id not in sem_scores
+                and fact_id not in phrase_bm
+                and fact_id not in alias_word_bm
+            ):
+                continue
+            align = temporal_alignment_score(
+                str(cand.row["valid_from"]),
+                mentions_by_fid.get(fact_id, ()),
+                window=window,
+                hints=temporal_hints,
+                reference=reference,
+                tz=tz,
+            )
+            if align > 0.0:
+                delta = TEMPORAL_SOFT_WEIGHT * align
+                scores[fact_id] += delta
+                _record(fact_id, "temporal", None, align, TEMPORAL_SOFT_WEIGHT, delta)
+
     # Gentle priority boost for pinned facts, rules, and procedures.
     role_boosts: dict[str, float] | None = {} if explain else None
     for fact_id, cand in pool.items():
@@ -1330,7 +1587,6 @@ def recall(
 
     # Freshness: a bounded boost from the age of a volatile fact (see RECENCY_BOOST), plus a
     # gentle discount when a volatile fact is past its review date (`check first`).
-    reference = timeutil.parse(time_param)
     freshness: dict[str, float] | None = {} if explain else None
     overdue_factors: dict[str, float] | None = {} if explain else None
     for fact_id, cand in pool.items():
@@ -1543,19 +1799,26 @@ def _notes(
     # Each exact-signal hit's BM25 as a share of the best hit of the same index.
     strength: dict[int, float] = {}
     alias_note_ids: set[int] = set()  # notes that hold an alias phrase
+    bigrams = _bigram_phrases(query)
     signals = (
         ("notes_fts", tokens, 1.0),
         ("notes_tri", trigram_tokens, 1.0),
+        ("notes_fts", bigrams, BIGRAM_PHRASE_WEIGHT),
         ("notes_fts", alias_terms, ALIAS_WEIGHT),
         ("notes_fts", qualifiers, QUALIFIER_WEIGHT),
         ("notes_fts", extra, EXPANDED_WEIGHT),
         ("notes_tri", extra, EXPANDED_WEIGHT),
     )
+    weights_by_table = {
+        "notes_fts": _NOTE_FTS_WEIGHTS,
+        "notes_tri": _NOTE_TRI_WEIGHTS,
+    }
     for table, toks, weight in signals:
         if not toks:
             continue
+        col_weights = weights_by_table[table]
         found = conn.execute(
-            f"SELECT n.*, bm25({table}, {_NOTE_WEIGHTS}) AS bm FROM {table} "
+            f"SELECT n.*, bm25({table}, {col_weights}) AS bm FROM {table} "
             f"JOIN notes n ON n.id = {table}.rowid WHERE {table} MATCH :q "
             "ORDER BY bm LIMIT :lim",
             {"q": _match(toks), "lim": CANDIDATES_PER_SIGNAL},
@@ -1590,8 +1853,10 @@ def _notes(
         note_matched: dict[int, set[int]] = {}
         filtered: list[int] = []
         for nid in kept_ids:
+            row = rows[nid]
+            date_toks = row["fts_date_tokens"] if "fts_date_tokens" in set(row.keys()) else ""
             exact_n, root_n, idx_n = _term_coverage(
-                _fold(f"{rows[nid]['heading']} {rows[nid]['text']}"), non_noise, extra
+                _fold(f"{row['heading']} {row['text']} {date_toks}"), non_noise, extra
             )
             note_matched[nid] = idx_n
             if nid in sem_note_ids or (exact_n + root_n) >= 1:
@@ -1615,6 +1880,12 @@ def _notes(
             for nid in kept_ids
             if nid in sem_note_ids or strength.get(nid, 0.0) >= NOTE_TAIL_RATIO
         ]
+
+    if kept_ids and _is_first_person_user_query(query):
+        for nid in kept_ids:
+            row = rows[nid]
+            if "is_user_chunk" in set(row.keys()) and int(row["is_user_chunk"]):
+                scores[nid] *= USER_CHUNK_BOOST
 
     best = sorted(kept_ids, key=lambda i: (-scores[i], i))[:limit]
     return [

@@ -1,0 +1,21 @@
+{
+  "id": "ranking-05-dialog-user-chunk-note",
+  "title": "Transkrip dialog panjang memprioritaskan fokus giliran user saat dicari dengan sudut pandang pertama",
+  "category": "ranking",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "ingest",
+      "path": "chat.md",
+      "content": "# Catatan Sesi\nUser: Aku suka minum kopi tubruk gula aren setiap pagi sebelum buka toko.\nAssistant: Baik, dicatat! Pembahasan detail arsitektur gudang dan jadwal shift harian Pembahasan detail arsitektur gudang dan jadwal shift harian Pembahasan detail arsitektur gudang dan jadwal shift harian Pembahasan detail arsitektur gudang dan jadwal shift harian Pembahasan detail arsitektur gudang dan jadwal shift harian Pembahasan detail arsitektur gudang dan jadwal shift harian Pembahasan detail arsitektur gudang dan jadwal shift harian Pembahasan detail arsitektur gudang dan jadwal shift harian.\nUser: Cabang Makassar tutup setiap hari Selasa pagi.\nAssistant: Siap! Rekap laporan operasional toko dan pencatatan stok rutin Rekap laporan operasional toko dan pencatatan stok rutin Rekap laporan operasional toko dan pencatatan stok rutin Rekap laporan operasional toko dan pencatatan stok rutin Rekap laporan operasional toko dan pencatatan stok rutin Rekap laporan operasional toko dan pencatatan stok rutin Rekap laporan operasional toko dan pencatatan stok rutin Rekap laporan operasional toko dan pencatatan stok rutin.\n"
+    },
+    {
+      "op": "recall",
+      "query": "aku suka minum kopi tubruk apa?",
+      "expect_note": "tubruk gula aren"
+    }
+  ]
+}

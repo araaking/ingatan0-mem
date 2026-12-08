@@ -72,6 +72,7 @@ __all__ = [
     "score_blobs",
     "semantic_fact_scores",
     "semantic_note_scores",
+    "semantic_prf_scores",
     "similarity_profile",
     "store_fact_embedding",
     "store_note_embedding",
@@ -737,6 +738,63 @@ def store_note_embedding(
     return cursor.rowcount > 0
 
 
+def _scan_fact_vectors(
+    ctx: Context,
+    vec: Sequence[float],
+    *,
+    validity_sql: str,
+    time_param: str,
+    floor: float,
+    top_k: int,
+    category: str | None = None,
+) -> tuple[dict[str, float], dict[str, tuple[sqlite3.Connection, sqlite3.Row]]]:
+    """Scan stored `fact_embeddings` against `vec` and hydrate matching visible rows."""
+    cfg = ctx.scope.embeddings
+    model = effective_model(cfg)
+    dims = len(vec)
+    scores: dict[str, float] = {}
+    rows_out: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
+    in_category = " AND f.category = :category" if category is not None else ""
+    for conn in ctx.connections():
+        # Phase 1: lightweight scan of (fact_id, vec) without reading full fact text/JSON.
+        sql = (
+            "SELECT e.fact_id, e.vec FROM fact_embeddings e "
+            "JOIN facts f ON f.id = e.fact_id "
+            f"WHERE e.model = :model AND e.dims = :dims AND {validity_sql} "
+            f"AND {ctx.visible_sql(conn, alias='f')}{in_category}"
+        )
+        params: dict[str, Any] = {
+            "model": model,
+            "dims": dims,
+            "now": time_param,
+            **ctx.params,
+        }
+        if category is not None:
+            params["category"] = category
+        matched = _scan_top(
+            vec,
+            ((str(r["fact_id"]), bytes(r["vec"])) for r in conn.execute(sql, params)),
+            dims,
+            min_similarity=floor,
+            top_k=top_k,
+        )
+        if not matched:
+            continue
+        # Phase 2: hydrate full fact rows only for matched candidates.
+        matched_ids = [fid for fid, _ in matched]
+        marks = ",".join("?" for _ in matched_ids)
+        hydrated = {
+            str(r["id"]): r
+            for r in conn.execute(f"SELECT * FROM facts WHERE id IN ({marks})", matched_ids)
+        }
+        for fid, sim in matched:
+            row = hydrated.get(fid)
+            if row is not None:
+                scores[fid] = sim
+                rows_out[fid] = (conn, row)
+    return scores, rows_out
+
+
 def semantic_fact_scores(
     ctx: Context,
     query: str,
@@ -759,50 +817,66 @@ def semantic_fact_scores(
     if not vec:
         return {}, {}
     floor = similarity_profile(cfg).recall_floor if min_similarity is None else min_similarity
+    return _scan_fact_vectors(
+        ctx,
+        vec,
+        validity_sql=validity_sql,
+        time_param=time_param,
+        floor=floor,
+        top_k=MAX_SEMANTIC_CANDIDATES,
+        category=category,
+    )
+
+
+def semantic_prf_scores(
+    ctx: Context,
+    query_vec: Sequence[float],
+    seed_ids: Sequence[str],
+    *,
+    validity_sql: str,
+    time_param: str,
+    category: str | None = None,
+) -> tuple[dict[str, float], dict[str, tuple[sqlite3.Connection, sqlite3.Row]]]:
+    """Pseudo-relevance feedback over top semantic anchors (blended unit vector)."""
+    cfg = ctx.scope.embeddings
+    anchors = list(seed_ids[:2])
+    if not is_enabled(cfg) or not query_vec or not anchors:
+        return {}, {}
     model = effective_model(cfg)
-    dims = len(vec)
-    scores: dict[str, float] = {}
-    rows_out: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
-    in_category = " AND f.category = :category" if category is not None else ""
+    dims = len(query_vec)
+    anchor_vecs: dict[str, list[float]] = {}
+    marks = ",".join("?" for _ in anchors)
     for conn in ctx.connections():
-        # Phase 1: lightweight scan of (fact_id, vec) without reading full fact text/JSON,
-        # streamed in chunks so the table is never held in memory at once.
-        sql = (
-            "SELECT e.fact_id, e.vec FROM fact_embeddings e "
-            "JOIN facts f ON f.id = e.fact_id "
-            f"WHERE e.model = :model AND e.dims = :dims AND {validity_sql} "
-            f"AND {ctx.visible_sql(conn, alias='f')}{in_category}"
-        )
-        params: dict[str, Any] = {
-            "model": model,
-            "dims": dims,
-            "now": time_param,
-            **ctx.params,
-        }
-        if category is not None:
-            params["category"] = category
-        matched = _scan_top(
-            vec,
-            ((str(r["fact_id"]), bytes(r["vec"])) for r in conn.execute(sql, params)),
-            dims,
-            min_similarity=floor,
-            top_k=MAX_SEMANTIC_CANDIDATES,
-        )
-        if not matched:
-            continue
-        # Phase 2: hydrate full fact rows only for matched candidates.
-        matched_ids = [fid for fid, _ in matched]
-        marks = ",".join("?" for _ in matched_ids)
-        hydrated = {
-            str(r["id"]): r
-            for r in conn.execute(f"SELECT * FROM facts WHERE id IN ({marks})", matched_ids)
-        }
-        for fid, sim in matched:
-            row = hydrated.get(fid)
-            if row is not None:
-                scores[fid] = sim
-                rows_out[fid] = (conn, row)
-    return scores, rows_out
+        for row in conn.execute(
+            "SELECT fact_id, vec FROM fact_embeddings "
+            f"WHERE model = ? AND dims = ? AND fact_id IN ({marks})",
+            (model, dims, *anchors),
+        ):
+            unpacked = unpack_vector(bytes(row["vec"]), dims)
+            if len(unpacked) == dims:
+                anchor_vecs[str(row["fact_id"])] = unpacked
+    ordered_vecs = [anchor_vecs[fid] for fid in anchors if fid in anchor_vecs]
+    if not ordered_vecs:
+        return {}, {}
+
+    weights = (0.72, 0.18, 0.10)
+    blended = [weights[0] * x for x in query_vec]
+    for w, avec in zip(weights[1:], ordered_vecs, strict=False):
+        blended = [acc + w * y for acc, y in zip(blended, avec, strict=True)]
+    norm = math.sqrt(sum(v * v for v in blended))
+    if norm <= 1e-12:
+        return {}, {}
+    prf_vec = [v / norm for v in blended]
+    floor = similarity_profile(cfg).recall_floor
+    return _scan_fact_vectors(
+        ctx,
+        prf_vec,
+        validity_sql=validity_sql,
+        time_param=time_param,
+        floor=floor,
+        top_k=15,
+        category=category,
+    )
 
 
 def fact_similarities(
