@@ -217,6 +217,7 @@ token_budget = 1000
 # Di ~/.ingatan/config.toml (atau env) saja — bukan di .ingatan.toml proyek:
 # [hooks]
 # inject_recall = true      # suntikkan hingga 3 hasil recall per prompt pada Claude Code (bawaan: mati)
+# directives = false        # jangan simpan prompt "ingat bahwa ..." sebagai fakta (bawaan: nyala; .ingatan.toml proyek boleh mematikannya)
 
 # Pencarian semantik opsional (bawaan: mati). Lihat docs/EMBEDDINGS.md.
 # [embeddings]
@@ -252,6 +253,7 @@ Bisnis atau agent yang dipilih `.ingatan.toml` proyek baru dipakai setelah dikon
 | `INGATAN_CONSOLIDATE_ENABLED` | Menimpa `[consolidate].enabled` (`1`/`0`) |
 | `INGATAN_RECORD_MISSES` | Menimpa `[stats].record_misses` (`1`/`0`) |
 | `INGATAN_INJECT_RECALL` | Menimpa `[hooks].inject_recall` (`1`/`0`) |
+| `INGATAN_HOOK_DIRECTIVES` | Menimpa `[hooks].directives` (`1`/`0`; bawaan nyala): prompt yang berupa instruksi ingatan eksplisit ("ingat bahwa ...", "mulai sekarang ...", "remember: ...") disimpan hook sebagai fakta business, atau usulan bila `require_approval` aktif, dan bisa dibatalkan dengan `ingatan undo` |
 | `INGATAN_EMBED_PROVIDER` | Menimpa `[embeddings].provider` (`none`, `local`, `ollama`, `openai`, `gemini`; bawaan `none`) |
 | `INGATAN_EMBED_MODEL` | Menimpa `[embeddings].model` |
 | `INGATAN_EMBED_THREADS` | Menimpa jumlah thread ONNX `[embeddings].threads` (bawaan: `2`) |
@@ -559,7 +561,7 @@ uv run python -m evals
 uv run python scripts/render_eval_charts.py
 ```
 
-Peta modul, aturan lapisan, cara menambah skenario eval, dan cara menambah migrasi ada di [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Dokumen lain: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (alasan), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (persyaratan), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (kontrak), [INVARIANTS](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md) (peta invarian ke tes), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
+Peta modul, aturan lapisan, cara menambah skenario eval, dan cara menambah migrasi ada di [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Dokumen lain: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (alasan), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (persyaratan), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (kontrak), [INVARIANTS](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md) (peta invarian ke tes), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md). Semua dokumen: [docs/README](https://github.com/araaking/ingatan0-mem/blob/main/docs/README.md); istilah: [GLOSSARY](https://github.com/araaking/ingatan0-mem/blob/main/docs/GLOSSARY.md).
 
 <a id="id-peta-jalan"></a>
 
@@ -746,6 +748,7 @@ token_budget = 1000
 # In ~/.ingatan/config.toml (or env) only — never in a project .ingatan.toml:
 # [hooks]
 # inject_recall = true      # inject up to 3 recall hits per prompt in Claude Code (default: off)
+# directives = false        # do not save "remember: ..." prompts as facts (default: on; a project .ingatan.toml may turn it off)
 
 # Optional semantic search (off by default). See docs/EMBEDDINGS.md.
 # [embeddings]
@@ -781,6 +784,7 @@ The business or agent a project `.ingatan.toml` chooses is used only after it is
 | `INGATAN_CONSOLIDATE_ENABLED` | Overrides `[consolidate].enabled` (`1`/`0`) |
 | `INGATAN_RECORD_MISSES` | Overrides `[stats].record_misses` (`1`/`0`) |
 | `INGATAN_INJECT_RECALL` | Overrides `[hooks].inject_recall` (`1`/`0`) |
+| `INGATAN_HOOK_DIRECTIVES` | Overrides `[hooks].directives` (`1`/`0`; default on): a prompt that is an explicit memory instruction ("remember: ...", "from now on ...", "ingat bahwa ...") is saved by the hook as a business fact, or a proposal under `require_approval`, and can be undone with `ingatan undo` |
 | `INGATAN_EMBED_PROVIDER` | Overrides `[embeddings].provider` (`none`, `local`, `ollama`, `openai`, `gemini`; default `none`) |
 | `INGATAN_EMBED_MODEL` | Overrides `[embeddings].model` |
 | `INGATAN_EMBED_THREADS` | Overrides the ONNX thread count `[embeddings].threads` (default: `2`) |
@@ -934,7 +938,7 @@ The current eval contains 83 scenarios in Indonesian (76 pattern-based + 7 anony
 |---|---|---|---|
 | Scenarios | 83: 80 pass, 2 xfail, 1 skipped | 79: 77 pass, 2 xfail | none |
 | recall@5 | 97.7% over 87 checks (100% outside `paraphrase`) | 98.8% over 85 checks | over 80% |
-| hit@1 / MRR@10 | 92.0% / 0.863 over 87 checks | 92.9% / 0.873 over 85 checks | higher is better |
+| hit@1 / MRR@10 | 90.8% / 0.858 over 87 checks | 92.9% / 0.873 over 85 checks | higher is better |
 | Stale rate | 0.0% over 116 recall checks | 0.0% over 113 recall checks | under 5% |
 | Leak rate | 0.0% (0 of 188 results) | 0.0% (0 of 195 results) | 0 |
 | Tokens per brief | mean 83, max 256 over 24 briefs | mean 83, max 256 over 24 briefs | about 1,000 |
@@ -1088,7 +1092,7 @@ uv run python -m evals
 uv run python scripts/render_eval_charts.py
 ```
 
-The module map, the layering rule, how to add an eval scenario and how to add a migration are in [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Other documents: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (why), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (requirements), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (contract), [INVARIANTS](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md) (invariants-to-tests map), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md).
+The module map, the layering rule, how to add an eval scenario and how to add a migration are in [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md). Other documents: [DESIGN](https://github.com/araaking/ingatan0-mem/blob/main/docs/DESIGN.md) (why), [PRD](https://github.com/araaking/ingatan0-mem/blob/main/docs/PRD.md) (requirements), [ARCHITECTURE](https://github.com/araaking/ingatan0-mem/blob/main/docs/ARCHITECTURE.md) (contract), [INVARIANTS](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md) (invariants-to-tests map), [HOOK_FINDINGS](https://github.com/araaking/ingatan0-mem/blob/main/docs/HOOK_FINDINGS.md), [evals/README](https://github.com/araaking/ingatan0-mem/blob/main/evals/README.md). All documents: [docs/README](https://github.com/araaking/ingatan0-mem/blob/main/docs/README.md); terms: [GLOSSARY](https://github.com/araaking/ingatan0-mem/blob/main/docs/GLOSSARY.md).
 
 <a id="en-roadmap"></a>
 

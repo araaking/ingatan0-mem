@@ -1,4 +1,4 @@
-"""Tests for Phase 2 retrieval upgrades (facets, bigrams, IDF proper nouns, temporal, PRF)."""
+"""Tests for Phase 2 retrieval upgrades (bigrams, IDF proper nouns, temporal, PRF)."""
 
 from __future__ import annotations
 
@@ -12,28 +12,9 @@ from ingatan import facts, search
 from ingatan.scope import Context, EmbeddingConfig
 from ingatan.search import embed
 from ingatan.search.dates import parse_temporal_hints, temporal_alignment_score
-from ingatan.search.facets import extract_query_facets
 
 
-def test_extract_query_facets_bilingual_and_guardrails() -> None:
-    assert extract_query_facets("between Toko Mawar and Toko Melati") == [
-        "Toko Mawar",
-        "Toko Melati",
-    ]
-    assert extract_query_facets("bandingkan ongkir JNE dibanding ongkir SiCepat") == [
-        "ongkir JNE",
-        "ongkir SiCepat",
-    ]
-    assert extract_query_facets(
-        "mana yang lebih duluan antara pembayaran BCA atau pengiriman Makassar?"
-    ) == ["pembayaran BCA", "pengiriman Makassar"]
-
-    # Simple single-intent or noise queries must NOT split into weak fragments.
-    assert extract_query_facets("harga and ongkir") == []
-    assert extract_query_facets("resep rendang padang") == []
-
-
-def test_multi_facet_comparison_recall_surfaces_both_entities(ctx: Context) -> None:
+def test_comparison_recall_surfaces_both_entities(ctx: Context) -> None:
     facts.remember(
         ctx,
         "Ekspedisi JNE mematok tarif reguler Rp 18.000 per kg untuk paket Surabaya.",
@@ -57,13 +38,10 @@ def test_multi_facet_comparison_recall_surfaces_both_entities(ctx: Context) -> N
             kind="stable",
         )
 
-    res = search.recall(
-        ctx, "bandingkan tarif JNE dan tarif SiCepat", limit=5, touch=False, explain=True
-    )
+    res = search.recall(ctx, "bandingkan tarif JNE dan tarif SiCepat", limit=5, touch=False)
     texts = [h.text for h in res.facts]
     assert any("JNE" in t for t in texts)
     assert any("SiCepat" in t for t in texts)
-    assert any("facet" in exp.signals for exp in res.explanations.values())
 
 
 def test_bigram_and_proper_noun_idf_prioritize_rare_named_match(ctx: Context) -> None:

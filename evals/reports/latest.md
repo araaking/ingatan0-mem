@@ -1,6 +1,6 @@
 # Ingatan eval report
 
-Date: 2026-12-08  
+Date: 2026-12-09  
 Result: 83 scenarios: 80 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
@@ -10,13 +10,13 @@ Network attempts during the run: 0
 | Metric | Value | Target |
 |---|---|---|
 | recall@5 | 97.7% (87 checks) | over 80% |
-| hit@1 | 92.0% (87 checks) | higher is better |
-| MRR@10 | 0.863 (87 checks) | higher is better |
+| hit@1 | 90.8% (87 checks) | higher is better |
+| MRR@10 | 0.858 (87 checks) | higher is better |
 | stale rate | 0.0% (116 recall checks) | under 5% |
 | leak rate | 0.0% (0 of 188 results) | 0 |
 | tokens per brief | mean 83, max 256 (24 briefs) | about 1,000 |
 | tokens per recall | mean 41 (116 recalls) | reported |
-| recall time | p50 1.2 ms, p95 2.7 ms | reported (machine-dependent) |
+| recall time | p50 1.9 ms, p95 4.5 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
@@ -35,7 +35,7 @@ Network attempts during the run: 0
 | paraphrase | 2 | 0.0% | 0.0% | 0.000 |
 | partial-word | 4 | 100.0% | 75.0% | 0.875 |
 | proposal | 6 | 100.0% | 50.0% | 0.750 |
-| ranking | 5 | 100.0% | 100.0% | 0.812 |
+| ranking | 5 | 100.0% | 80.0% | 0.750 |
 | retract | 2 | 100.0% | 100.0% | 1.000 |
 | stale | 9 | 100.0% | 100.0% | 1.000 |
 | supersede | 4 | 100.0% | 100.0% | 0.900 |

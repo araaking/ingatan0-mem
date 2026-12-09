@@ -196,6 +196,7 @@ class Scope:
     consolidate: ConsolidateConfig = ConsolidateConfig()
     record_misses: bool = False
     inject_recall: bool = False
+    directives: bool = True
     episodes: EpisodesConfig = EpisodesConfig()
 
 
@@ -334,6 +335,36 @@ def _parse_inject_recall(
         return parse_bool(
             proj_sec["inject_recall"], label=f"[hooks] inject_recall in {project_origin}"
         )
+    return True
+
+
+def _parse_directives(
+    source: Mapping[str, str],
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> bool:
+    """`[hooks] directives`: save an explicit chat memory instruction as a fact. On by default.
+
+    Resolved like `inject_recall`: `INGATAN_HOOK_DIRECTIVES`, else the trusted home config.
+    A project `.ingatan.toml` may turn it off for that project, but cannot turn it back on
+    when the home config turned it off.
+    """
+    raw_env = (source.get("INGATAN_HOOK_DIRECTIVES") or "").strip()
+    if raw_env:
+        return parse_bool(raw_env, label="INGATAN_HOOK_DIRECTIVES")
+    home_sec = home_cfg.get("hooks")
+    home_on = (
+        parse_bool(home_sec["directives"], label=f"[hooks] directives in {home_origin}")
+        if isinstance(home_sec, dict) and "directives" in home_sec
+        else True
+    )
+    if not home_on:
+        return False
+    proj_sec = project_cfg.get("hooks")
+    if isinstance(proj_sec, dict) and "directives" in proj_sec:
+        return parse_bool(proj_sec["directives"], label=f"[hooks] directives in {project_origin}")
     return True
 
 
@@ -1226,6 +1257,7 @@ def resolve_scope(
             )
         ),
         inject_recall=_parse_inject_recall(source, config, project_origin, home_cfg, home_origin),
+        directives=_parse_directives(source, config, project_origin, home_cfg, home_origin),
         episodes=parse_episodes_config(source, config, project_origin, home_cfg, home_origin),
     )
 

@@ -85,6 +85,13 @@ def extract(
             help="Also read the texts that were left out after repeated failed readings.",
         ),
     ] = False,
+    send_all: Annotated[
+        bool,
+        typer.Option(
+            "--all",
+            help="Send every pending episode, including greetings and other trivial turns.",
+        ),
+    ] = False,
     agent: AgentOption = None,
     business: BusinessOption = None,
 ) -> None:
@@ -93,12 +100,18 @@ def extract(
     Off by default: it needs `[llm] provider` and `model` (an Ollama model, or any
     OpenAI-compatible endpoint). The model reads this agent's pending episodes (or, with
     --documents, the ingested notes it has not read), and what it finds goes to the proposal
-    queue, marked with the model's name. Nothing becomes a fact until you approve it with
-    `ingatan proposals approve`.
+    queue, marked with the model's name. Trivial turns (greetings, "ok", bare questions) are
+    not sent: they are marked as handled and counted, and `--all` sends them anyway.
+    Nothing becomes a fact until you approve it with `ingatan proposals approve`.
     """
     with open_ctx(business=business, agent=agent) as ctx:
         report = extraction.extract_pending(
-            ctx, limit=limit, dry_run=dry_run, documents=documents, retry_failed=retry_failed
+            ctx,
+            limit=limit,
+            dry_run=dry_run,
+            documents=documents,
+            retry_failed=retry_failed,
+            admit_all=send_all,
         )
     verb = "would be proposed" if dry_run else "proposed"
     read = report.notes_read if documents else report.episodes_read
@@ -108,6 +121,12 @@ def extract(
         f"{report.proposed} fact(s) {verb}, {report.rejected} dropped, "
         f"{report.known} already known, {report.errors} failed."
     )
+    if report.episodes_skipped:
+        typer.echo(
+            f"{report.episodes_skipped} trivial episode(s) "
+            f"{'would be skipped' if dry_run else 'skipped'} (not sent to the model"
+            f"{'' if dry_run else ', marked handled'}; `ingatan extract --all` sends them)."
+        )
     if report.withdrawn:
         typer.echo(f"{report.withdrawn} retracted before (skipped)")
     for text in report.texts:

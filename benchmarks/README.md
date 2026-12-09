@@ -91,6 +91,12 @@ py -3 -m benchmarks run locomo --data benchmarks/data/locomo10.json \
 py -3 -m benchmarks metrics benchmarks/results-local/locomo-turn.jsonl [--k 1,3,5,10] [--json]
 ```
 
+`metrics` also prints a latency summary of `recall_ms` (`latency_ms` in `--json`): count,
+p50, p95, p99, mean and max over every row that has the field; the section is left out when
+no row has it. Percentiles are nearest-rank: the value at index `ceil(p/100 * n) - 1` of the
+sorted list, so each is one of the measured values. The numbers depend on the machine (and a
+CI runner is not comparable to a laptop); they are reported, never gated.
+
 Options of `run`: `--unit turn|session`, `--top N` (facts asked for, default and maximum
 50), `--limit N` (first N haystacks), `--shard I/N` (every Nth haystack, I counted from
 0, applied after `--limit`), `--resume` (skip question ids already in `--out`),

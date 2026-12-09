@@ -5,6 +5,10 @@ name: Release
 # is rehearsed: a published version can never be replaced, on either index, so a rehearsal
 # uses a pre-release number such as 0.1.0rc1.
 #
+# On a tag push, once PyPI has the release, a GitHub Release is created too: the sdist and
+# wheel, a SHA256SUMS.txt, and notes taken from the matching CHANGELOG.md section
+# (scripts/changelog_section.py). That job alone gets `contents: write`.
+#
 # Both paths only work after the project owner has configured trusted publishers:
 #   PyPI project "ingatan" -> Publishing -> add a GitHub publisher: this repository,
 #   workflow file "release.yml", environment "pypi"; the same on TestPyPI with the
@@ -71,3 +75,27 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    if: github.event_name == 'push'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist/
+      - name: Checksums
+        run: (cd dist && sha256sum -- * > ../SHA256SUMS.txt)
+      - name: Release notes from CHANGELOG.md
+        shell: bash
+        run: python3 scripts/changelog_section.py "${GITHUB_REF_NAME#v}" > notes.md
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/* SHA256SUMS.txt
+          --title "$GITHUB_REF_NAME" --notes-file notes.md
