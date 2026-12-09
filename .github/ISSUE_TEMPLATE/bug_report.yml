@@ -1,0 +1,76 @@
+name: Bug report
+description: Something in Ingatan does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Security problems do not belong here: read SECURITY.md and use the security policy link on the issue chooser page.
+  - type: input
+    id: version
+    attributes:
+      label: Ingatan version
+      description: Output of `ingatan --version`.
+      placeholder: "ingatan 0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "macOS 15, Windows 11, Ubuntu 24.04"
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      description: Output of `python --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: harness
+    attributes:
+      label: Harness
+      description: Where you use Ingatan.
+      options:
+        - Claude Code
+        - Codex
+        - OpenCode
+        - Pi
+        - Hermes
+        - Antigravity
+        - HTTP mode
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `ingatan doctor`
+      description: |
+        Remove private business data, names and secrets (tokens, API keys, paths that contain your name) before pasting.
+      render: text
+    validations:
+      required: true

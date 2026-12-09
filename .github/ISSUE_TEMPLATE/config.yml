@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security report
+    url: https://github.com/araaking/ingatan0-mem/security/policy
+    about: Read SECURITY.md first. Do not open a public issue for a security problem.

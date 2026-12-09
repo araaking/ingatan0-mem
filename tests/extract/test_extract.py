@@ -121,7 +121,7 @@ def test_an_episode_without_facts_is_marked_processed(
 ) -> None:
     episode = episodes.record(ctx, "Halo, apa kabar?", "Baik, terima kasih.")
     model = Model(monkeypatch, answer())
-    report = extract.extract_pending(ctx)
+    report = extract.extract_pending(ctx, admit_all=True)
     assert (report.episodes_read, report.proposed) == (1, 0)
     assert status(ctx, episode) == "processed"
     extract.extract_pending(ctx)
@@ -804,7 +804,7 @@ def test_an_endpoint_that_does_not_answer_is_not_held_against_the_texts(
     ctx: Context, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for n in range(5):
-        episodes.record(ctx, f"Catatan {_letters(n)}.", "Dicatat.")
+        episodes.record(ctx, f"Catatan toko nomor {_letters(n)} untuk dicatat.", "Dicatat.")
     model = Model(monkeypatch, llm.Unreachable("The ollama model did not answer: timed out"))
     for _ in range(4):
         report = extract.extract_pending(ctx)
@@ -821,7 +821,7 @@ def test_one_unanswered_call_between_answers_does_not_end_the_pass(
     ctx: Context, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for n in range(4):
-        episodes.record(ctx, f"Catatan {_letters(n)}.", "Dicatat.")
+        episodes.record(ctx, f"Catatan toko nomor {_letters(n)} untuk dicatat.", "Dicatat.")
     down = llm.Unreachable("timed out")
     Model(monkeypatch, down, down, answer(), down, answer())
     report = extract.extract_pending(ctx)
@@ -879,7 +879,7 @@ def test_extract_command_says_when_the_model_could_not_be_reached(
     monkeypatch.setenv("INGATAN_LLM_PROVIDER", "ollama")
     monkeypatch.setenv("INGATAN_LLM_MODEL", "local-model")
     for n in range(4):
-        episodes.record(cli_ctx, f"Catatan {_letters(n)}.", "Dicatat.")
+        episodes.record(cli_ctx, f"Catatan toko nomor {_letters(n)} untuk dicatat.", "Dicatat.")
     Model(monkeypatch, llm.Unreachable("The ollama model local-model did not answer: timed out"))
     result = invoke("extract")
     assert result.exit_code == 1, result.output
@@ -931,7 +931,7 @@ def test_texts_the_model_never_finishes_in_time_stop_blocking_the_ones_behind_th
     ctx: Context, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for n in range(3):
-        episodes.record(ctx, f"Catatan panjang {_letters(n)}.", "Dicatat.")
+        episodes.record(ctx, f"Catatan panjang toko nomor {_letters(n)} dicatat.", "Dicatat.")
     good = episodes.record(ctx, USER, ASSISTANT)
 
     def model(cfg: LlmConfig, system: str, user: str) -> str:

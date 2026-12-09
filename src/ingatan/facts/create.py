@@ -89,6 +89,8 @@ class RememberResult:
     # True when `proposal_id` is a proposal that was already waiting for the same text:
     # nothing new was queued, so a caller must not count or link it as its own.
     already_pending: bool = False
+    # True when this call wrote a new fact (not a repeat that named or refreshed one).
+    created: bool = False
 
 
 def create_fact(
@@ -1104,6 +1106,7 @@ def _save_direct(
         slot_view + twin_view + _similar_view(similar),
         f"Saved as {fact_id}." + prep.redaction_note + note + hint_note,
         entity_hints=entity_hints,
+        created=True,
     )
 
 

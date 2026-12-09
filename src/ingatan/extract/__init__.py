@@ -38,7 +38,7 @@ from typing import Any
 from ingatan import episodes, facts, search, timeutil
 from ingatan.db import fact_text_key, transaction
 from ingatan.errors import IngatanError
-from ingatan.extract import llm, prompt
+from ingatan.extract import admission, llm, prompt
 from ingatan.redact import redact
 from ingatan.scope import Context, EmbeddingConfig, LlmConfig
 from ingatan.search import is_valid_sql
@@ -107,6 +107,9 @@ class ExtractReport:
     # Items whose text already waits for approval as the caller's own proposal: nothing new
     # was queued for them, and they are not counted in `proposed`.
     already_pending: int = 0
+    # Pending episodes the admission gate kept from the model (reading episodes only). Each
+    # is marked processed, not deleted, unless the pass is a dry run.
+    episodes_skipped: int = 0
 
 
 def _one_spelling(number: str) -> str:
@@ -246,33 +249,56 @@ class _Reading:
     mark_failed: Callable[[], None]
 
 
-def _episode_readings(ctx: Context, limit: int, max_failures: int | None) -> list[_Reading]:
+def _episode_readings(
+    ctx: Context,
+    limit: int,
+    max_failures: int | None,
+    *,
+    admit_all: bool = False,
+    dry_run: bool = False,
+) -> tuple[list[_Reading], int]:
+    """Pending episodes for the model, and how many the admission gate kept away from it.
+
+    A rejected episode is marked processed (the state a successful reading leaves), so it is
+    not offered again; the row stays and is purged on the usual retention schedule. When a
+    whole batch is rejected the next one is read, so a run of trivial turns does not use up
+    the pass. A dry run marks nothing and looks at one batch only.
+    """
     readings: list[_Reading] = []
-    for episode in episodes.pending(ctx, limit, max_failures=max_failures):
+    skipped = 0
+    while True:
+        batch = episodes.pending(ctx, limit, max_failures=max_failures)
+        for episode in batch:
+            if not admit_all and not admission.admit(episode.user_text, episode.assistant_text):
+                skipped += 1
+                if not dry_run:
+                    episodes.mark_processed(ctx, episode.id)
+                continue
 
-        def mark(episode_id: int = episode.id) -> None:
-            episodes.mark_processed(ctx, episode_id)
+            def mark(episode_id: int = episode.id) -> None:
+                episodes.mark_processed(ctx, episode_id)
 
-        def failed(episode_id: int = episode.id) -> None:
-            episodes.count_failure(ctx, episode_id)
+            def failed(episode_id: int = episode.id) -> None:
+                episodes.count_failure(ctx, episode_id)
 
-        readings.append(
-            _Reading(
-                # Redacted once more: an episode written by an older version or another
-                # tool may hold what today's patterns would catch.
-                message=prompt.user_message(
-                    redact(episode.user_text),
-                    redact(episode.assistant_text),
-                    signal=episode.signal,
-                ),
-                stated_text=f"{episode.user_text}\n{episode.assistant_text}",
-                source={"session": episode.session},
-                episode=episode.id,
-                mark_read=mark,
-                mark_failed=failed,
+            readings.append(
+                _Reading(
+                    # Redacted once more: an episode written by an older version or another
+                    # tool may hold what today's patterns would catch.
+                    message=prompt.user_message(
+                        redact(episode.user_text),
+                        redact(episode.assistant_text),
+                        signal=episode.signal,
+                    ),
+                    stated_text=f"{episode.user_text}\n{episode.assistant_text}",
+                    source={"session": episode.session},
+                    episode=episode.id,
+                    mark_read=mark,
+                    mark_failed=failed,
+                )
             )
-        )
-    return readings
+        if readings or dry_run or len(batch) < limit or not batch:
+            return readings, skipped
 
 
 def _notes_left_out(ctx: Context, max_failures: int) -> int:
@@ -356,15 +382,22 @@ class _ExtractState:
     texts: list[str] = dataclasses.field(default_factory=list)
     seen: set[str] = dataclasses.field(default_factory=set)
     left_out: int = 0
+    skipped: int = 0
     read: int = 0
     unanswered: int = 0
     unreachable: bool = False
 
 
 def _select_readings(
-    ctx: Context, *, limit: int, documents: bool, retry_failed: bool
-) -> tuple[list[_Reading], int]:
-    """The texts this pass will read, plus the `left_out` count for the report."""
+    ctx: Context,
+    *,
+    limit: int,
+    documents: bool,
+    retry_failed: bool,
+    admit_all: bool = False,
+    dry_run: bool = False,
+) -> tuple[list[_Reading], int, int]:
+    """The texts this pass will read, plus the `left_out` and `skipped` counts."""
     if retry_failed:
         left_out = 0
     elif documents:
@@ -373,8 +406,11 @@ def _select_readings(
         left_out = episodes.left_out(ctx, MAX_READ_FAILURES)
     max_failures = None if retry_failed else MAX_READ_FAILURES
     if documents:
-        return _note_readings(ctx, limit, max_failures), left_out
-    return _episode_readings(ctx, limit, max_failures), left_out
+        return _note_readings(ctx, limit, max_failures), left_out, 0
+    readings, skipped = _episode_readings(
+        ctx, limit, max_failures, admit_all=admit_all, dry_run=dry_run
+    )
+    return readings, left_out, skipped
 
 
 def _process_extracted_item(
@@ -477,6 +513,7 @@ def extract_pending(
     dry_run: bool = False,
     documents: bool = False,
     retry_failed: bool = False,
+    admit_all: bool = False,
 ) -> ExtractReport:
     """Let the configured model read pending texts, oldest first, and propose facts.
 
@@ -493,16 +530,27 @@ def extract_pending(
     With `dry_run` nothing is written, a failure count included: the report says what
     would be proposed.
 
+    Episodes first pass the offline admission gate (`extract.admission.admit`): greetings,
+    acknowledgements and bare questions never reach the model. Each one kept back is marked
+    processed (counted in `episodes_skipped`, never deleted). `admit_all` sends every pending
+    episode instead. The gate does not apply to `documents`.
+
     Raises `IngatanError` when no model is configured.
     """
     cfg = ctx.scope.llm
     llm.ensure_configured(cfg)
-    readings, left_out = _select_readings(
-        ctx, limit=limit, documents=documents, retry_failed=retry_failed
+    readings, left_out, skipped = _select_readings(
+        ctx,
+        limit=limit,
+        documents=documents,
+        retry_failed=retry_failed,
+        admit_all=admit_all,
+        dry_run=dry_run,
     )
     state = _ExtractState(ctx=ctx, cfg=cfg, label=llm.model_label(cfg), dry_run=dry_run)
     state.seen = _known_keys(ctx)
     state.left_out = left_out
+    state.skipped = skipped
 
     for reading in readings:
         state.read += 1
@@ -550,4 +598,5 @@ def extract_pending(
         unreachable=state.unreachable,
         withdrawn=state.withdrawn,
         already_pending=state.already_pending,
+        episodes_skipped=state.skipped,
     )

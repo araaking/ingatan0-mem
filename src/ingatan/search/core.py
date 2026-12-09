@@ -30,7 +30,6 @@ from ingatan.search.dates import (
     parse_temporal_hints,
     temporal_alignment_score,
 )
-from ingatan.search.facets import extract_query_facets
 from ingatan.search.feedback import (
     feedback_factor as _compute_feedback_factor,
 )
@@ -125,9 +124,6 @@ NOTE_TAIL_RATIO = 0.35
 PHRASE_WEIGHT = 1.0
 # Contiguous content-word bigram phrase boost in RRF.
 BIGRAM_PHRASE_WEIGHT = 0.55
-# Multi-facet sub-retrieval signal weight and per-facet FTS cap.
-FACET_WEIGHT = 0.65
-CANDIDATES_PER_FACET = 20
 # Project alias glossary expansion weight.
 ALIAS_WEIGHT = 0.85
 # Qualifier phrase ("toko b", "gudang 2"): a one-character word names the subject of the word
@@ -538,6 +534,21 @@ class _Candidate:
     row: sqlite3.Row
     conn: sqlite3.Connection
     score: float = 0.0
+
+
+# Scopes in tie-break order, narrowest first.
+_TIER_ORDER = {"agent": 0, "business": 1, "global": 2}
+
+
+def _write_order(row: sqlite3.Row) -> tuple[int, int]:
+    """Tie-break for equal facts stamped in the same second (`valid_from` holds whole
+    seconds, and a frozen clock stamps every fact alike): the narrower scope first, then
+    the later write within its own file. A fact id is random, so ending on the id alone
+    made equal facts swap places from one run to the next."""
+    keys = set(row.keys())
+    tier = _TIER_ORDER.get(row["tier"], len(_TIER_ORDER)) if "tier" in keys else len(_TIER_ORDER)
+    seq = -int(row["seq"]) if "seq" in keys and row["seq"] is not None else 0
+    return tier, seq
 
 
 def _fact_matches(
@@ -1204,7 +1215,6 @@ def recall(
     phrases = extract_identifier_phrases(search_query)
     bigrams = _bigram_phrases(search_query)
     qualifiers = _qualifier_phrases(search_query)
-    facets = extract_query_facets(search_query)
 
     # Project alias glossary expansion (deterministic, 0 ms).
     alias_phrases = expand_query_with_aliases(ctx, search_query) if search_query else []
@@ -1240,60 +1250,6 @@ def recall(
     qualifier_bm = lexical("facts_fts", qualifiers)
     alias_word_bm = lexical("facts_fts", alias_terms)
     alias_tri_bm = lexical("facts_tri", alias_tri)
-
-    # Bounded per-facet sub-retrieval for comparative / multi-entity queries.
-    facet_scores: dict[str, float] = {}
-    if len(facets) >= 2:
-        facet_hits_count: dict[str, int] = {}
-        facet_best_rrf: dict[str, float] = {}
-        for facet_text in facets:
-            f_raw = _tokens(facet_text)
-            f_toks = [t for t in f_raw if t.casefold() not in STOPWORDS] or f_raw
-            f_tri = [t for t in f_toks if len(t) >= MIN_TRIGRAM_LENGTH]
-            if not f_toks:
-                continue
-            f_word = _bm25_scores(
-                ctx,
-                "facts_fts",
-                _match(f_toks),
-                validity_sql,
-                time_param,
-                pool,
-                None,
-                category,
-                limit=CANDIDATES_PER_FACET,
-                window=between_window,
-            )
-            f_trigram = (
-                _bm25_scores(
-                    ctx,
-                    "facts_tri",
-                    _match(f_tri),
-                    validity_sql,
-                    time_param,
-                    pool,
-                    None,
-                    category,
-                    limit=CANDIDATES_PER_FACET,
-                    window=between_window,
-                )
-                if f_tri
-                else {}
-            )
-            merged_facet: dict[str, float] = {}
-            for fid, score in f_word.items():
-                merged_facet[fid] = score
-            for fid, score in f_trigram.items():
-                merged_facet[fid] = max(merged_facet.get(fid, 0.0), score * 0.9)
-            if not merged_facet:
-                continue
-            ranks = _competition_ranks(merged_facet)
-            for fid, f_rank in ranks.items():
-                facet_hits_count[fid] = facet_hits_count.get(fid, 0) + 1
-                facet_best_rrf[fid] = max(facet_best_rrf.get(fid, 0.0), 1.0 / (10.0 + f_rank))
-        for fid, base_f in facet_best_rrf.items():
-            multi_bonus = 0.15 * float(min(facet_hits_count.get(fid, 1) - 1, 2))
-            facet_scores[fid] = base_f * (1.0 + multi_bonus)
 
     # Roots of the query words, against both indexes, as separate and weaker signals.
     extra = _expansions(tokens)
@@ -1374,7 +1330,6 @@ def recall(
         ((alias_tri_bm, ALIAS_WEIGHT), "alias_tri"),
         ((exp_word_bm, EXPANDED_WEIGHT), "exp_word"),
         ((exp_tri_bm, EXPANDED_WEIGHT), "exp_tri"),
-        ((facet_scores, FACET_WEIGHT), "facet"),
     ):
         # A higher share is a better match; equal shares share a rank.
         for fact_id, rank in _competition_ranks(bm).items():
@@ -1674,8 +1629,11 @@ def recall(
     ordinal = {stamp: float(i) for i, stamp in enumerate(stamps)}
     recency = {i: ordinal[c.row["valid_from"]] for i, c in pool.items()}
 
-    # Ties on score fall back to the newest fact, then the id.
-    ordered = sorted(pool, key=lambda i: (-round(scores[i], 12), -recency[i], i))
+    # Ties on score fall back to the newest fact, then scope and write order, then the id.
+    ordered = sorted(
+        pool,
+        key=lambda i: (-round(scores[i], 12), -recency[i], *_write_order(pool[i].row), i),
+    )
     moved: set[str] = set()
     if doubted:
         ordered, moved = _newer_of_a_pair_first(ctx, ordered, pool, doubted)
@@ -2469,5 +2427,7 @@ def _score_similar_candidates(
         + (1.0 / (RRF_K + semantic_ranks[fid]) if fid in semantic_ranks else 0.0)
         for fid, rank in lexical_ranks.items()
     }
-    scored.sort(key=lambda item: (-fused[item[4]], -item[2], -item[3], item[4]))
+    scored.sort(
+        key=lambda item: (-fused[item[4]], -item[2], -item[3], *_write_order(item[6]), item[4])
+    )
     return [_hit(ctx, _Candidate(row, conn)) for *_, conn, row in scored[:limit]]

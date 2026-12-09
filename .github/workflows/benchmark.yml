@@ -1,0 +1,127 @@
+name: Benchmark
+
+# Manual, retrieval-only run of the public-benchmark harness (benchmarks/README.md).
+# Start it from Actions -> Benchmark -> Run workflow. It needs no secret and calls no
+# model: no QA or judge step, only `fetch`, `run` and `metrics`. Nothing is committed; the
+# result files, manifests and the metrics text are uploaded as an artifact, and the metrics
+# go into the job summary. Timings from a CI runner are not comparable with timings from a
+# local machine; the latency numbers are reported, never gated.
+# LongMemEval-S is split into 4 shards that run in parallel and are concatenated afterwards.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dataset:
+        description: Dataset to run
+        type: choice
+        options:
+          - locomo
+          - longmemeval
+        required: true
+      unit:
+        description: What one stored fact is
+        type: choice
+        options:
+          - turn
+          - session
+        default: turn
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
+      fetch: ${{ steps.plan.outputs.fetch }}
+    steps:
+      - id: plan
+        env:
+          DATASET: ${{ inputs.dataset }}
+        run: |
+          if [ "$DATASET" = longmemeval ]; then
+            echo 'shards=[0,1,2,3]' >> "$GITHUB_OUTPUT"
+            echo 'count=4' >> "$GITHUB_OUTPUT"
+            echo 'fetch=longmemeval-s' >> "$GITHUB_OUTPUT"
+          else
+            echo 'shards=[0]' >> "$GITHUB_OUTPUT"
+            echo 'count=1' >> "$GITHUB_OUTPUT"
+            echo 'fetch=locomo' >> "$GITHUB_OUTPUT"
+          fi
+
+  run:
+    name: run (shard ${{ matrix.shard }})
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    env:
+      DATASET: ${{ inputs.dataset }}
+      UNIT: ${{ inputs.unit }}
+      SHARD: ${{ matrix.shard }}/${{ needs.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Fetch the dataset
+        run: uv run python -m benchmarks fetch "${{ needs.plan.outputs.fetch }}"
+      - name: Run retrieval
+        shell: bash
+        run: |
+          case "$DATASET" in
+            longmemeval) DATA=benchmarks/data/longmemeval_s_cleaned.json ;;
+            locomo) DATA=benchmarks/data/locomo10.json ;;
+          esac
+          SHARD_ARGS=()
+          if [ "${{ needs.plan.outputs.count }}" != 1 ]; then SHARD_ARGS=(--shard "$SHARD"); fi
+          uv run python -m benchmarks run "$DATASET" --data "$DATA" --unit "$UNIT" \
+            "${SHARD_ARGS[@]}" --out "results/${DATASET}-${UNIT}.jsonl"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: part-${{ matrix.shard }}
+          path: results/
+
+  merge:
+    needs: [plan, run]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: part-*
+          path: parts/
+      - name: Concatenate the parts and score
+        shell: bash
+        env:
+          DATASET: ${{ inputs.dataset }}
+          UNIT: ${{ inputs.unit }}
+        run: |
+          mkdir -p out/manifests
+          NAME="${DATASET}-${UNIT}"
+          : > "out/${NAME}.jsonl"
+          for dir in $(ls -d parts/part-* | sort -V); do
+            cat "$dir/${NAME}.jsonl" >> "out/${NAME}.jsonl"
+            cp "$dir/${NAME}.manifest.json" "out/manifests/$(basename "$dir").manifest.json"
+          done
+          uv run python -m benchmarks metrics "out/${NAME}.jsonl" | tee out/metrics.txt
+          {
+            echo "### ${DATASET} (${UNIT}), retrieval only"
+            echo '```'
+            cat out/metrics.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: benchmark-${{ inputs.dataset }}-${{ inputs.unit }}
+          path: out/

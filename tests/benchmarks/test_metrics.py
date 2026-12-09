@@ -109,3 +109,40 @@ def test_score_of_nothing() -> None:
     result = m.score([])
     assert result["aggregates"]["all"]["n"] == 0
     assert result["aggregates"]["all"]["mrr"] == 0.0
+
+
+def test_percentile_nearest_rank() -> None:
+    assert m.percentile([7.0], 50) == 7.0
+    assert m.percentile([7.0], 99) == 7.0
+    assert m.percentile([2.0, 1.0], 50) == 1.0  # ceil(0.5 * 2) - 1 = 0
+    assert m.percentile([2.0, 1.0], 95) == 2.0
+    values = [float(i) for i in range(100, 0, -1)]  # 1..100, unsorted
+    assert m.percentile(values, 50) == 50.0
+    assert m.percentile(values, 95) == 95.0
+    assert m.percentile(values, 99) == 99.0
+    assert m.percentile(values, 100) == 100.0
+    with pytest.raises(ValueError, match="empty"):
+        m.percentile([], 50)
+
+
+def test_latency_in_score_and_report() -> None:
+    rows = [{**_row(str(i), "t", ["a"], ["a"]), "recall_ms": float(i)} for i in range(1, 101)]
+    rows.append(_row("none", "t", ["a"], ["a"]))  # no recall_ms: skipped
+    result = m.score(rows, [1])
+    assert result["latency_ms"] == {
+        "count": 100,
+        "p50": 50.0,
+        "p95": 95.0,
+        "p99": 99.0,
+        "mean": 50.5,
+        "max": 100.0,
+    }
+    text = m.format_report(result)
+    assert "recall latency in ms" in text
+    assert "p99" in text
+
+
+def test_no_latency_section_without_recall_ms() -> None:
+    result = m.score([_row("1", "t", ["a"], ["a"])], [1])
+    assert "latency_ms" not in result
+    assert "latency" not in m.format_report(result)

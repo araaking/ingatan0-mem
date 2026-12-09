@@ -13,8 +13,10 @@ __all__ = [
     "DEFAULT_KS",
     "coverage_at",
     "format_report",
+    "latency_summary",
     "mrr",
     "ndcg_any_at",
+    "percentile",
     "read_rows",
     "recall_all_at",
     "recall_any_at",
@@ -93,6 +95,36 @@ def _group(rows: Iterable[dict[str, Any]], ks: Sequence[int]) -> dict[str, Any]:
     return out
 
 
+def percentile(values: Sequence[float], p: float) -> float:
+    """Nearest-rank percentile: the value at index ceil(p / 100 * n) - 1 of the sorted list.
+
+    No interpolation, so the result is always one of the measured values.
+    """
+    if not values:
+        raise ValueError("percentile of an empty list")
+    ordered = sorted(values)
+    index = max(math.ceil(p / 100 * len(ordered)) - 1, 0)
+    return ordered[min(index, len(ordered) - 1)]
+
+
+def latency_summary(rows: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """count, p50, p95, p99, mean and max of `recall_ms` over the rows that have it.
+
+    None when no row has it. The numbers depend on the machine; they are reported, not gated.
+    """
+    values = [float(r["recall_ms"]) for r in rows if r.get("recall_ms") is not None]
+    if not values:
+        return None
+    return {
+        "count": len(values),
+        "p50": percentile(values, 50),
+        "p95": percentile(values, 95),
+        "p99": percentile(values, 99),
+        "mean": sum(values) / len(values),
+        "max": max(values),
+    }
+
+
 def score(rows: Sequence[dict[str, Any]], ks: Sequence[int] = DEFAULT_KS) -> dict[str, Any]:
     """The numbers: aggregates and per-type groups (answerable questions only), plus the
     questions that were left out because they have no gold session."""
@@ -103,7 +135,8 @@ def score(rows: Sequence[dict[str, Any]], ks: Sequence[int] = DEFAULT_KS) -> dic
     for row in answerable:
         by_type[str(row["type"])].append(row)
     left_out = [r for r in rows if not r["gold_sessions"]]
-    return {
+    latency = latency_summary(rows)
+    result: dict[str, Any] = {
         "ks": list(ks),
         "questions": len(rows),
         "left_out": len(left_out),
@@ -114,6 +147,9 @@ def score(rows: Sequence[dict[str, Any]], ks: Sequence[int] = DEFAULT_KS) -> dic
         },
         "types": {name: _group(by_type[name], ks) for name in sorted(by_type)},
     }
+    if latency is not None:
+        result["latency_ms"] = latency
+    return result
 
 
 def _table(
@@ -150,4 +186,19 @@ def format_report(result: dict[str, Any]) -> str:
         [n, str(g["n"]), f"{g['mrr']:.3f}"] for n, g in groups.items()
     ]
     lines += ["mrr", *_align(mrr_rows)]
+    latency = result.get("latency_ms")
+    if latency:
+        lines += [
+            "",
+            "recall latency in ms (machine-dependent; reported, never gated)",
+            *_align(
+                [
+                    ["count", "p50", "p95", "p99", "mean", "max"],
+                    [
+                        str(latency["count"]),
+                        *[f"{latency[key]:.2f}" for key in ("p50", "p95", "p99", "mean", "max")],
+                    ],
+                ]
+            ),
+        ]
     return "\n".join(lines)
