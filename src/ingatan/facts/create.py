@@ -86,6 +86,9 @@ class RememberResult:
     similar: list[dict[str, str]] = field(default_factory=lambda: [])
     message: str = ""
     entity_hints: tuple[str, ...] = ()
+    # True when `proposal_id` is a proposal that was already waiting for the same text:
+    # nothing new was queued, so a caller must not count or link it as its own.
+    already_pending: bool = False
 
 
 def create_fact(
@@ -221,7 +224,9 @@ def _source(
     out: dict[str, Any] = {"agent": ctx.scope.agent, "date": date_value}
     # `extracted_by` names the model that proposed the fact (`ingatan extract`): a fact a
     # model read out of a conversation keeps saying so, also after it was approved.
-    for key in ("session", "document", "extracted_by"):
+    # `consolidated_by` does the same for a summary a model wrote in a consolidation pass; it
+    # is a separate key because `extracted_by` also changes how links are treated.
+    for key in ("session", "document", "extracted_by", "consolidated_by"):
         value = extra.get(key)
         if value:
             cleaned = _clean_text(str(value))
@@ -781,9 +786,12 @@ def _prepare(
         raise ValidationError(f"Unknown basis '{resolved_basis}'. Use stated or inferred.")
     # F13: while a consolidation pass is open for this agent, any new fact written during
     # the pass must cite its sources with `derived_from`. A fact digested from a captured
-    # episode is a stated fact and is exempt (the work list itself asks for those).
+    # episode is a stated fact and is exempt (the work list itself asks for those), and so
+    # is a proposal (`as_proposal`: extraction and the model-run pass queue them for the
+    # user, nobody's facts change). Only the process that opened the pass is held to it
+    # (`audit.active_pass_id`): the user's own CLI commands are not.
     open_pass = audit.active_pass_id(ctx)
-    if open_pass is not None and not has_derived and episode is None:
+    if open_pass is not None and not has_derived and episode is None and not as_proposal:
         raise ValidationError(
             f"Consolidation pass #{open_pass} is open: any fact saved during a pass must cite "
             f"its sources with `derived_from=[...]`. Call `consolidate_done(pass_id={open_pass})` "
@@ -1196,6 +1204,7 @@ def _queue_proposal(
                 waiting,
                 [],
                 f"This is already waiting for approval as {waiting}; nothing new was queued.",
+                already_pending=True,
             )
         else:
             proposal_id = insert_proposal(

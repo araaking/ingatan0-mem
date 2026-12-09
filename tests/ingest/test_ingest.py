@@ -59,7 +59,7 @@ def test_path_is_resolved_absolute_with_forward_slashes_and_hash_is_sha256(
     assert row["path"] == (tmp_path / "toko.md").resolve().as_posix()
     assert "\\" not in row["path"]
     assert Path(row["path"]).is_absolute()
-    assert row["file_hash"] == hashlib.sha256(DOC.encode("utf-8")).hexdigest()
+    assert row["file_hash"].endswith(":" + hashlib.sha256(DOC.encode("utf-8")).hexdigest())
 
 
 def test_unchanged_file_is_skipped_and_creates_nothing(ctx: Context, tmp_path: Path) -> None:

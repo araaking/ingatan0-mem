@@ -15,7 +15,13 @@ from ingatan import audit
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts import RELATIONS, create_fact, link_facts
-from ingatan.facts._util import is_closed, new_id, now_iso, resolve_conflicts
+from ingatan.facts._util import (
+    is_closed,
+    mark_derived_sources_changed,
+    new_id,
+    now_iso,
+    resolve_conflicts,
+)
 from ingatan.facts.create import _find_duplicate, _find_withdrawn
 from ingatan.facts.forget import purge_freed_bytes
 from ingatan.facts.links import pinned_in_tier
@@ -144,16 +150,16 @@ def _close_target(
             "WHERE id = ?",
             (now, replacement, target),
         )
-        extra["closed"] = {
-            "fact_id": target,
-            "before": before,
-            "after": {
-                "valid_to": now,
-                "superseded_by": replacement,
-                "pending_proposal": None,
-                "resolved_conflicts": resolve_conflicts(ctx, target, "supersede"),
-            },
+        closed_after: dict[str, Any] = {
+            "valid_to": now,
+            "superseded_by": replacement,
+            "pending_proposal": None,
+            "resolved_conflicts": resolve_conflicts(ctx, target, "supersede"),
         }
+        # Facts derived from the closed one need a second look, as when an agent closes a
+        # fact directly. What undo needs (`marked_derived`, ...) is kept next to the rest.
+        closed_after.update(mark_derived_sources_changed(ctx, target, now).fields)
+        extra["closed"] = {"fact_id": target, "before": before, "after": closed_after}
         extra["affects"] = [target]
     elif old["pending_proposal"] == proposal.id:
         conn.execute("UPDATE facts SET pending_proposal = NULL WHERE id = ?", (target,))
@@ -236,7 +242,7 @@ def approve(ctx: Context, proposal_id: str) -> str:
     extracted = bool(dict(proposal.payload.get("source") or {}).get("extracted_by"))
     wanted_links, skipped_links = _split_links(ctx, proposal, merged_similar, extracted)
 
-    with transaction(ctx.business), transaction(conn):
+    with transaction(ctx.business), transaction(conn), transaction(ctx.glob):
         _claim(conn, proposal_id)
         _refuse_repeat(ctx, conn, proposal, text)
         # Rows another process committed between the watermark and this lock: pair them
@@ -365,7 +371,7 @@ def _approve_retract(
     rejected. The `retract` entry names the proposal, so undoing it puts the proposal back
     in the queue.
     """
-    with transaction(ctx.business), transaction(conn):
+    with transaction(ctx.business), transaction(conn), transaction(ctx.glob):
         _claim(conn, proposal.id)
         row = conn.execute("SELECT * FROM facts WHERE id = ?", (fact_id,)).fetchone()
         if row is None or is_closed(row):
@@ -394,7 +400,7 @@ def _approve_retire(
     of a cycle (retire A for B, then B for A), after which neither is valid.
     """
     target = proposal.supersedes
-    with transaction(ctx.business), transaction(conn):
+    with transaction(ctx.business), transaction(conn), transaction(ctx.glob):
         _claim(conn, proposal.id)
         keep = conn.execute("SELECT * FROM facts WHERE id = ?", (retire_to,)).fetchone()
         if keep is None or is_closed(keep):

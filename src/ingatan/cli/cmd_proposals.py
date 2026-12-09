@@ -45,6 +45,9 @@ def proposals_list(business: BusinessOption = None, agent: AgentOption = None) -
             if isinstance(source, dict) and source.get("extracted_by"):  # pyright: ignore[reportUnknownMemberType]
                 by = one_line(str(source["extracted_by"]))  # pyright: ignore[reportUnknownArgumentType]
                 typer.echo(f"    extracted by {by}: a model read this out of a text, check it")
+            if isinstance(source, dict) and source.get("consolidated_by"):  # pyright: ignore[reportUnknownMemberType]
+                by = one_line(str(source["consolidated_by"]))  # pyright: ignore[reportUnknownArgumentType]
+                typer.echo(f"    consolidated by {by}: a model summarised facts, check it")
             for link in p.payload.get("links") or []:
                 target = str(link.get("to"))
                 found = find_fact(ctx, target)

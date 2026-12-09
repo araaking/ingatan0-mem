@@ -550,17 +550,28 @@ def _fact_matches(
     category: str | None = None,
     *,
     limit: int = CANDIDATES_PER_SIGNAL,
+    window: DateWindow | None = None,
 ) -> list[sqlite3.Row]:
     # The category is part of the query, not a filter on its results: the results are cut
     # at CANDIDATES_PER_SIGNAL, and a rule ranked below that many facts would be lost.
     in_category = " AND f.category = :category" if category is not None else ""
+    # With `between` the window is part of the query too, so an in-window fact ranked below
+    # the global top candidates is still found.
+    in_window = f" AND {_IN_WINDOW_SQL}" if window is not None else ""
     sql = (
         f"SELECT f.*, bm25({table}, {_FACT_WEIGHTS}) AS bm FROM {table} "
         f"JOIN facts f ON f.seq = {table}.rowid "
         f"WHERE {table} MATCH :q AND {validity} AND {ctx.visible_sql(conn, alias='f')}"
-        f"{in_category} ORDER BY bm LIMIT :lim"
+        f"{in_category}{in_window} ORDER BY bm LIMIT :lim"
     )
     params: dict[str, Any] = {"q": match, "now": time_param, "lim": limit}
+    if window is not None:
+        params.update(
+            w_start=window.start,
+            w_end=window.end,
+            d_start=window.start_date,
+            d_end=window.end_date,
+        )
     if category is not None:
         params["category"] = category
     params.update(ctx.params)
@@ -578,6 +589,7 @@ def _bm25_scores(
     category: str | None = None,
     *,
     limit: int = CANDIDATES_PER_SIGNAL,
+    window: DateWindow | None = None,
 ) -> dict[str, float]:
     """How well every candidate of one index matches, from both files. Fills `pool`.
 
@@ -591,7 +603,9 @@ def _bm25_scores(
     """
     scores: dict[str, float] = {}
     for conn in ctx.connections():
-        rows = _fact_matches(ctx, conn, table, match, validity, time_param, category, limit=limit)
+        rows = _fact_matches(
+            ctx, conn, table, match, validity, time_param, category, limit=limit, window=window
+        )
         top = max((abs(float(row["bm"])) for row in rows), default=0.0)
         for row in rows:
             pool.setdefault(row["id"], _Candidate(row, conn))
@@ -1208,7 +1222,15 @@ def recall(
         if not terms:
             return {}
         return _bm25_scores(
-            ctx, table, _match(terms), validity_sql, time_param, pool, strength, category
+            ctx,
+            table,
+            _match(terms),
+            validity_sql,
+            time_param,
+            pool,
+            strength,
+            category,
+            window=between_window,
         )
 
     word_bm = lexical("facts_fts", tokens, lexical_strength)
@@ -1240,6 +1262,7 @@ def recall(
                 None,
                 category,
                 limit=CANDIDATES_PER_FACET,
+                window=between_window,
             )
             f_trigram = (
                 _bm25_scores(
@@ -1252,6 +1275,7 @@ def recall(
                     None,
                     category,
                     limit=CANDIDATES_PER_FACET,
+                    window=between_window,
                 )
                 if f_tri
                 else {}
@@ -1283,11 +1307,14 @@ def recall(
     sem_scores: dict[str, float] = {}
     prf_scores: dict[str, float] = {}
     if embed.is_enabled(ctx.scope.embeddings):
-        query_vec = embed.embed_text(ctx.scope.embeddings, query, is_query=True)
+        sem_query = search_query if temporal_only else query
+        query_vec = (
+            embed.embed_text(ctx.scope.embeddings, sem_query, is_query=True) if sem_query else None
+        )
         if query_vec:
             sem_scores, sem_rows = embed.semantic_fact_scores(
                 ctx,
-                query,
+                sem_query,
                 validity_sql=validity_sql,
                 time_param=time_param,
                 query_vec=query_vec,
@@ -1524,10 +1551,16 @@ def recall(
 
     # Explicit `between` filter: keep only facts overlapping `[b_start, b_end]`.
     if between_window is not None and pool:
-        before_between = dict(pool) if dropped is not None else None
         pool = {fid: cand for fid, cand in pool.items() if fid in date_scores}
-        if before_between is not None and dropped is not None:
-            dropped.update({fid: "between_filter" for fid in before_between if fid not in pool})
+    if between_window is not None and dropped is not None and tokens:
+        # The candidate queries already ran inside the window; for the explanation, name the
+        # word matches outside it (an explain call only, so the extra query is not paid by
+        # ordinary recalls).
+        outside: dict[str, _Candidate] = {}
+        _bm25_scores(
+            ctx, "facts_fts", _match(tokens), validity_sql, time_param, outside, None, category
+        )
+        dropped.update({fid: "between_filter" for fid in outside if fid not in pool})
 
     # Optional cognitive category filter.
     if category is not None:
@@ -1673,7 +1706,8 @@ def recall(
         if include_related and hits
         else []
     )
-    effective_notes = min(limit, notes_limit) if notes_limit > 0 else 0
+    # Notes carry no date of their own, so a `between` window leaves them out.
+    effective_notes = min(limit, notes_limit) if notes_limit > 0 and between_window is None else 0
     notes = (
         _notes(
             ctx,

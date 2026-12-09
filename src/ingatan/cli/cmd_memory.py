@@ -26,7 +26,7 @@ from ingatan.cli._shared import (
 )
 from ingatan.cli.render import one_line, safe, shorten
 from ingatan.errors import ValidationError
-from ingatan.facts._util import loads_list
+from ingatan.facts._util import is_closed, loads_list
 from ingatan.scope import Context, find_fact
 
 __all__ = ["as_user"]
@@ -342,6 +342,22 @@ REVIEW_MENU = (
 )
 
 
+def _open_edge_targets(ctx: Context, fact_id: str) -> dict[str, list[str]]:
+    """The facts `fact_id` points to (`related_to`, `part_of`, `derived_from`), still open."""
+    targets: dict[str, list[str]] = {}
+    for relation in facts.RELATIONS:
+        found: list[str] = []
+        for row in ctx.business.execute(
+            "SELECT dst_id FROM edges WHERE src_id = ? AND relation = ?", (fact_id, relation)
+        ):
+            target = find_fact(ctx, str(row["dst_id"]))
+            if target is not None and not is_closed(target[1]):
+                found.append(str(row["dst_id"]))
+        if found:
+            targets[relation] = found
+    return targets
+
+
 def _review_one(ctx: Context, fact: facts.OverdueFact) -> bool:
     """Ask about one fact and apply the answer. False when the user quits."""
     while True:
@@ -370,7 +386,11 @@ def _review_one(ctx: Context, fact: facts.OverdueFact) -> bool:
                     "entities": loads_list(str(row["entities"])),
                     "pinned": bool(row["pinned"]),
                     "review_interval_days": row["review_interval_days"],
+                    "kind": str(row["kind"]),
+                    "slot": row["slot"],
+                    "keywords": loads_list(str(row["keywords"])),
                 }
+                carried.update(_open_edge_targets(ctx, fact.id))
             saved = facts.remember(
                 ctx,
                 text,

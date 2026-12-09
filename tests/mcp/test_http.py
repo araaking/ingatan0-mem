@@ -1175,3 +1175,54 @@ def test_evicted_scope_prunes_unlocked_scope_lock_and_lifespan_exit_closes_infli
             b_release.set()
 
     run_async(go())
+
+
+def test_sweep_with_a_broken_config_still_evicts_revoked_scopes_and_marks_the_sweep(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.errors import ConfigError
+
+    raw, rec = tokens.add(ingatan_home, "kopi", "claude-mac")
+    app = build_app(ingatan_home)
+
+    async def go() -> None:
+        async with app.lifespan():
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://t") as client:
+                assert (await rpc(client, raw, "tools/list")).status_code == 200
+                assert ("kopi", "claude-mac") in app._servers  # pyright: ignore[reportPrivateUsage]
+
+                def broken() -> set[tuple[str, str, bool]]:
+                    raise ConfigError("config.toml is broken")
+
+                monkeypatch.setattr(app.tokens, "active_scope_keys", broken)
+                app._last_evict_at = 0.0  # pyright: ignore[reportPrivateUsage]
+                tokens.revoke(ingatan_home, rec.id)
+                await app._evict_stale_scopes(include_idle=True)  # pyright: ignore[reportPrivateUsage]
+                assert app._last_evict_at > 0.0  # pyright: ignore[reportPrivateUsage]
+                assert not app._servers  # pyright: ignore[reportPrivateUsage]
+
+    run_async(go())
+
+
+def test_limit_concurrency_is_configurable(
+    ingatan_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ingatan.errors import ConfigError
+    from ingatan.mcp.http import HTTP_LIMIT_CONCURRENCY, resolve_limit_concurrency
+
+    monkeypatch.delenv("INGATAN_HTTP_LIMIT_CONCURRENCY", raising=False)
+    assert resolve_limit_concurrency(ingatan_home) == HTTP_LIMIT_CONCURRENCY
+    ingatan_home.mkdir(parents=True, exist_ok=True)
+    (ingatan_home / "config.toml").write_text(
+        "[server]\nhttp_limit_concurrency = 500\n", encoding="utf-8"
+    )
+    assert resolve_limit_concurrency(ingatan_home) == 500
+    monkeypatch.setenv("INGATAN_HTTP_LIMIT_CONCURRENCY", "50")
+    assert resolve_limit_concurrency(ingatan_home) == 50
+    monkeypatch.setenv("INGATAN_HTTP_LIMIT_CONCURRENCY", "0")
+    with pytest.raises(ConfigError):
+        resolve_limit_concurrency(ingatan_home)
+    monkeypatch.setenv("INGATAN_HTTP_LIMIT_CONCURRENCY", "banyak")
+    with pytest.raises(ConfigError):
+        resolve_limit_concurrency(ingatan_home)

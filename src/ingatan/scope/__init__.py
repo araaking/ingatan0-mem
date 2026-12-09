@@ -1138,6 +1138,7 @@ def resolve_scope(
 
     home_origin = str(home / HOME_CONFIG_NAME)
     project_origin = str(config_file) if config_file is not None else CONFIG_NAME
+    read_only = _parse_read_only(source, config, project_origin, home_cfg, home_origin)
     if config_file is not None and (business_from_project or agent_from_project):
         _check_project_choice(
             home,
@@ -1146,6 +1147,7 @@ def resolve_scope(
             business=business if business_from_project else None,
             agent=agent if agent_from_project else None,
             report=report_project_choice,
+            read_only=read_only,
         )
     budget = _parse_budget(config, project_origin)
     if budget is None:
@@ -1154,7 +1156,6 @@ def resolve_scope(
         budget = DEFAULT_TOKEN_BUDGET
 
     require_approval = _parse_approval(source, config, project_origin, home_cfg, home_origin)
-    read_only = _parse_read_only(source, config, project_origin, home_cfg, home_origin)
     origins = {"project_origin": project_origin, "home_origin": home_origin}
     embeddings = parse_embeddings(source, config, home_cfg, **origins)
 
@@ -1293,6 +1294,7 @@ def _check_project_choice(
     business: str | None,
     agent: str | None,
     report: bool = True,
+    read_only: bool = False,
 ) -> None:
     """Limit and report the business and agent a project `.ingatan.toml` chooses.
 
@@ -1305,8 +1307,11 @@ def _check_project_choice(
       choice changes, a warning on stderr says which file chose what. The choice is then
       remembered in `<INGATAN_HOME>/projects.json`, so the warning is shown once.
 
-    A caller that does not report (`report=False`, a hook) never honours a choice that is
-    not recorded yet: it raises, so a cloned repository cannot be used silently.
+    A caller that does not report (`report=False`: a hook, the MCP server over stdio) never
+    honours a choice that is not recorded yet: it raises, so a cloned repository cannot be
+    used silently. Only a command a person runs (`ingatan status`, `ingatan init`) records.
+    A read-only scope (`read_only=True`) never writes `projects.json`: it still warns, but
+    the choice stays unconfirmed until it is confirmed with writing allowed.
 
     The environment (`INGATAN_BUSINESS`, `INGATAN_AGENT`) is the user's own and is never
     checked here.
@@ -1336,8 +1341,8 @@ def _check_project_choice(
         # never shown: the next `ingatan` command run in this folder reports and records it.
         raise ConfigError(
             f"{config_file} chooses {_describe_choice(wanted)}, but this project file has not "
-            "been confirmed yet, so it is not used. Run any `ingatan` command in that folder "
-            "(for example `ingatan status`) once to confirm it."
+            "been confirmed yet, so it is not used. Run any `ingatan` command in a terminal "
+            "in that folder (for example `ingatan status`) once to confirm it."
         )
     how = (
         f"If this project is not yours, delete that file. To limit the businesses a project "
@@ -1350,6 +1355,12 @@ def _check_project_choice(
             f"{config_file} now chooses {_describe_choice(wanted)} "
             f"(it chose {_describe_choice(seen)}). {how}"
         )
+    if read_only:
+        _warn(
+            "Read-only mode is on, so this choice was not recorded. To confirm it, run "
+            "`INGATAN_READ_ONLY=0 ingatan status` once in that folder."
+        )
+        return
     # Merge: a key the environment overrode in this run keeps its recorded value.
     remember_project_choice(
         home,
@@ -1403,7 +1414,10 @@ def _narrow_allowed(
 
 
 def resolve_allowed_businesses(
-    start: Path | None = None, env: Mapping[str, str] | None = None
+    start: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    *,
+    report_project_choice: bool = True,
 ) -> tuple[list[str], str, Path, int, bool] | None:
     """Resolve optional multi-business MCP server configuration.
 
@@ -1412,6 +1426,8 @@ def resolve_allowed_businesses(
     via `INGATAN_BUSINESS` or `business = ...`. An `allowed_businesses` list in `.ingatan.toml`
     can only narrow the home list (the businesses in both); it cannot add a business or turn
     the mode on by itself, and what it leaves out of the home list is ignored with a warning.
+    An `agent` chosen by `.ingatan.toml` is limited and reported like in `resolve_scope`
+    (see `_check_project_choice`; `report_project_choice=False` refuses an unconfirmed one).
     Returns `(businesses, agent, home, token_budget, require_approval)` or `None`.
     """
     source = os.environ if env is None else env
@@ -1449,6 +1465,7 @@ def resolve_allowed_businesses(
             businesses.append(valid)
 
     agent = (source.get("INGATAN_AGENT") or "").strip()
+    agent_from_project = False
     if not agent:
         for candidate in (
             config.get("agent"),
@@ -1457,7 +1474,18 @@ def resolve_allowed_businesses(
         ):
             if isinstance(candidate, str) and candidate.strip():
                 agent = candidate.strip()
+                agent_from_project = candidate is config.get("agent")
                 break
+    if agent_from_project and config_file is not None:
+        _check_project_choice(
+            home,
+            home_cfg,
+            config_file,
+            business=None,
+            agent=agent,
+            report=report_project_choice,
+            read_only=_parse_read_only(source, config, project_origin, home_cfg, home_origin),
+        )
     if not agent:
         raise ConfigError(
             f'No agent name is set. Put `agent = "..."` in {CONFIG_NAME} '

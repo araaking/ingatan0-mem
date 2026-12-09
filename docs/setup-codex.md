@@ -34,8 +34,13 @@ Running `ingatan setup --client codex --yes` atomically merges the following int
 `~/.codex/config.toml` and `~/.codex/hooks.json` without overwriting other tables:
 
 1. `[mcp_servers.ingatan]` (`command = "ingatan"`, `args = ["serve"]`, `env = { INGATAN_AGENT = "codex" }`).
-2. `developer_instructions` marker reminder pointing Codex at `brief` / `recall` / `remember`.
-3. `notify` handler invoking `ingatan hook --harness codex --agent codex --quiet-unscoped stop` plus `~/.codex/hooks.json` entries for `SessionStart` and `Stop`.
+2. `[features] hooks = true` (Codex enables hooks by default; the key is written so they stay on).
+3. `~/.codex/hooks.json` entries for `SessionStart`, `UserPromptSubmit`, and `Stop`, in the nested shape
+   Codex documents (`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "..."}]}]}}`),
+   each running `ingatan hook --harness codex --agent codex <event>`. Hooks written flat by an older
+   version are wrapped into that shape. Approve new hooks once with `/hooks` in Codex.
+
+The installer does not touch `notify` or `developer_instructions`.
 
 Manual `~/.codex/config.toml` snippet (add `INGATAN_BUSINESS = "tokoku"` if no project `.ingatan.toml` exists):
 

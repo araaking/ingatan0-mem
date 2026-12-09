@@ -87,7 +87,7 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
         for other in ctx.connections():
             if other is not conn and _scrub_proposals(other, fact_id, normalized, twin_agent):
                 dirty.append(other)
-        _, visible_derived = mark_derived_sources_changed(ctx, fact_id, now_iso())
+        visible_derived = mark_derived_sources_changed(ctx, fact_id, now_iso()).visible
         ctx.business.execute(
             "DELETE FROM conflicts WHERE fact_a = ? OR fact_b = ?", (fact_id, fact_id)
         )

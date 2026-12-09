@@ -75,8 +75,22 @@ async function captureEpisode(
         ["episode", "capture", "--stdin-json", "--quiet-unscoped", "--json"],
         { cwd, env: childEnv(), stdio: ["pipe", "ignore", "ignore"] },
       );
-      child.on("error", () => resolve());
-      child.on("close", () => resolve());
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+        }
+        resolve();
+      }, 15000);
+      child.stdin.on("error", () => {});
+      child.on("error", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.on("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
       child.stdin.write(
         JSON.stringify({
           user_text: userText,

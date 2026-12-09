@@ -206,6 +206,13 @@ def inspect_capture_health(
             "(headless runs kill async hooks before capture finishes). "
             "Fix with `ingatan hooks install --user`."
         )
+    if proj_state.path.resolve() != user_state.path.resolve():
+        both = [e for e in proj_state.installed_events if e in user_state.installed_events]
+        if both:
+            warnings.append(
+                f"Ingatan hooks ({', '.join(both)}) are in both {user_state.path} and "
+                f"{proj_state.path}, so they run twice. Remove them from one of the two files."
+            )
     if pending_files >= PILING_PENDING_COUNT or (
         pending_files > 0 and oldest_age is not None and oldest_age >= STALE_PENDING_SECONDS
     ):

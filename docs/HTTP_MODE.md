@@ -77,6 +77,10 @@ ingatan token revoke <token-id>
   is by hash, compared with `hmac.compare_digest`.
 - Failed-auth throttling trusts `X-Forwarded-For` from configured proxy IPs
   (`--forwarded-allow-ips` / `INGATAN_HTTP_FORWARDED_ALLOW_IPS`, defaulting to `127.0.0.1,::1`).
+- The server accepts at most 200 simultaneous connections by default and answers `503` above
+  that (`/healthz` included). Raise or lower it with `INGATAN_HTTP_LIMIT_CONCURRENCY` or
+  `[server] http_limit_concurrency = N` in `<INGATAN_HOME>/config.toml` (a positive whole
+  number; the environment wins).
 - The token is never written to a log, an error message or stderr.
 - A valid token routes the request to the MCP server of its scope. In normal mode, the eight
   default tools (plus opt-in `rate`, `consolidate`, `consolidate_done` when enabled), their

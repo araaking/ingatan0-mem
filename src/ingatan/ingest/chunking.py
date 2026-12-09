@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
+from itertools import pairwise
 
 from ingatan import timeutil
 from ingatan.search.dates import extract_fact_dates
@@ -80,13 +81,18 @@ class NoteChunk:
 @dataclass(frozen=True)
 class _Turn:
     role: str  # "user" | "assistant" | "preamble"
-    label: str
+    label: str  # the speaker label exactly as written, e.g. "User:" or "## Model"
     body: str
+    header: bool = False  # label sat on its own line (`## User`) with the body below it
 
     def render(self) -> str:
         if self.role == "preamble":
             return self.body
-        return f"{self.label}: {self.body}".strip() if self.body else f"{self.label}:"
+        if not self.body:
+            return self.label
+        if self.header:
+            return f"{self.label}\n{self.body}"
+        return f"{self.label} {self.body}"
 
 
 def extract_note_date_tokens(heading: str, text: str) -> str:
@@ -154,7 +160,7 @@ def extract_note_date_tokens(heading: str, text: str) -> str:
 def _split_dialogue_turns(text: str) -> list[_Turn] | None:
     """Parse speaker turns when `text` represents a multi-turn conversation transcript."""
     lines = text.splitlines()
-    raw_turns: list[tuple[str, str, list[str]]] = []
+    raw_turns: list[tuple[str, str, bool, list[str]]] = []
     preamble: list[str] = []
 
     for line in lines:
@@ -163,38 +169,35 @@ def _split_dialogue_turns(text: str) -> list[_Turn] | None:
         m_header = None if m_prefix else _TURN_HEADER_RE.match(stripped)
         match = m_prefix or m_header
         if match:
-            speaker = match.group(1)
-            low = speaker.casefold()
-            if low in _USER_ROLES:
-                role = "user"
-                label = "User"
-            elif low in _ASSISTANT_ROLES:
-                role = "assistant"
-                label = "Assistant"
+            low = match.group(1).casefold()
+            role = "user" if low in _USER_ROLES else "assistant"
+            # Keep the label as written so that re-rendering never rewrites stored text.
+            if m_prefix:
+                label = stripped[: m_prefix.start(2)].rstrip()
+                first_line = m_prefix.group(2).strip()
+                raw_turns.append((role, label, False, [first_line] if first_line else []))
             else:
-                role = "assistant"
-                label = "Assistant"
-            first_line = match.group(2).strip() if m_prefix else ""
-            raw_turns.append((role, label, [first_line] if first_line else []))
+                raw_turns.append((role, stripped, True, []))
         elif raw_turns:
-            raw_turns[-1][2].append(line)
+            raw_turns[-1][3].append(line)
         else:
             preamble.append(line)
 
-    user_count = sum(1 for role, _, _ in raw_turns if role == "user")
-    asst_count = sum(1 for role, _, _ in raw_turns if role == "assistant")
-    # Guard against non-dialogue technical lists (e.g. a single `Model: v2` line).
-    if len(raw_turns) < 2 or user_count == 0 or (asst_count == 0 and user_count < 2):
+    # Guard against non-dialogue technical lists (e.g. `Model: v2` + `User: admin`): a
+    # transcript starts with a user turn and has a user turn answered by an assistant turn.
+    roles = [role for role, _, _, _ in raw_turns]
+    answered = any(a == "user" and b == "assistant" for a, b in pairwise(roles))
+    if len(raw_turns) < 2 or roles[0] != "user" or not answered:
         return None
 
     turns: list[_Turn] = []
     pre_text = "\n".join(preamble).strip()
     if pre_text:
         turns.append(_Turn("preamble", "", pre_text))
-    for role, label, body_lines in raw_turns:
+    for role, label, header, body_lines in raw_turns:
         body = "\n".join(body_lines).strip()
         if body:
-            turns.append(_Turn(role, label, body))
+            turns.append(_Turn(role, label, body, header))
     if sum(1 for t in turns if t.role != "preamble") < 2:
         return None
     return turns
@@ -210,8 +213,12 @@ def _split_long_block(block: str, max_chars: int = TARGET_CHUNK_CHARS) -> list[s
 
     for line in block.splitlines():
         line_len = len(line)
-        if not current and line_len > max_chars:
-            # Break single very long line at whitespace boundaries.
+        if line_len > max_chars:
+            # Flush what came before, then break the very long line at whitespace boundaries.
+            if current:
+                parts.append("\n".join(current).strip())
+                current = []
+                cur_len = 0
             words = line.split()
             chunk_words: list[str] = []
             w_len = 0
@@ -323,7 +330,7 @@ def _chunk_dialogue(heading: str, text: str, turns: list[_Turn]) -> list[NoteChu
                     lines.append(rendered)
                 if turn.role == "user":
                     last_user = turn.body
-            combined = "\n\n".join(lines).strip()
+            combined = "\n".join(lines).strip()
             if len(combined) > MAX_CHUNK_CHARS:
                 main_texts.extend(_split_prose_text(combined))
             elif combined:

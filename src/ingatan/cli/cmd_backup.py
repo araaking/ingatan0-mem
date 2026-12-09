@@ -184,11 +184,21 @@ def restore(
             raise ConfigError(
                 "restore needs your confirmation. Pass --yes (there is no terminal to ask on)."
             )
+        typer.echo(
+            "Warning: a fact forgotten after this backup was made comes back with it. "
+            "Forget it again afterwards if it must stay gone."
+        )
+        if with_config:
+            typer.echo(
+                "Warning: --with-config puts back the tokens.json of that day. A token revoked "
+                "since then works again; run `ingatan token list` to review them."
+            )
         if not typer.confirm("Stop every Ingatan server first. Restore now?", default=False):
             typer.echo("Nothing was restored.")
             raise typer.Exit(1)
     existing = [name for name in [*manifest.databases, *others] if (home / name).is_file()]
     damaged: list[str] = []
+    safety: Path | None = None
     if existing:
         safety = home / BACKUPS_DIR / f"pre-restore-{_stamp()}"
         repeat = 1
@@ -228,12 +238,26 @@ def restore(
     for name in damaged:
         # Nothing of a damaged file can be written into; the backup goes into a fresh one.
         db_backup.remove_database_files(home / name)
-    for name in manifest.databases:
-        db_backup.restore_database(source / name, home / name)
-    for name in others:
-        shutil.copyfile(source / name, home / name)
-        if os.name != "nt":
-            (home / name).chmod(0o600)
+    done: list[str] = []
+    try:
+        for name in manifest.databases:
+            db_backup.restore_database(source / name, home / name)
+            done.append(name)
+        for name in others:
+            shutil.copyfile(source / name, home / name)
+            if os.name != "nt":
+                (home / name).chmod(0o600)
+            done.append(name)
+    except Exception as exc:
+        # Files are put back one by one, so a failure leaves some of them replaced.
+        left = [name for name in [*manifest.databases, *others] if name not in done]
+        kept = f" The files it replaced are kept in {safety}." if safety is not None else ""
+        reason = getattr(exc, "message", None) or str(exc)
+        raise ConfigError(
+            f"Restore stopped part-way: {reason}. "
+            f"Already restored: {', '.join(done) or 'nothing'}. Not restored: {', '.join(left)}."
+            f"{kept} Run `ingatan restore` again, or put the kept files back."
+        ) from exc
     typer.echo(f"Restored {', '.join([*manifest.databases, *others])}. Run `ingatan doctor`.")
 
 

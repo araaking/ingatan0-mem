@@ -216,6 +216,10 @@ def _apply_changes(
     if not approved:
         typer.echo(f"Left {label} files unchanged.")
         return False
+    # Check every file first so a failure cannot leave only some of them written.
+    check_fn = _import(shared, "check_change")
+    for change in changes:
+        check_fn(change)
     for change in changes:
         write_fn(change)
         typer.echo(f"Wrote {change.path}.")

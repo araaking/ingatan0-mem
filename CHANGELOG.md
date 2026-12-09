@@ -11,10 +11,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Cross-harness hook normalization & generic CLI/MCP capture (`integrations/_hooks.py`, `episodes`, `cli`)**: `ingatan hook --harness <claude-code|antigravity|codex> --agent <name>` normalizes Antigravity (`SessionStart` / `PreInvocation` / `Stop` + incremental `injectSteps` protojson reading), Codex (`notify` / `SessionStart` / `Stop` + `turn_id` deduplication), and Claude Code payloads. Added `ingatan episode capture --stdin-json [--quiet-unscoped] [--json]`, `--json` / `--as-agent` output flags on `remember`, `supersede`, `confirm`, `retract`, `history`, and `brief --offer-episodes --json`, plus opt-in `capture_episode` MCP tool (`[episodes] mcp_capture = true` / `INGATAN_MCP_CAPTURE=1`).
 - **Dialogue-aware Markdown chunking & note date tokens (`ingest/chunking.py`, migration `0017_note_chunk_metadata`)**: splits multi-turn conversation notes and oversized sections (> 1,350 chars) with `User (context):` carryover, emits `is_user_chunk=1` digests for user-heavy recall on first-person queries, and indexes normalized bilingual calendar dates/weekdays/months into `notes_fts` (`fts_date_tokens`) while keeping short prose sections untouched.
 - **Bilingual multi-facet, IDF proper-noun, bigram, soft temporal & semantic PRF ranking (`search/facets.py`, `search/dates.py`, `search/core.py`, `search/embed.py`)**: rule-based EN/ID facet decomposition for comparative/multi-entity queries, pool-IDF + proper-noun weighted term coverage, contiguous content-word bigram signal, soft temporal alignment (window proximity, Indonesian/English weekdays including `hari Minggu` vs `minggu lalu`, recency/earliness cues), and calibrated `SimilarityProfile`-gated pseudo-relevance feedback (`semantic_prf_scores`), evaluated with 4 new regression scenarios (`83 scenarios: 80 pass, 2 xfail, 1 skipped`, `recall@5 97.7%`).
+- **`ingatan ingest --force`** re-reads every file, even one that has not changed.
+- **HTTP connection limit setting**: `INGATAN_HTTP_LIMIT_CONCURRENCY` or `[server] http_limit_concurrency` in the home `config.toml` (default 200).
 
 ### Changed
 - **`notes_fts` schema (migration `0017`)**: adds `is_user_chunk` and `fts_date_tokens` columns on `notes` and recreates `notes_fts` with `secure-delete = 1` over `(heading, text, fts_date_tokens)`.
 - **Default MCP tool budget preserved**: `capture_episode` is disabled by default so the default MCP schema remains 8 tools.
+- **The stdio MCP server needs a confirmed project file (`scope`, `mcp`)**: the server no longer records a project `.ingatan.toml` it sees for the first time; it stops with an error naming `ingatan status`, run once in a terminal in that folder. The multi-business server's `agent` from a project file is limited and reported the same way. A read-only run never writes `projects.json`.
+- **Ingest reads stored files again after a chunker change (`ingest`)**: the stored file hash carries the chunker version and the ingest mode (plain or `--claude-memory`), so files stored by an older version or the other mode are re-read instead of skipped as unchanged.
+- **Dialogue chunking keeps the original text (`ingest/chunking.py`)**: a section counts as a dialogue only when it starts with a user turn answered by an assistant turn, and turns keep their own speaker labels.
+- **Supersede, retract and approve take the `global.db` write lock (`facts`, `proposals`)**: marking facts derived from a changed source is now part of the caller's transaction, in the same lock order as `forget`.
+- **`docs/setup-codex.md`** describes only what the Codex installer writes.
+
+### Fixed
+- **Redaction**: a truncated private-key block (no END line) whose BEGIN line is followed by armor headers (`Version:`, `Proc-Type:`, `DEK-Info:`) is redacted again.
+- **Pi extension scope escape**: model-supplied text that starts with `-` (for example `--business=toko-b`) is no longer read as a CLI option; every call passes values after `--`, and numeric options are sent only as integers.
+- **Config file permissions**: `ingatan setup` keeps an edited config file's mode (for example `0600` on `~/.claude.json`), creates new ones as `0600`, leaves no `.tmp` file behind, and checks every file before writing any.
+- **Launcher path**: setup records the `ingatan` launcher without following symlinks, so Homebrew and pipx shims survive upgrades, and warns when it lies in a package-manager cache.
+- **Recall speed**: queries with long runs of spaces or punctuation no longer take about a second in facet extraction.
+- **Date windows**: the default timezone follows the machine's zone rules (DST-aware) instead of today's fixed offset; `recall(between=...)` finds in-window facts ranked below the global top candidates, and no longer returns notes; a date-only query embeds the remaining words instead of the date phrase; an interrupted `fact_dates` backfill is retried on the next open.
+- **Year-over-year facts**: same-day facts from different years (for example "12 Nov 2025" and "12 Nov 2026") are no longer flagged as a possible conflict.
+- **Brief**: pinned facts left out by `max_pinned` are counted in the "N more fact(s) are not shown" line of an over-limit brief.
+- **Derived facts**: approving a proposal that replaces or retires a fact marks the facts derived from it as changed, and undo clears the mark; log entries no longer list another agent's private dependant ids (undo still clears their marks).
+- **Promotion**: promoting a private fact into a shared tier keeps its slot and basis, opens conflict pairs with facts holding the slot, and carries `derived_from` sources everyone who reads the promoted fact can read.
+- **Consolidation**: a model-written summary keeps its `consolidated_by` attribution (shown in `ingatan proposals list`); an open pass applies only to the process that opened it, so the user's own CLI commands are neither refused nor tagged into it; a failed `--llm` run counts against its groups, so a group that keeps failing is released.
+- **Episodes**: pending episodes are capped per agent (1,000, oldest deleted first); the retention checkpoint no longer waits on a busy database; the Claude Code Stop hook keeps the claimed prompt file until the capture is done again.
+- **Feedback**: an agent repeating a "misleading" rating within one session (or with no session name) is counted once.
+- **Extract**: a text already waiting for approval is counted as `already_pending`, not as newly proposed, and gets no links.
+- **`ingatan log`** orders same-second entries of the business and global files by true write order.
+- **`ingatan review` update** keeps the old fact's kind, slot, keywords and links, so a stable fact does not start expiring after a fix.
+- **Ingest chunking** splits a very long line that follows a shorter line instead of storing one oversized chunk.
+- **`ingatan forget --cascade`** still forgets and lists every dependent fact when the "database busy" note arrives after a deletion.
+- **`ingatan export`** writes UTF-8 to any stdout without a traceback, and `--force` leaves the replaced file readable by the user only.
+- **`ingatan doctor`** reports a malformed config file as a failure instead of skipping it as "global setup".
+- **`ingatan restore`** warns that facts forgotten after the backup come back and that `--with-config` revives revoked tokens, and a failed multi-file restore says what was restored and where the pre-restore copy is.
+- **Hooks**: installing Claude Code project hooks skips events the user-level settings already run, and `hooks status` warns when an event runs twice; Codex hooks are written in the nested shape Codex documents (older flat entries are upgraded); Antigravity hooks always print the no-op reply `{}`; a half-written transcript line is no longer skipped; Pi and OpenCode capture time out after 15 seconds and survive an early-closed stdin.
+- **MCP server**: the multi-business server keeps no recall ledger for invalid business names; error messages hide the server's real data folder, also in its resolved (symlinked) form; the HTTP scope sweep no longer retries on every request when `config.toml` is unreadable.
 
 ## [0.2.0] - 2026-12-06
 

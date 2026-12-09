@@ -238,7 +238,13 @@ def _count(tiers: dict[str, list[_Item]]) -> int:
     return sum(len(items) for items in tiers.values())
 
 
-def _fit_core(header: str, check: list[_Item], tiers: dict[str, list[_Item]], limit: int) -> str:
+def _fit_core(
+    header: str,
+    check: list[_Item],
+    tiers: dict[str, list[_Item]],
+    limit: int,
+    omitted_pins: int = 0,
+) -> str:
     """The core sections cut down to at most `limit` characters."""
     # No line may take more than a share of the brief: one very long fact must not push out
     # the others (nor, past `limit`, itself end the coarse cut below with nothing kept).
@@ -246,7 +252,8 @@ def _fit_core(header: str, check: list[_Item], tiers: dict[str, list[_Item]], li
     tiers = {name: [i.clipped(cap) for i in items] for name, items in tiers.items()}
     check = [i.clipped(cap) for i in check]
     has_normal = any(tiers.values())
-    total = _count(tiers)
+    n_facts = _count(tiers)
+    total = n_facts + omitted_pins  # pins cut by `max_pinned` count as hidden everywhere
 
     # Reserve room for normal facts (pinned rules, global, business, agent) so a backlog of
     # overdue `check first` items can never starve the rest of the brief.
@@ -284,7 +291,7 @@ def _fit_core(header: str, check: list[_Item], tiers: dict[str, list[_Item]], li
     }
     while True:
         text = _core(header, shown_check, omitted_check, tiers, total - _count(tiers))
-        if len(text) <= limit and (total == 0 or _count(tiers) > 0):
+        if len(text) <= limit and (n_facts == 0 or _count(tiers) > 0):
             return text
         victims = [(items[-1], name) for name, items in tiers.items() if items]
         if not victims:
@@ -427,7 +434,7 @@ def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = Non
     check, tiers, omitted_pins = _facts(ctx)
     text = _core(header, check, 0, tiers, omitted_pins)
     if len(text) > limit:
-        text = _fit_core(header, check, tiers, limit)
+        text = _fit_core(header, check, tiers, limit, omitted_pins)
 
     if offer_episodes:
         found = _peek_episodes(ctx, episodes.MAX_OFFER)
@@ -439,7 +446,7 @@ def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = Non
                 len(_EPISODES_HEAD) + 1 + len(_episode_block(found[0], None, None)),
                 int(limit * share),
             )
-            smaller = _fit_core(header, check, tiers, limit - room)
+            smaller = _fit_core(header, check, tiers, limit - room, omitted_pins)
             _, count = _with_episodes(smaller, found, limit)
             if count:
                 text = smaller

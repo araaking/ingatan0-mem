@@ -19,6 +19,10 @@ function childEnv(): NodeJS.ProcessEnv {
   return { ...process.env, ...BASE_ENV };
 }
 
+function intArg(value: unknown): string | null {
+  return typeof value === "number" && Number.isInteger(value) ? String(value) : null;
+}
+
 type RunResult = { ok: boolean; stdout: string; stderr: string };
 
 async function runIngatan(args: string[], cwd: string): Promise<RunResult> {
@@ -52,8 +56,22 @@ async function captureEpisode(
         ["episode", "capture", "--stdin-json", "--quiet-unscoped", "--json"],
         { cwd, env: childEnv(), stdio: ["pipe", "ignore", "ignore"] },
       );
-      child.on("error", () => resolve());
-      child.on("close", () => resolve());
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+        }
+        resolve();
+      }, 15000);
+      child.stdin.on("error", () => {});
+      child.on("error", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.on("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
       child.stdin.write(
         JSON.stringify({
           user_text: userText,
@@ -100,7 +118,8 @@ export default function (pi: any) {
     },
     async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
       const args = ["brief", "--json"];
-      if (typeof params?.budget === "number") args.push("--budget", String(params.budget));
+      const budget = intArg(params?.budget);
+      if (budget !== null) args.push("--budget", budget);
       const res = await runIngatan(args, ctx?.cwd || process.cwd());
       return textResult(res.ok ? res.stdout : res.stderr || "Failed to fetch brief.");
     },
@@ -120,9 +139,12 @@ export default function (pi: any) {
       required: ["query"],
     },
     async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
-      const args = ["recall", String(params.query), "--json"];
-      if (typeof params?.limit === "number") args.push("--limit", String(params.limit));
-      if (typeof params?.notes === "number") args.push("--notes", String(params.notes));
+      const args = ["recall", "--json"];
+      const limit = intArg(params?.limit);
+      if (limit !== null) args.push("--limit", limit);
+      const notes = intArg(params?.notes);
+      if (notes !== null) args.push("--notes", notes);
+      args.push("--", String(params.query));
       const res = await runIngatan(args, ctx?.cwd || process.cwd());
       return textResult(res.ok ? res.stdout : res.stderr || "Recall failed.");
     },
@@ -146,7 +168,7 @@ export default function (pi: any) {
       required: ["text"],
     },
     async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
-      const args = ["remember", String(params.text), "--as-agent", "--json"];
+      const args = ["remember", "--as-agent", "--json"];
       if (params?.tier) args.push("--tier", String(params.tier));
       if (params?.category) args.push("--category", String(params.category));
       if (params?.kind) args.push("--kind", String(params.kind));
@@ -157,6 +179,7 @@ export default function (pi: any) {
       if (Array.isArray(params?.entities)) {
         for (const e of params.entities) args.push("--entity", String(e));
       }
+      args.push("--", String(params.text));
       const res = await runIngatan(args, ctx?.cwd || process.cwd());
       return textResult(res.stdout || res.stderr || "Remember failed.");
     },
@@ -176,7 +199,7 @@ export default function (pi: any) {
     },
     async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
       const res = await runIngatan(
-        ["supersede", String(params.old_id), String(params.new_id), "--as-agent", "--json"],
+        ["supersede", "--as-agent", "--json", "--", String(params.old_id), String(params.new_id)],
         ctx?.cwd || process.cwd(),
       );
       return textResult(res.stdout || res.stderr || "Supersede failed.");
@@ -196,8 +219,9 @@ export default function (pi: any) {
       required: ["fact_id"],
     },
     async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
-      const args = ["confirm", String(params.fact_id), "--as-agent", "--json"];
+      const args = ["confirm", "--as-agent", "--json"];
       if (params?.reason) args.push("--reason", String(params.reason));
+      args.push("--", String(params.fact_id));
       const res = await runIngatan(args, ctx?.cwd || process.cwd());
       return textResult(res.stdout || res.stderr || "Confirm failed.");
     },
@@ -219,11 +243,12 @@ export default function (pi: any) {
       const res = await runIngatan(
         [
           "retract",
-          String(params.fact_id),
           "--reason",
           String(params.reason),
           "--as-agent",
           "--json",
+          "--",
+          String(params.fact_id),
         ],
         ctx?.cwd || process.cwd(),
       );
@@ -244,8 +269,10 @@ export default function (pi: any) {
       required: ["target"],
     },
     async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
-      const args = ["history", String(params.target), "--json"];
-      if (typeof params?.limit === "number") args.push("--limit", String(params.limit));
+      const args = ["history", "--json"];
+      const limit = intArg(params?.limit);
+      if (limit !== null) args.push("--limit", limit);
+      args.push("--", String(params.target));
       const res = await runIngatan(args, ctx?.cwd || process.cwd());
       return textResult(res.stdout || res.stderr || "History failed.");
     },

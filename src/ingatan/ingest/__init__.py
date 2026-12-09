@@ -32,6 +32,7 @@ from ingatan.scope import Context
 from ingatan.search import embed as embed_store
 
 __all__ = [
+    "CHUNKER_VERSION",
     "IngestReport",
     "Note",
     "Skipped",
@@ -40,6 +41,16 @@ __all__ = [
     "ingest_path",
     "parse_note_id",
 ]
+
+
+# Bump when chunking, heading or date-token output changes: files stored under an older
+# version are then read again instead of being skipped as "unchanged". It is part of the
+# stored `file_hash` (`<version>:<mode>:<sha256>`), so no schema change is needed.
+CHUNKER_VERSION = "3"
+
+
+def _stored_hash(mode: str, digest: str) -> str:
+    return f"{CHUNKER_VERSION}:{mode}:{digest}"
 
 
 @dataclass(frozen=True)
@@ -162,8 +173,15 @@ def ingest_path(
     *,
     max_bytes: int = MAX_INGEST_BYTES,
     preprocess: Callable[[str, str], str] | None = None,
+    mode: str = "markdown",
+    force: bool = False,
 ) -> IngestReport:
-    """Ingest one Markdown file, or every `.md` file under a folder (sorted order)."""
+    """Ingest one Markdown file, or every `.md` file under a folder (sorted order).
+
+    A file is skipped as unchanged only when its bytes, this module's `CHUNKER_VERSION` and
+    `mode` (how the text is prepared before chunking) all match what is stored. `force`
+    reads every file again.
+    """
     target = Path(path).expanduser()
     if not target.exists():
         raise NotFoundError(f"No file or folder at {path}.")
@@ -186,14 +204,14 @@ def ingest_path(
             continue
         if preprocess is not None:
             content = preprocess(content, file.name)
-        digest = hashlib.sha256(raw).hexdigest()
+        digest = _stored_hash(mode, hashlib.sha256(raw).hexdigest())
         hashes = {
             r["file_hash"]
             for r in ctx.business.execute(
                 "SELECT DISTINCT file_hash FROM notes WHERE path = ?", (stored,)
             )
         }
-        if hashes == {digest}:
+        if hashes == {digest} and not force:
             skipped.append(Skipped(stored, "unchanged"))
             continue
         chunks: list[NoteChunk] = [

@@ -7,9 +7,11 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from ingatan import timeutil
+from ingatan.audit import digest_id
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.redact import redact
@@ -190,23 +192,39 @@ def reload_open(conn: sqlite3.Connection, fact_id: str, what: str = "Fact") -> s
     return row
 
 
-def mark_derived_sources_changed(
-    ctx: Context, source_id: str, now: str
-) -> tuple[list[str], list[str]]:
-    """Mark every direct open dependant (`src_id --derived_from--> source_id`) with
-    `sources_changed_at = now` (if not already marked).
+@dataclass(frozen=True)
+class DerivedMarks:
+    """What `mark_derived_sources_changed` did.
 
-    Returns `(all_marked_ids, visible_dependant_ids)` where `all_marked_ids` is what was
-    newly stamped (for `undo`) and `visible_dependant_ids` is every direct open dependant
-    the caller is allowed to see (for replies).
+    `visible` is every direct open dependant the caller may see (for replies). `fields` are
+    the keys to merge into the log entry's `after`: `marked_derived` holds the ids newly
+    stamped that the caller may see, and `marked_derived_hidden` a digest (`audit.digest_id`)
+    of each stamped dependant it may not (another agent's private fact). An entry is
+    readable by every agent of the business, so an id the writer cannot see must not be in
+    it; the digests are what `undo` needs to find those dependants again.
+    """
+
+    visible: list[str]
+    fields: dict[str, Any]
+
+
+def mark_derived_sources_changed(ctx: Context, source_id: str, now: str) -> DerivedMarks:
+    """Mark every direct open dependant (`src_id --derived_from--> source_id`) with
+    `sources_changed_at = now` (if not already marked), whoever owns it.
+
+    Call it inside the caller's write transaction on the business file and on `global.db`
+    (business first, the repo's lock order): a dependant in the global file is written
+    through the caller's transaction. A caller that holds no transaction on that file gets
+    one for the single update, so the write is never a bare autocommit.
     """
     rows = ctx.business.execute(
         "SELECT src_id FROM edges WHERE dst_id = ? AND relation = 'derived_from' ORDER BY id ASC",
         (source_id,),
     ).fetchall()
     if not rows:
-        return [], []
+        return DerivedMarks([], {})
     marked: list[str] = []
+    hidden: list[str] = []
     visible: list[str] = []
     seen: set[str] = set()
     for edge in rows:
@@ -220,9 +238,6 @@ def mark_derived_sources_changed(
                 continue
             if is_closed(fact):
                 break
-            if fact["sources_changed_at"] is None:
-                conn.execute("UPDATE facts SET sources_changed_at = ? WHERE id = ?", (now, dep_id))
-                marked.append(dep_id)
             can_see = (
                 conn.execute(
                     f"SELECT 1 FROM facts WHERE id = :id AND {ctx.visible_sql(conn)}",
@@ -230,7 +245,18 @@ def mark_derived_sources_changed(
                 ).fetchone()
                 is not None
             )
+            if fact["sources_changed_at"] is None:
+                with transaction(conn):
+                    conn.execute(
+                        "UPDATE facts SET sources_changed_at = ? WHERE id = ?", (now, dep_id)
+                    )
+                (marked if can_see else hidden).append(dep_id)
             if can_see:
                 visible.append(dep_id)
             break
-    return marked, visible
+    fields: dict[str, Any] = {}
+    if marked:
+        fields["marked_derived"] = marked
+    if hidden:
+        fields["marked_derived_hidden"] = [digest_id(i) for i in hidden]
+    return DerivedMarks(visible, fields)

@@ -369,7 +369,7 @@ def test_ingest_calls_ingest_path_and_prints_the_report(
 ) -> None:
     seen: list[tuple[Context, Path]] = []
 
-    def fake(ctx: Context, path: Path) -> FakeReport:
+    def fake(ctx: Context, path: Path, *, force: bool = False) -> FakeReport:
         seen.append((ctx, path))
         return FakeReport(2, 5, 1, ["x.md (empty)"])
 
@@ -388,7 +388,8 @@ def test_ingest_says_when_files_were_left_for_the_next_run(
     cli_ctx: Context, invoke: Invoke, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(
-        "ingatan.ingest.ingest_path", lambda ctx, path: FakeReport(1000, 1000, 0, [], 7)
+        "ingatan.ingest.ingest_path",
+        lambda ctx, path, force=False: FakeReport(1000, 1000, 0, [], 7),
     )
     result = invoke("ingest", str(tmp_path))
     assert result.exit_code == 0, result.output

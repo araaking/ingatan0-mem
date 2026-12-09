@@ -55,7 +55,7 @@ _WHOLE_PATTERNS = [
     # the end when key material follows.)
     r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
     r"(?:(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"|(?=\s*[A-Za-z0-9+/=]{16})[\s\S]*\Z)",
+    r"|(?=\s*(?:[A-Za-z0-9-]+:[^\n]*\n\s*)*[A-Za-z0-9+/=]{16})[\s\S]*\Z)",
     # JWT: three base64url parts, header and payload start with "eyJ" ({"...). `-` is in the
     # class and `\b` falls between `-` and `e`, so a new start can occur only at a `-eyJ`.
     # The header part stops there (a tempered class): each start scans up to the next possible

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -79,10 +80,41 @@ def normalize(value: str) -> str:
     return iso(parse(value))
 
 
+def _zone_name_from_path(path: str) -> str | None:
+    marker = "zoneinfo/"
+    idx = path.rfind(marker)
+    if idx < 0:
+        return None
+    return path[idx + len(marker) :] or None
+
+
+def _real_local_zone() -> tzinfo | None:
+    """The machine's IANA zone (TZ, else the /etc/localtime link), so DST rules apply."""
+    candidates: list[str] = []
+    env = os.environ.get("TZ", "").strip().lstrip(":")
+    if env:
+        candidates.append(env)
+    try:
+        name = _zone_name_from_path(os.path.realpath("/etc/localtime"))
+    except OSError:
+        name = None
+    if name:
+        candidates.append(name)
+    for candidate in candidates:
+        try:
+            return ZoneInfo(candidate)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            continue
+    return None
+
+
 def resolve_timezone(name: str = "") -> tzinfo:
     """Resolve an IANA name, fixed offset (`+07:00`, `UTC+7`), or machine local zone."""
     cleaned = (name or "").strip()
     if not cleaned or cleaned.casefold() == "local":
+        zone = _real_local_zone()
+        if zone is not None:
+            return zone
         local_tz = datetime.now().astimezone().tzinfo
         return local_tz if local_tz is not None else timezone.utc
     if cleaned.casefold() in ("utc", "z", "gmt"):

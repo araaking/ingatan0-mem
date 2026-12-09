@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -21,6 +23,7 @@ __all__ = [
     "PassUndo",
     "active_pass_id",
     "diff",
+    "digest_id",
     "entries",
     "get",
     "pass_kwargs",
@@ -86,6 +89,16 @@ class Diff:
     after: dict[str, Any] | None
 
 
+def digest_id(fact_id: str) -> str:
+    """A short digest of a fact id: it recognises the id in a log entry without naming it.
+
+    Entries are readable by every agent of the business, so an id the writer could not see
+    (another agent's private fact) is stored as its digest, which `undo` matches against the
+    ids it finds again from the edges.
+    """
+    return hashlib.sha256(fact_id.encode("utf-8")).hexdigest()[:16]
+
+
 _ord_lock = threading.Lock()
 _last_ord = 0
 
@@ -107,15 +120,30 @@ def _next_ord() -> int:
 
 
 def _open_pass_id(conn: sqlite3.Connection, agent: str) -> int | None:
+    """Id of `agent`'s open pass, if this process is the one running it.
+
+    A pass is keyed by the agent name only, but the name is shared: the user's own CLI
+    commands (`remember`, `import`, approvals, `link`) run under the same agent name as the
+    MCP session that opened the pass. `start_pass` records the process id in the pass, and a
+    pass opened by another process is not this caller's: its writes are neither refused nor
+    tagged into the pass, so `undo --pass` never reverses a user's action. A pass without a
+    recorded process (opened before this was added) counts for every caller, as it did.
+    """
     try:
         row = conn.execute(
-            "SELECT id, started_at FROM passes WHERE agent = ? AND status = 'open' "
+            "SELECT id, started_at, counts FROM passes WHERE agent = ? AND status = 'open' "
             "ORDER BY id DESC LIMIT 1",
             (agent,),
         ).fetchone()
     except sqlite3.OperationalError:
         return None
     if row is None:
+        return None
+    try:
+        owner = json.loads(str(row["counts"] or "{}")).get("pid")
+    except (ValueError, AttributeError):
+        owner = None
+    if isinstance(owner, int) and owner != os.getpid():
         return None
     age = (timeutil.now() - timeutil.parse(str(row["started_at"]))).total_seconds()
     return int(row["id"]) if age <= PASS_OPEN_TTL_SECONDS else None
@@ -229,7 +257,7 @@ def entries(
     if fact_id is not None or fact_ids is not None:
         wanted = ([fact_id] if fact_id is not None else []) + list(fact_ids or [])
     direction = "DESC" if newest_first else "ASC"
-    found: list[LogEntry] = []
+    found: list[tuple[tuple[str, int, int], LogEntry]] = []
     for conn in ctx.connections():
         where = ctx.visible_sql(conn, owner_column="owner")
         params: dict[str, Any] = dict(ctx.params)
@@ -245,9 +273,16 @@ def entries(
         if limit is not None:
             sql += " LIMIT :limit"
             params["limit"] = limit
-        found.extend(_entry(row) for row in conn.execute(sql, params))
-    found.sort(key=lambda e: (e.ts, e.id), reverse=newest_first)
-    return found[:limit] if limit is not None else found
+        # Ids count one file only (global ones are offset), so across the two files the order
+        # is `ord`, the same key the per-file query uses. Rows from before `ord` existed
+        # (NULL) are older than any that has one.
+        found.extend(
+            ((row["ts"], row["ord"] or 0, row["id"]), _entry(row))
+            for row in conn.execute(sql, params)
+        )
+    found.sort(key=lambda item: item[0], reverse=newest_first)
+    merged = [entry for _, entry in found]
+    return merged[:limit] if limit is not None else merged
 
 
 def scrub(conn: sqlite3.Connection, fact_id: str) -> None:

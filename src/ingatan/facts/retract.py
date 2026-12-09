@@ -97,7 +97,7 @@ def retract(
     if row["tier"] != "agent" and ctx.scope.require_approval and not by_user:
         return _queue_retraction(ctx, conn, fact_id, clean_reason)
     visible_derived: list[str] = []
-    with transaction(ctx.business), transaction(conn):
+    with transaction(ctx.business), transaction(conn), transaction(ctx.glob):
         apply_retraction(
             ctx, conn, fact_id, clean_reason, retracted_at=resolved_at, _derived_out=visible_derived
         )
@@ -140,10 +140,10 @@ def apply_retraction(
 ) -> int:
     """Close the fact as retracted, resolve its open pairs and write the `retract` entry.
 
-    Runs inside `transaction(ctx.business)` and `transaction(conn)`; the fact is read again
-    under that lock. `proposal_id` names the approved proposal that asked for it: the
-    entry carries it, and undoing the entry puts the proposal back in the queue. Returns
-    the id of the log entry.
+    Runs inside `transaction(ctx.business)`, `transaction(conn)` and `transaction(ctx.glob)`;
+    the fact is read again under that lock. `proposal_id` names the approved proposal that
+    asked for it: the entry carries it, and undoing the entry puts the proposal back in the
+    queue. Returns the id of the log entry.
     """
     row = reload_open(conn, fact_id)
     now = now_iso()
@@ -157,9 +157,9 @@ def apply_retraction(
         (ts, ts, reason, new_mark, fact_id),
     )
     resolved = resolve_conflicts(ctx, fact_id, "retract")
-    marked_derived, visible_derived = mark_derived_sources_changed(ctx, fact_id, ts)
+    derived = mark_derived_sources_changed(ctx, fact_id, ts)
     if _derived_out is not None:
-        _derived_out.extend(visible_derived)
+        _derived_out.extend(derived.visible)
     after: dict[str, Any] = {
         "valid_to": ts,
         "retracted_at": ts,
@@ -167,8 +167,7 @@ def apply_retraction(
         "pending_proposal": new_mark,
         "resolved_conflicts": resolved,
     }
-    if marked_derived:
-        after["marked_derived"] = marked_derived
+    after.update(derived.fields)
     if proposal_id is not None:
         after["proposal_id"] = proposal_id
     return audit.write(

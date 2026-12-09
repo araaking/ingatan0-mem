@@ -49,6 +49,26 @@ def rate(
     )
     ts = now_iso()
     with transaction(conn):
+        if norm_outcome == "misleading":
+            # One session is one vote: "check first" needs misleading ratings from two
+            # sessions, so an agent repeating it within one session (or, without a session
+            # name, at all) must not reach it alone. The earlier rating counts; nothing is
+            # written for the repeat.
+            earlier = conn.execute(
+                "SELECT id FROM fact_feedback WHERE fact_id = ? AND agent = ? "
+                "AND COALESCE(session, '') = ? AND outcome = 'misleading' ORDER BY id LIMIT 1",
+                (fact_id, ctx.scope.agent, clean_session or ""),
+            ).fetchone()
+            if earlier is not None:
+                summary = feedback_for_fact(ctx, fact_id, reference=timeutil.parse(ts))
+                return RateResult(
+                    fact_id,
+                    int(earlier["id"]),
+                    norm_outcome,
+                    summary,
+                    f"{fact_id} was already rated misleading by you in this session; "
+                    f"the repeat is not counted (score: {summary.score:+.2f}).",
+                )
         cur = conn.execute(
             "INSERT INTO fact_feedback (fact_id, outcome, reason, agent, session, ts) "
             "VALUES (?, ?, ?, ?, ?, ?)",

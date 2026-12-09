@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import json
 import os
 import re
 import shutil
+import stat
 import sys
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,8 +25,10 @@ else:  # pragma: no cover - Python 3.10 fallback
 
 __all__ = [
     "ConfigChange",
+    "check_change",
     "diff_lines",
     "ensure_managed_text_file",
+    "is_ephemeral_command",
     "managed_env",
     "merge_json_file",
     "merge_managed_markdown",
@@ -60,6 +65,29 @@ def diff_lines(change: ConfigChange) -> list[str]:
     )
 
 
+def check_change(change: ConfigChange) -> None:
+    """Raise `ConfigError` if `write_change(change)` would refuse or fail (nothing is written)."""
+    target = change.path.resolve()
+    try:
+        now = target.read_bytes().decode("utf-8") if target.is_file() else ""
+    except UnicodeDecodeError:
+        now = None
+    except OSError as exc:
+        raise ConfigError(f"Cannot read {change.path}: {exc}") from exc
+    if now != change.before:
+        raise ConfigError(
+            f"{change.path} changed since the diff was shown, so nothing was written. "
+            "Run the command again."
+        )
+    folder = target.parent
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    if not os.access(folder, os.W_OK | os.X_OK):
+        raise ConfigError(f"Cannot write {change.path}: {folder} is not writable.")
+    if target.is_file() and not os.access(target, os.W_OK):
+        raise ConfigError(f"Cannot write {change.path}: the file is not writable.")
+
+
 def write_change(change: ConfigChange) -> None:
     """Write `change.after` to `change.path`, replacing the file atomically.
 
@@ -78,24 +106,65 @@ def write_change(change: ConfigChange) -> None:
                 "Run the command again."
             )
         target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_name(target.name + ".tmp")
-        temporary.write_bytes(change.after.encode("utf-8"))
-        os.replace(temporary, target)
+        try:
+            mode = stat.S_IMODE(target.stat().st_mode) if target.is_file() else 0o600
+        except OSError:
+            mode = 0o600
+        fd, temp_name = tempfile.mkstemp(
+            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(change.after.encode("utf-8"))
+            with contextlib.suppress(OSError):
+                os.chmod(temp_name, mode)
+            os.replace(temp_name, target)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name)
+            raise
     except OSError as exc:
         raise ConfigError(f"Cannot write {change.path}: {exc}") from exc
 
 
+_EPHEMERAL_MARKERS = ("/.cache/uv/", "/uv/archive-", "/uv/builds-", "/pip/", "/_npx/")
+
+
+def is_ephemeral_command(path: str) -> bool:
+    """True when `path` lives in a package-manager cache that may be cleaned or replaced."""
+    normalized = path.replace("\\", "/")
+    return any(marker in normalized for marker in _EPHEMERAL_MARKERS)
+
+
+def _absolute(path: str) -> str:
+    """Absolute form of `path` without following symlinks (keeps upgrade-stable shims)."""
+    return os.path.abspath(path)
+
+
 def resolve_ingatan_command() -> str:
-    """Best launcher path for GUI/IDE clients that do not inherit interactive shell `PATH`."""
+    """Best launcher path for GUI/IDE clients that do not inherit interactive shell `PATH`.
+
+    Symlinks are kept (not resolved) so a Homebrew or pipx shim keeps working after an upgrade.
+    """
     argv0 = (sys.argv[0] if sys.argv else "").strip()
+    found_path = ""
     if argv0:
         candidate = Path(argv0)
         if candidate.stem.casefold() == "ingatan" and candidate.is_file():
-            return str(candidate.resolve())
-    found = shutil.which("ingatan")
-    if found:
-        return str(Path(found).resolve())
-    return "ingatan"
+            found_path = _absolute(argv0)
+    if not found_path:
+        found = shutil.which("ingatan")
+        found_path = _absolute(found) if found else ""
+    if not found_path:
+        return "ingatan"
+    if is_ephemeral_command(found_path):
+        print(
+            f"ingatan: warning: {found_path} is inside a package-manager cache and may stop "
+            "working after a cache clean. Install ingatan permanently (for example "
+            "`uv tool install ingatan`) and run setup again.",
+            file=sys.stderr,
+        )
+    return found_path
 
 
 def managed_env(agent: str, *, env: Mapping[str, str] | None = None) -> dict[str, str]:

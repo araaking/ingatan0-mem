@@ -485,26 +485,32 @@ def extract_date_markers(text: str) -> set[str]:
     markers: set[str] = set()
     for y, m, d in _ISO_DATE.findall(text):
         markers.add(f"{int(d)}/{int(m)}/{y}")
-        markers.add(f"{int(d)}/{int(m)}")
     for day_raw, mon_raw, year in _DAY_MONTH.findall(text):
         span = _norm_day_span(day_raw)
         mon = _MONTHS[mon_raw.casefold()]
         if span:
-            markers.add(f"{span}/{mon}")  # the day without its year, as another text may write it
-            if year:
-                markers.add(f"{span}/{mon}/{year}")
+            markers.add(f"{span}/{mon}/{year}" if year else f"{span}/{mon}")
     for mon_raw, day_raw, year in _MONTH_DAY.findall(text):
         span = _norm_day_span(day_raw)
         mon = _MONTHS[mon_raw.casefold()]
         if span:
-            markers.add(f"{span}/{mon}")
-            if year:
-                markers.add(f"{span}/{mon}/{year}")
+            markers.add(f"{span}/{mon}/{year}" if year else f"{span}/{mon}")
     for w1, w2 in _WEEK_MARKER.findall(text):
         num = int(w1 or w2)
         if 1 <= num <= 53:
             markers.add(f"w{num}")
     return markers
+
+
+def _dates_overlap(a: set[str], b: set[str]) -> bool:
+    """Same date in both sets. A mention with no year matches that day in any year."""
+    if not a.isdisjoint(b):
+        return True
+    for yearless, dated in ((a, b), (b, a)):
+        stripped = {m.rsplit("/", 1)[0] for m in dated if m.count("/") == 2}
+        if any(m.count("/") == 1 and m in stripped for m in yearless):
+            return True
+    return False
 
 
 def _has_effective_change_cue(lowered: str) -> bool:
@@ -526,7 +532,7 @@ def distinct_dated_snapshots(text_a: str, text_b: str) -> bool:
     """
     dates_a = extract_date_markers(text_a)
     dates_b = extract_date_markers(text_b)
-    if not dates_a or not dates_b or not dates_a.isdisjoint(dates_b):
+    if not dates_a or not dates_b or _dates_overlap(dates_a, dates_b):
         return False
     low_a, low_b = text_a.casefold(), text_b.casefold()
     if _has_effective_change_cue(low_a) or _has_effective_change_cue(low_b):

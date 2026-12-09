@@ -308,6 +308,18 @@ def backfill_fact_dates(conn: sqlite3.Connection, batch: int = 500) -> int:
                 raise
 
 
+# Marker in the SQLite header (`PRAGMA application_id`, otherwise unused by Ingatan) written only
+# after the `fact_dates` backfill finished, so a process that died halfway retries it.
+_FACT_DATES_DONE = 0x49474401
+
+
+def _ensure_fact_dates(conn: sqlite3.Connection) -> None:
+    if int(conn.execute("PRAGMA application_id").fetchone()[0]) == _FACT_DATES_DONE:
+        return
+    backfill_fact_dates(conn)
+    conn.execute(f"PRAGMA application_id = {_FACT_DATES_DONE}")
+
+
 def _harden_file(path: Path) -> None:
     """Make a database file readable only by its owner (POSIX).
 
@@ -366,10 +378,9 @@ def connect(path: str | Path, *, read_only: bool = False) -> sqlite3.Connection:
         _enable_wal(conn)
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA secure_delete = ON")
-        applied = migrate(conn)
+        migrate(conn)
         _fill_text_keys(conn)
-        if 11 in applied:
-            backfill_fact_dates(conn)
+        _ensure_fact_dates(conn)
         if target.stem == "global":
             _seed_global_log_ids(conn)
     except BaseException:
