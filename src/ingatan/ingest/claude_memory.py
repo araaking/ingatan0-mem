@@ -97,6 +97,7 @@ def ingest_claude_memory(
     cwd: Path | None = None,
     memory_dir: Path | None = None,
     claude_home: Path | None = None,
+    force: bool = False,
 ) -> IngestReport:
     """Ingest Markdown files from Claude Code's project memory folder as searchable notes."""
     if memory_dir is not None:
@@ -120,4 +121,6 @@ def ingest_claude_memory(
         folder,
         max_bytes=CLAUDE_MEMORY_MAX_BYTES,
         preprocess=apply_frontmatter_heading,
+        mode="claude-memory",
+        force=force,
     )

@@ -149,6 +149,10 @@ def ingest(
             help="Import Markdown files from Claude Code's memory folder for the current project.",
         ),
     ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Read every file again, even one that has not changed."),
+    ] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
@@ -170,14 +174,14 @@ def ingest(
         if claude_memory:
             from ingatan.ingest.claude_memory import ingest_claude_memory
 
-            report = ingest_claude_memory(ctx)
+            report = ingest_claude_memory(ctx, force=force)
             files += report.files
             created += report.created
             replaced += report.replaced
             not_read += report.not_read
             skipped.extend(report.skipped)
         for path in dict.fromkeys(target_paths):
-            report = ingest_store.ingest_path(ctx, path)
+            report = ingest_store.ingest_path(ctx, path, force=force)
             files += report.files
             created += report.created
             replaced += report.replaced
@@ -735,13 +739,24 @@ def export(
     else:
         text = "".join(json.dumps(rec, ensure_ascii=False) + "\n" for rec in records)
     if to_stdout:
-        sys.stdout.write(text)
-        sys.stdout.flush()
+        # UTF-8 whatever the terminal's encoding: a snapshot must survive a pipe, and a
+        # stdout that cannot encode a character must not end in a traceback.
+        buffer = getattr(sys.stdout, "buffer", None)
+        if buffer is not None:
+            sys.stdout.flush()
+            buffer.write(text.encode("utf-8"))
+            buffer.flush()
+        else:
+            sys.stdout.write(text)
+            sys.stdout.flush()
         typer.echo(f"{len(records)} fact(s) exported.", err=True)
         return
     try:
         # Only the user may read it: a snapshot holds the text of every exported fact.
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        if os.name == "posix":
+            # `os.open` keeps the mode of a file that already exists (`--force`).
+            os.chmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
     except OSError as exc:

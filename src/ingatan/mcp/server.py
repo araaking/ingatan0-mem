@@ -16,7 +16,7 @@ import threading
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal, TypeVar
 
 from mcp.server.mcpserver import MCPServer
@@ -181,18 +181,41 @@ HISTORY_DOC = (
 )
 
 
-def _error(exc: BaseException) -> ToolError:
+_MIN_SCRUB_HOME_CHARS = 4
+
+
+def _scrub_home(message: str, home: Any) -> str:
+    """Replace the data folder in `message` with `<data-home>`, longest spelling first.
+
+    Both `home` as given and its resolved form (a symlink such as `/var` -> `/private/var`
+    shows up either way in an error text) are replaced. A home that is the root or only a
+    few characters long is left alone: replacing it would garble every path in the message.
+    """
+    spellings: set[str] = set()
+    try:
+        spellings.add(str(home))
+        spellings.add(str(Path(home).resolve()))
+    except (OSError, RuntimeError, TypeError, ValueError):
+        pass
+    for spelling in sorted(spellings, key=len, reverse=True):
+        if len(spelling.rstrip("/\\")) >= _MIN_SCRUB_HOME_CHARS:
+            message = message.replace(spelling, "<data-home>")
+    return message
+
+
+def _error(exc: BaseException, home: Any = None) -> ToolError:
     if isinstance(exc, IngatanError):
         # Never leak absolute server paths (username/host layout) to a remote client.
-        from ingatan.scope import data_home
-
         message = exc.message
-        try:
-            home = str(data_home())
-            if home:
-                message = message.replace(home, "<data-home>")
-        except Exception:
-            pass
+        if home is None:
+            from ingatan.scope import data_home
+
+            try:
+                home = data_home()
+            except Exception:
+                home = None
+        if home is not None:
+            message = _scrub_home(message, home)
         return ToolError(message)
     # SQLite's own text names tables and constraints; only the operator needs it.
     print(f"ingatan: database error: {exc}", file=sys.stderr)
@@ -219,7 +242,7 @@ async def _run_ctx(ctx: Context, gate: asyncio.Lock, fn: Callable[[], T]) -> T:
         async with gate:
             return await asyncio.to_thread(_call)
     except (IngatanError, sqlite3.Error) as exc:
-        raise _error(exc) from exc
+        raise _error(exc, ctx.scope.home) from exc
 
 
 def _flat(text: str) -> str:
@@ -1207,7 +1230,7 @@ def build_multi_server(
             async with gate:
                 return await asyncio.to_thread(_call)
         except (IngatanError, sqlite3.Error) as exc:
-            raise _error(exc) from exc
+            raise _error(exc, home) from exc
 
     server = MCPServer(
         SERVER_NAME,
@@ -1223,6 +1246,9 @@ def build_multi_server(
 
     def multi_ledger(target: str | None) -> RecallLedger:
         key = (target or "").strip()
+        if key not in allowed_set:
+            # Not allowed: the call fails in `get_ctx`. Keep nothing for a name a client made up.
+            return RecallLedger()
         return ledgers.setdefault(key, RecallLedger())
 
     multi_session_tag = f"mcp-{uuid.uuid4().hex[:10]}"
@@ -1278,7 +1304,8 @@ def run(*, read_only: bool = False) -> None:
     """Resolve the scope from the working folder and environment, then serve stdio."""
     limit_math_threads()
     try:
-        multi = resolve_allowed_businesses()
+        # Nobody reads a stdio server's stderr: it never records an unconfirmed project file.
+        multi = resolve_allowed_businesses(report_project_choice=False)
     except IngatanError as exc:
         print(f"ingatan: {exc.message}", file=sys.stderr)
         raise SystemExit(1) from exc
@@ -1332,7 +1359,7 @@ def run(*, read_only: bool = False) -> None:
         return
 
     try:
-        scope = resolve_scope()
+        scope = resolve_scope(report_project_choice=False)
         if read_only and not scope.read_only:
             scope = replace(scope, read_only=True)
         ctx = _open_with_retry(scope)

@@ -30,8 +30,8 @@ def test_recall_does_not_return_lookalike_roots(ctx: Context, insert_fact: Any) 
 
 
 def test_a_date_with_a_year_also_reads_without_one() -> None:
-    assert extract_date_markers("Update stok 28 Nov 2026") >= {"28/11/2026", "28/11"}
-    assert extract_date_markers("Nov 28, 2026") >= {"28/11/2026", "28/11"}
+    assert extract_date_markers("Update stok 28 Nov 2026") == {"28/11/2026"}
+    assert extract_date_markers("Nov 28, 2026") == {"28/11/2026"}
     assert not distinct_dated_snapshots(
         "Update stok 28 Nov: gula 20 karung", "Update stok 28 Nov 2026: gula 5 karung"
     )

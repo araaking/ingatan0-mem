@@ -18,6 +18,7 @@ from ingatan.cli._shared import (
 )
 from ingatan.cli.render import log_line, one_line, render_diff, safe, shorten
 from ingatan.errors import ConfigError, IngatanError, NotFoundError, ValidationError
+from ingatan.facts._util import is_closed
 from ingatan.scope import (
     Context,
     Scope,
@@ -168,6 +169,20 @@ def retract(
     typer.echo(one_line(result.message))
 
 
+def _open_dependents(ctx: Context, fact_id: str) -> tuple[str, ...]:
+    """Visible open facts that were derived from `fact_id` (`derived_from` edges)."""
+    found: list[str] = []
+    for row in ctx.business.execute(
+        "SELECT src_id FROM edges WHERE dst_id = ? AND relation = 'derived_from' ORDER BY id",
+        (fact_id,),
+    ).fetchall():
+        dep_id = str(row["src_id"])
+        dep = find_fact(ctx, dep_id)
+        if dep is not None and not is_closed(dep[1]) and dep_id not in found:
+            found.append(dep_id)
+    return tuple(found)
+
+
 @app.command()
 @cli_command
 def forget(
@@ -246,19 +261,21 @@ def forget(
             if not typer.confirm("Forget this fact for good? This cannot be undone."):
                 typer.echo("Nothing was forgotten.")
                 raise typer.Exit(1)
-        purge_note: str | None = None
+        purge_notes: list[str] = []
         same_text: tuple[str, ...] = ()
-        derived_facts: tuple[str, ...] = ()
+        # Looked up before the fact goes, so a "database busy" note raised after the
+        # deletion cannot hide the dependents from the cascade.
+        derived_facts: tuple[str, ...] = _open_dependents(ctx, fact_id)
         try:
             fres = facts.forget(ctx, fact_id, by_user=True)
             same_text = fres.same_text_facts
-            derived_facts = fres.derived_facts
+            derived_facts = tuple(dict.fromkeys([*derived_facts, *fres.derived_facts]))
         except IngatanError as exc:
             # `forget` raises its "database busy" note AFTER the fact is gone. The deletion
             # of the other episode that was asked for must still happen: say the note last.
             if find_fact(ctx, fact_id) is not None:
                 raise
-            purge_note = exc.message
+            purge_notes.append(exc.message)
         cascaded: list[str] = []
         if cascade and derived_facts:
             for dep_id in derived_facts:
@@ -274,7 +291,13 @@ def forget(
                         f"Also forget derived fact {dep_id} for good? This cannot be undone."
                     )
                 if should_delete:
-                    facts.forget(ctx, dep_id, by_user=True)
+                    try:
+                        facts.forget(ctx, dep_id, by_user=True)
+                    except IngatanError as exc:
+                        # Same as the primary fact: the note comes after the deletion.
+                        if find_fact(ctx, dep_id) is not None:
+                            raise
+                        purge_notes.append(exc.message)
                     cascaded.append(dep_id)
         other_scope = dataclasses.replace(ctx.scope, business=target) if target else None
     typer.echo(f"Forgotten {fact_id}. Its content is gone from the database and the log.")
@@ -293,8 +316,9 @@ def forget(
         )
     if elsewhere is not None:
         _forget_episode_elsewhere(elsewhere, other_scope, fact_text)
-    if purge_note is not None:
-        typer.echo(f"ingatan: {safe(purge_note, keep_newlines=True)}", err=True)
+    if purge_notes:
+        for note in dict.fromkeys(purge_notes):
+            typer.echo(f"ingatan: {safe(note, keep_newlines=True)}", err=True)
         raise typer.Exit(1)
 
 

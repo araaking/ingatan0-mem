@@ -23,6 +23,7 @@ from ingatan.facts._util import (
 )
 from ingatan.facts.create import (
     _find_withdrawn,  # pyright: ignore[reportPrivateUsage]
+    _same_slot_rows,  # pyright: ignore[reportPrivateUsage]
     create_fact,
     insert_proposal,
     next_review,
@@ -124,6 +125,30 @@ def supersede(ctx: Context, old_id: str, new_id: str) -> SupersedeResult:
     return _queue_change(ctx, old_conn, old_row, new_id, proposal, new_fact)
 
 
+def _promoted_sources(ctx: Context, source_id: str, dest_tier: str) -> list[str]:
+    """The facts a private fact is `derived_from` that may stay its sources once it is shared.
+
+    Promoting copies the fact into a shared tier, but its edges stay on the private original.
+    A source is kept when everyone who can read the promoted fact can read it too: a
+    `global` fact for any shared tier, a `business` fact only when the copy is a `business`
+    fact (a `global` fact is read in every business, so it never cites one business's
+    fact). A source that is private, closed, or not visible to the caller is left out.
+    """
+    rows = ctx.business.execute(
+        "SELECT dst_id FROM edges WHERE src_id = ? AND relation = 'derived_from' ORDER BY id",
+        (source_id,),
+    ).fetchall()
+    kept: list[str] = []
+    for r in rows:
+        found = find_fact(ctx, str(r["dst_id"]))
+        if found is None or is_closed(found[1]):
+            continue
+        tier = str(found[1]["tier"])
+        if tier == "global" or (tier == "business" and dest_tier == "business"):
+            kept.append(str(r["dst_id"]))
+    return kept
+
+
 def _promote_and_supersede(
     ctx: Context,
     old_conn: sqlite3.Connection,
@@ -161,12 +186,16 @@ def _promote_and_supersede(
         "review_after": payload.get("review_after") if payload["kind"] == "volatile" else None,
         "review_interval_days": payload.get("review_interval_days"),
         "source": source_meta,
+        # The slot and the basis are part of what the fact says: dropping them would let a
+        # promotion bypass the one-fact-per-slot check and hide that the fact is inferred.
+        "slot": payload.get("slot"),
+        "basis": str(payload.get("basis") or "stated"),
         "tier": str(old_row["tier"]),
         "agent": ctx.scope.agent,
         "similar": [],
     }
     now = now_iso()
-    with transaction(ctx.business), transaction(old_conn):
+    with transaction(ctx.business), transaction(old_conn), transaction(ctx.glob):
         # Read again under the write lock: another process may have closed either fact.
         old_row = reload_open(old_conn, str(old_row["id"]))
         reload_open(ctx.business, str(source_row["id"]))
@@ -186,7 +215,22 @@ def _promote_and_supersede(
                 f"Not promoted: this statement was {withdrawn_detail(tombstone)}. "
                 f"{old_row['id']} is left as it is. If it is true after all, tell the user."
             )
+        # Other open facts holding the slot get a conflict pair, as `remember` opens one
+        # (the fact being replaced is closed just below, so it is not one of them).
+        fields["similar"] = [
+            str(r["id"])
+            for r in _same_slot_rows(ctx, old_conn, str(old_row["tier"]), fields["slot"])
+            if r["id"] != old_row["id"]
+        ]
         promoted_id = create_fact(old_conn, ctx, fields, _write_audit=False)
+        # The edges to its sources stay on the private original; the copy gets the ones
+        # everybody who reads it can read too.
+        for dst_id in _promoted_sources(ctx, str(source_row["id"]), str(old_row["tier"])):
+            ctx.business.execute(
+                "INSERT OR IGNORE INTO edges (src_id, dst_id, relation, created_at) "
+                "VALUES (?, ?, 'derived_from', ?)",
+                (promoted_id, dst_id, now),
+            )
         if vec:
             embed_store.store_fact_embedding(
                 old_conn, promoted_id, text, ctx.scope.embeddings, vector=vec
@@ -199,7 +243,7 @@ def _promote_and_supersede(
             (now, promoted_id, old_row["id"]),
         )
         resolved = resolve_conflicts(ctx, old_row["id"], "supersede")
-        marked_derived, visible_derived = mark_derived_sources_changed(ctx, old_row["id"], now)
+        derived = mark_derived_sources_changed(ctx, old_row["id"], now)
         after_entry: dict[str, Any] = {
             "valid_to": now,
             "superseded_by": promoted_id,
@@ -207,8 +251,7 @@ def _promote_and_supersede(
             "affects": [promoted_id],
             "resolved_conflicts": resolved,
         }
-        if marked_derived:
-            after_entry["marked_derived"] = marked_derived
+        after_entry.update(derived.fields)
         audit.write(
             old_conn,
             agent=ctx.scope.agent,
@@ -226,10 +269,9 @@ def _promote_and_supersede(
         )
     if deferred and not vec:
         backfill.notify(ctx.scope)
+    derived_ids = derived.visible
     derived_note = (
-        f" Derived fact(s) marked 'check first': {', '.join(visible_derived)}."
-        if visible_derived
-        else ""
+        f" Derived fact(s) marked 'check first': {', '.join(derived_ids)}." if derived_ids else ""
     )
     return SupersedeResult(
         old_row["id"],
@@ -249,7 +291,7 @@ def _close_old(
     new_id: str,
 ) -> SupersedeResult:
     now = now_iso()
-    with transaction(ctx.business), transaction(conn):
+    with transaction(ctx.business), transaction(conn), transaction(ctx.glob):
         # Read again under the write lock: another process may have closed either fact since
         # `supersede` looked, and the log entry must hold what is replaced now.
         old = reload_open(conn, str(old["id"]))
@@ -260,14 +302,13 @@ def _close_old(
             (now, new_id, old["id"]),
         )
         resolved = resolve_conflicts(ctx, old["id"], "supersede")
-        marked_derived, visible_derived = mark_derived_sources_changed(ctx, old["id"], now)
+        derived = mark_derived_sources_changed(ctx, old["id"], now)
         after_entry: dict[str, Any] = {
             "valid_to": now,
             "superseded_by": new_id,
             "resolved_conflicts": resolved,
         }
-        if marked_derived:
-            after_entry["marked_derived"] = marked_derived
+        after_entry.update(derived.fields)
         audit.write(
             conn,
             agent=ctx.scope.agent,
@@ -283,10 +324,9 @@ def _close_old(
             },
             after=after_entry,
         )
+    derived_ids = derived.visible
     derived_note = (
-        f" Derived fact(s) marked 'check first': {', '.join(visible_derived)}."
-        if visible_derived
-        else ""
+        f" Derived fact(s) marked 'check first': {', '.join(derived_ids)}." if derived_ids else ""
     )
     return SupersedeResult(
         old["id"],
@@ -372,8 +412,26 @@ def _queue_change(
                     "source": payload["source"],
                     "origin_fact": new_id,  # lets forget find this copy of the text
                 }
+                if payload.get("slot"):
+                    content["slot"] = payload["slot"]
+                if payload.get("basis") and payload["basis"] != "stated":
+                    content["basis"] = payload["basis"]
+                # Approving makes these links for every source still visible and open then.
+                sources = _promoted_sources(ctx, new_id, str(old["tier"]))
+                if sources:
+                    content["links"] = [{"to": t, "relation": "derived_from"} for t in sources]
+                slot_mates = [
+                    str(r["id"])
+                    for r in _same_slot_rows(ctx, conn, str(old["tier"]), payload.get("slot"))
+                    if r["id"] != old_id
+                ]
                 proposal_id = insert_proposal(
-                    conn, ctx, tier=old["tier"], payload=content, similar=[], supersedes=old_id
+                    conn,
+                    ctx,
+                    tier=old["tier"],
+                    payload=content,
+                    similar=slot_mates,
+                    supersedes=old_id,
                 )
                 after = {"pending_proposal": proposal_id, "proposal_from_fact": new_id}
             else:

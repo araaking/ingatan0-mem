@@ -20,6 +20,7 @@ __all__ = [
     "CORRECTION_SIGNAL",
     "MAX_OFFER",
     "MAX_OFFERS_PER_EPISODE",
+    "MAX_PENDING_EPISODES",
     "REDACT_MARGIN",
     "RETENTION_DAYS",
     "SESSION_MAX",
@@ -48,6 +49,11 @@ REDACT_MARGIN = 512
 SESSION_MAX = 200
 RETENTION_DAYS = 30
 MAX_OFFER = 3
+# The most pending episodes one agent keeps. A loop that captures without end (the opt-in
+# `capture_episode` tool) must not fill the disk: past this, the oldest pending ones go.
+MAX_PENDING_EPISODES = 1000
+# Pruning goes this far below the cap, so a full store does not prune on every capture.
+PRUNE_SLACK = 50
 MAX_OFFERS_PER_EPISODE = 3
 
 ERROR_LOG_NAME = "capture-errors.log"
@@ -129,7 +135,12 @@ def _clean(text: str, limit: int = TRUNCATE_AT) -> str:
 
 
 def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | None = None) -> int:
-    """Store one turn for the calling agent and return its id. Raises on any failure."""
+    """Store one turn for the calling agent and return its id. Raises on any failure.
+
+    The agent keeps at most `MAX_PENDING_EPISODES` pending turns: when this one goes over
+    it, the oldest pending turns are deleted (a normal delete, with `secure_delete` on, and
+    the write-ahead log is checkpointed like `purge` does).
+    """
     stripped_user, user_had_blocks = strip_blocks(user_text)
     stripped_assistant, _ = strip_blocks(assistant_text)
     if user_had_blocks and not stripped_user.strip():
@@ -151,8 +162,30 @@ def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | 
                 signal,
             ),
         )
+        pruned = _prune_pending(ctx)
+    if pruned:
+        _checkpoint_once(ctx)
     assert cursor.lastrowid is not None
     return cursor.lastrowid
+
+
+def _prune_pending(ctx: Context) -> int:
+    """Delete the calling agent's oldest pending episodes beyond the cap. In a transaction."""
+    count = int(
+        ctx.business.execute(
+            "SELECT count(*) FROM episodes WHERE agent = ? AND status = 'pending'",
+            (ctx.scope.agent,),
+        ).fetchone()[0]
+    )
+    if count <= MAX_PENDING_EPISODES:
+        return 0
+    keep = max(MAX_PENDING_EPISODES - PRUNE_SLACK, 1)
+    return ctx.business.execute(
+        "DELETE FROM episodes WHERE id IN ("
+        "SELECT id FROM episodes WHERE agent = ? AND status = 'pending' "
+        "ORDER BY id ASC LIMIT ?)",
+        (ctx.scope.agent, count - keep),
+    ).rowcount
 
 
 def capture_turn(
@@ -341,8 +374,15 @@ def _checkpoint_once(ctx: Context) -> None:
     busy file), and it runs on the brief's path: one try, and a busy file is left for the
     next checkpoint.
     """
+    conn = ctx.business
+    # The connection waits for a busy file (`busy_timeout`); "one try" means not at all.
     with contextlib.suppress(sqlite3.Error):
-        ctx.business.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        previous = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        conn.execute("PRAGMA busy_timeout = 0")
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        finally:
+            conn.execute(f"PRAGMA busy_timeout = {previous}")
 
 
 # ---- forgetting one episode (the user, through the CLI) ------------------------------------

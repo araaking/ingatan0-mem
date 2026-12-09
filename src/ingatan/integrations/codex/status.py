@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ingatan.integrations.codex.install import _runs_ingatan_codex_hook, codex_home  # pyright: ignore[reportPrivateUsage]
+from ingatan.integrations.codex.install import (
+    _is_flat_ingatan_hook,  # pyright: ignore[reportPrivateUsage]
+    _runs_ingatan_codex_hook,  # pyright: ignore[reportPrivateUsage]
+    codex_home,
+)
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -39,7 +43,8 @@ def inspect_status(
     warnings: list[str] = []
 
     mcp_ok = False
-    hooks_enabled = False
+    # Codex enables hooks by default; only an explicit `false` turns them off.
+    hooks_enabled = True
     if toml_path.is_file():
         try:
             parsed = tomllib.loads(toml_path.read_text(encoding="utf-8"))
@@ -52,7 +57,10 @@ def inspect_status(
                 mcp_ok = isinstance(entry, dict) and bool(entry.get("command") or entry.get("url"))  # pyright: ignore[reportUnknownMemberType]
             features = parsed.get("features")
             if isinstance(features, dict):
-                hooks_enabled = features.get("hooks") is True  # pyright: ignore[reportUnknownMemberType]
+                hooks_enabled = (
+                    features.get("hooks") is not False  # pyright: ignore[reportUnknownMemberType]
+                    and features.get("codex_hooks") is not False  # pyright: ignore[reportUnknownMemberType]
+                )
 
     required = ("SessionStart", "UserPromptSubmit", "Stop")
     missing: list[str] = []
@@ -71,6 +79,14 @@ def inspect_status(
             else:
                 for event in required:
                     entries = hooks_obj.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+                    if isinstance(entries, list) and any(
+                        _is_flat_ingatan_hook(item)
+                        for item in entries  # pyright: ignore[reportUnknownVariableType]
+                    ):
+                        warnings.append(
+                            f"{hooks_path}: `{event}` uses the old flat hook shape; "
+                            "run `ingatan setup --client codex` to rewrite it."
+                        )
                     if not isinstance(entries, list) or not any(
                         _runs_ingatan_codex_hook(item)
                         for item in entries  # pyright: ignore[reportUnknownVariableType]
@@ -79,7 +95,7 @@ def inspect_status(
 
     hooks_ok = hooks_path.is_file() and not missing
     if hooks_ok and not hooks_enabled:
-        warnings.append("Codex [features] hooks = true is not set in config.toml.")
+        warnings.append("Codex hooks are turned off ([features] hooks = false) in config.toml.")
     return CodexStatus(
         mcp_configured=mcp_ok,
         hooks_enabled=hooks_enabled,

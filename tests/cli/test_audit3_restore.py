@@ -177,3 +177,40 @@ def test_backup_onto_an_existing_file_is_one_line_not_a_traceback(
     assert result.exit_code == 1
     assert result.stderr.startswith("ingatan: ")
     assert "Traceback" not in result.output
+
+
+def test_a_failed_multi_file_restore_names_what_was_restored_and_the_safety_copy(
+    invoke: Invoke, ingatan_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _remember(ingatan_home, BEFORE)
+    target = _backup(invoke, tmp_path)
+    real = db_backup.restore_database
+    calls: list[str] = []
+
+    def second_fails(src: Path, dst: Path) -> None:
+        calls.append(dst.name)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        real(src, dst)
+
+    monkeypatch.setattr(db_backup, "restore_database", second_fails)
+
+    result = invoke("restore", str(target), "--yes")
+
+    assert result.exit_code == 1
+    assert "disk full" in result.stderr
+    assert f"Already restored: {calls[0]}" in result.stderr
+    assert "pre-restore-" in result.stderr
+
+
+def test_restore_prompt_warns_about_forgotten_facts_and_revived_tokens(
+    invoke: Invoke, ingatan_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _remember(ingatan_home, BEFORE)
+    target = _backup(invoke, tmp_path)
+    monkeypatch.setattr("ingatan.cli.cmd_backup.is_interactive", lambda: True)
+
+    result = invoke("restore", str(target), "--with-config", input="n\n")
+
+    assert "forgotten after this backup" in result.output
+    assert "revoked" in result.output

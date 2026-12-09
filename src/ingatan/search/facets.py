@@ -24,8 +24,11 @@ _LEADING_BOILERPLATE_RE = re.compile(
     r")\b[:\s-]*",
     re.IGNORECASE,
 )
-_TRAILING_BOILERPLATE_RE = re.compile(
-    r"[\s?.,;:!]+(?:came\s+first|happened\s+first|yang\s+lebih\s+(?:dulu|duluan)|first)?[\s?.,;:!]*$",
+_TRAILING_SEPARATORS = " \t\r\n?.,;:!"
+# Applied to text whose whitespace is already collapsed and whose trailing separators are
+# already stripped, so each start position is O(1) and the scan is linear.
+_TRAILING_PHRASE_RE = re.compile(
+    r"(?<=[ ?.,;:!])(?:came first|happened first|yang lebih (?:dulu|duluan)|first)$",
     re.IGNORECASE,
 )
 
@@ -48,12 +51,20 @@ _CLAUSE_SEP_RE = re.compile(
 )
 
 
+def _strip_trailing_boilerplate(text: str) -> str:
+    text = text.rstrip(_TRAILING_SEPARATORS)
+    match = _TRAILING_PHRASE_RE.search(text)
+    if match:
+        text = text[: match.start()].rstrip(_TRAILING_SEPARATORS)
+    return text
+
+
 def _clean_fragment(raw: str) -> str:
-    text = raw.strip(" \t\r\n\"'()[]{}")
+    text = _SPACE_RE.sub(" ", raw).strip(" \"'()[]{}")
     for _ in range(3):
         prev = text
         text = _LEADING_BOILERPLATE_RE.sub("", text).strip()
-        text = _TRAILING_BOILERPLATE_RE.sub("", text).strip()
+        text = _strip_trailing_boilerplate(text).strip()
         if text == prev:
             break
     return _SPACE_RE.sub(" ", text).strip()
@@ -100,7 +111,7 @@ def extract_query_facets(query: str) -> list[str]:
     Returns an empty list for ordinary single-intent queries so single-topic noise
     gates and precision never degrade.
     """
-    text = (query or "").strip()
+    text = _SPACE_RE.sub(" ", query or "").strip()
     if len(text) < 5:
         return []
 
@@ -117,7 +128,8 @@ def extract_query_facets(query: str) -> list[str]:
                 return facets
 
     # 2. Explicit `vs` / `versus` / `compared to` / `dibanding` comparisons.
-    vs_parts = [_clean_fragment(p) for p in _VERSUS_SPLIT_RE.split(text)]
+    raw_parts = _VERSUS_SPLIT_RE.split(text)
+    vs_parts = [_clean_fragment(p) for p in raw_parts] if len(raw_parts) >= 2 else []
     if len(vs_parts) >= 2 and all(
         _is_meaningful_facet(p, allow_single_entity=True) for p in vs_parts
     ):

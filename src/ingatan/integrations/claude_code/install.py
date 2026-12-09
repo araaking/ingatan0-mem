@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -298,6 +299,25 @@ def _has_ingatan_hook(entries: Any) -> bool:
     return False
 
 
+def _user_level_events(settings_path: Path) -> set[str]:
+    """Events whose Ingatan hook is already in the user-level settings (for another file)."""
+    user_file = Path.home() / SETTINGS_FILE
+    try:
+        if user_file.resolve() == settings_path.resolve() or not user_file.is_file():
+            return set()
+        parsed = json.loads(user_file.read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        return set()
+    hooks = parsed.get("hooks") if isinstance(parsed, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+    if not isinstance(hooks, dict):
+        return set()
+    return {
+        event
+        for event in HOOK_ENTRIES
+        if _has_ingatan_hook(hooks.get(event))  # pyright: ignore[reportUnknownMemberType]
+    }
+
+
 def hooks_change(settings_path: Path) -> ConfigChange | None:
     """The change that adds Ingatan's three hooks to the Claude Code settings file.
 
@@ -324,7 +344,19 @@ def hooks_change(settings_path: Path) -> ConfigChange | None:
     if not isinstance(hooks, dict):
         raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
     changed = False
+    # An event the user-level file already runs would fire twice here (the brief injected
+    # twice, episodes offered twice), so it is left out of the project file.
+    covered = _user_level_events(settings_path)
+    if covered:
+        print(
+            f"ingatan: {Path.home() / SETTINGS_FILE} already runs the Ingatan hooks "
+            f"({', '.join(e for e in HOOK_ENTRIES if e in covered)}) for every project; "
+            f"adding them to {settings_path} would run them twice, so those were skipped.",
+            file=sys.stderr,
+        )
     for event, entry in HOOK_ENTRIES.items():
+        if event in covered:
+            continue
         current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
         if current is None:
             hooks[event] = [json.loads(json.dumps(entry))]

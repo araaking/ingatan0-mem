@@ -230,20 +230,42 @@ def _resolve_pairs(ctx: Context, fact_id: str, now: str) -> list[int]:
     return ids
 
 
-def _clear_derived_marks(ctx: Context, marked_ids: Any, stamp: Any) -> list[str]:
-    """Clear `sources_changed_at` on derived dependants stamped by the entry being undone."""
-    if not isinstance(marked_ids, list) or not stamp:
+def _hidden_dependants(ctx: Context, source_id: str, digests: Any) -> list[str]:
+    """The direct dependants of `source_id` whose `audit.digest_id` is in `digests`."""
+    if not isinstance(digests, list) or not digests:
         return []
+    wanted = {str(d) for d in digests}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+    rows = ctx.business.execute(
+        "SELECT DISTINCT src_id FROM edges WHERE dst_id = ? AND relation = 'derived_from'",
+        (source_id,),
+    ).fetchall()
+    return [str(r["src_id"]) for r in rows if audit.digest_id(str(r["src_id"])) in wanted]
+
+
+def _clear_derived_marks(ctx: Context, source_id: str, after: Any, stamp: Any) -> list[str]:
+    """Clear `sources_changed_at` on derived dependants stamped by the entry being undone.
+
+    `after` is the entry's `after` (or the part of it that names the marks): ids in
+    `marked_derived` are the ones the writer could see, and `marked_derived_hidden` holds
+    digests of the others, which are found again from the fact's `derived_from` edges.
+    """
+    if not isinstance(after, dict) or not stamp:
+        return []
+    listed: Any = after.get("marked_derived")  # pyright: ignore[reportUnknownMemberType]
+    marked_ids = [str(i) for i in listed] if isinstance(listed, list) else []  # pyright: ignore[reportUnknownVariableType]
+    hidden = _hidden_dependants(ctx, source_id, after.get("marked_derived_hidden"))  # pyright: ignore[reportUnknownMemberType]
     cleared: list[str] = []
-    for dep_id in marked_ids:
+    for dep_id in dict.fromkeys(marked_ids + hidden):
         for conn in ctx.connections():
             cur = conn.execute(
                 "UPDATE facts SET sources_changed_at = NULL "
                 "WHERE id = ? AND sources_changed_at = ?",
-                (str(dep_id), str(stamp)),
+                (dep_id, str(stamp)),
             )
             if cur.rowcount:
-                cleared.append(str(dep_id))
+                # Only an id the original entry already showed goes into the new entry.
+                if dep_id not in hidden:
+                    cleared.append(dep_id)
                 break
     return cleared
 
@@ -315,6 +337,7 @@ def _undo_approve(
 
     reopened: dict[str, Any] | None = None
     reopened_conflicts: list[int] = []
+    cleared_derived: list[str] = []
     closed = after.get("closed")
     if isinstance(closed, dict):
         target_id = str(closed["fact_id"])  # pyright: ignore[reportUnknownArgumentType]
@@ -339,6 +362,7 @@ def _undo_approve(
             )
             reopened = {"fact_id": target_id, **old}
             reopened_conflicts = _reopen_pairs(ctx, expected.get("resolved_conflicts"), "supersede")
+            cleared_derived = _clear_derived_marks(ctx, target_id, expected, expected["valid_to"])
 
     retire_only = bool(after.get("retire_only"))
     if not retire_only:
@@ -361,6 +385,8 @@ def _undo_approve(
         undo_after["valid_to"] = now
     if reopened_conflicts:
         undo_after["reopened_conflicts"] = reopened_conflicts
+    if cleared_derived:
+        undo_after["cleared_derived"] = cleared_derived
     if reopened is not None:
         undo_after["reopened"] = reopened
         undo_after["affects"] = [reopened["fact_id"]]
@@ -408,7 +434,7 @@ def _undo_supersede(
         (before.get("valid_to"), before.get("superseded_by"), pending_mark, row["id"]),
     )
     reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "supersede")
-    cleared_derived = _clear_derived_marks(ctx, after.get("marked_derived"), after.get("valid_to"))
+    cleared_derived = _clear_derived_marks(ctx, str(row["id"]), after, after.get("valid_to"))
     undo_before: dict[str, Any] = {
         "valid_to": row["valid_to"],
         "superseded_by": row["superseded_by"],
@@ -660,9 +686,7 @@ def _undo_retract(
         (before.get("valid_to"), mark, row["id"]),
     )
     reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "retract")
-    cleared_derived = _clear_derived_marks(
-        ctx, after.get("marked_derived"), after.get("retracted_at")
-    )
+    cleared_derived = _clear_derived_marks(ctx, str(row["id"]), after, after.get("retracted_at"))
     undo_before: dict[str, Any] = {
         "valid_to": row["valid_to"],
         "retracted_at": row["retracted_at"],

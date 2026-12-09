@@ -142,6 +142,7 @@ def _check_config(
             not require_business
             and find_config() is None
             and not (env.get("INGATAN_BUSINESS") or "").strip()
+            and exc.message.startswith("No business name is set")
         ):
             return (
                 Check(

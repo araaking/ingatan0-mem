@@ -35,6 +35,7 @@ from ingatan.scope import (
     Scope,
     data_home,
     is_loopback_host,
+    load_home_config,
     open_context,
     open_context_with_retry,
 )
@@ -53,6 +54,7 @@ MAX_BODY_BYTES = 1024 * 1024
 # uvicorn: at most this many connections at once (503 above it), and an idle keep-alive
 # connection is closed after this many seconds.
 HTTP_LIMIT_CONCURRENCY = 200
+HTTP_LIMIT_CONCURRENCY_ENV = "INGATAN_HTTP_LIMIT_CONCURRENCY"
 HTTP_KEEP_ALIVE_SECONDS = 5
 MAX_TOKEN_CHARS = 512
 
@@ -566,21 +568,27 @@ class HTTPApp:
             if not self._servers:
                 return
             active_pairs = self.tokens.active_scopes()
+            now = time.monotonic()
+            # Set first: a sweep that cannot tell the read-only flags must not run again on
+            # every request.
+            self._last_seen_sig = self.tokens.signature
+            self._last_evict_at = now
             try:
                 raw_active = self.tokens.active_scope_keys()
             except ConfigError:
-                return  # a broken config.toml says nothing about which tokens are live
-            active = {
-                _scope_key(b, a, ro or self.read_only)
-                for b, a, ro in raw_active
-                if (b, a) in active_pairs
-            }
-            now = time.monotonic()
-            self._last_seen_sig = self.tokens.signature
-            self._last_evict_at = now
+                # A broken config.toml hides the server-wide read-only flag, not which tokens
+                # are live: still close the scopes whose `(business, agent)` has no token.
+                active: set[ScopeKey] | None = None
+            else:
+                active = {
+                    _scope_key(b, a, ro or self.read_only)
+                    for b, a, ro in raw_active
+                    if (b, a) in active_pairs
+                }
             for key in list(self._servers):
                 server = self._servers[key]
-                if key not in active or (
+                revoked = key[:2] not in active_pairs if active is None else key not in active
+                if revoked or (
                     include_idle
                     and server.active_requests == 0
                     and (now - server.last_used) >= self.IDLE_TTL_SECONDS
@@ -613,6 +621,28 @@ class HTTPApp:
 def build_app(home: Path, *, read_only: bool = False) -> HTTPApp:
     """The ASGI app for the data folder `home`. Tokens are read from `home/tokens.json`."""
     return HTTPApp(home, read_only=read_only)
+
+
+def resolve_limit_concurrency(home: Path | None = None) -> int:
+    """Most simultaneous connections: `INGATAN_HTTP_LIMIT_CONCURRENCY`, else `[server]
+    http_limit_concurrency` in `<INGATAN_HOME>/config.toml`, else 200. A positive integer."""
+    raw: object = (os.environ.get(HTTP_LIMIT_CONCURRENCY_ENV) or "").strip()
+    label = HTTP_LIMIT_CONCURRENCY_ENV
+    if not raw:
+        section = load_home_config(home if home is not None else data_home()).get("server")
+        raw = section.get("http_limit_concurrency") if isinstance(section, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        label = "[server] http_limit_concurrency in config.toml"
+    if raw is None or raw == "":
+        return HTTP_LIMIT_CONCURRENCY
+    try:
+        if isinstance(raw, bool):
+            raise ValueError
+        value = int(raw)  # pyright: ignore[reportArgumentType]
+    except (TypeError, ValueError):
+        value = 0
+    if value < 1:
+        raise ConfigError(f"{label} must be a positive whole number of connections.")
+    return value
 
 
 def run_http(
@@ -658,7 +688,7 @@ def run_http(
         forwarded_allow_ips=allow_forwarded,
         # A bound on open connections and on how long an idle keep-alive one is held, so a
         # client that opens many and sends nothing cannot use up the process.
-        limit_concurrency=HTTP_LIMIT_CONCURRENCY,
+        limit_concurrency=resolve_limit_concurrency(home),
         timeout_keep_alive=HTTP_KEEP_ALIVE_SECONDS,
     )
     uvicorn.Server(config).run()

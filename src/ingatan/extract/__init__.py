@@ -104,6 +104,9 @@ class ExtractReport:
     unreachable: bool = False
     # Items that matched a retracted statement and were skipped (both read and dry-run).
     withdrawn: int = 0
+    # Items whose text already waits for approval as the caller's own proposal: nothing new
+    # was queued for them, and they are not counted in `proposed`.
+    already_pending: int = 0
 
 
 def _one_spelling(number: str) -> str:
@@ -348,6 +351,7 @@ class _ExtractState:
     known: int = 0
     linked: int = 0
     withdrawn: int = 0
+    already_pending: int = 0
     last_error: str = ""
     texts: list[str] = dataclasses.field(default_factory=list)
     seen: set[str] = dataclasses.field(default_factory=set)
@@ -426,6 +430,10 @@ def _process_extracted_item(
             )
         except IngatanError:
             state.rejected += 1
+            return False
+        if res.already_pending:
+            state.already_pending += 1  # the same text already waits: nothing new, no links
+            state.seen.add(key)
             return False
         if res.proposal_id is None:
             if res.fact_id is not None:
@@ -541,4 +549,5 @@ def extract_pending(
         left_out=state.left_out,
         unreachable=state.unreachable,
         withdrawn=state.withdrawn,
+        already_pending=state.already_pending,
     )

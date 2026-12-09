@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 from typing import Any
@@ -595,6 +596,35 @@ def preview_work(ctx: Context, *, token_budget: int = DEFAULT_CONSOLIDATE_BUDGET
     )[-1]
 
 
+def _hold_abandoned(
+    counts: dict[str, Any],
+    holds: dict[str, int],
+    cursor_seq: int,
+    cursor_seq_global: int,
+    carry: list[dict[str, Any]],
+) -> tuple[int, int, list[dict[str, Any]]]:
+    """Count an abandoned pass against the groups it showed (`holds`, changed in place).
+
+    After `MAX_ABANDONED_HOLDS` such passes the stuck pass counts as finished for the
+    cursor: it moves to what the pass saw, its carried groups go on, and `counts` gets
+    `released`. Returns the new `(cursor_seq, cursor_seq_global, carry)`.
+    """
+    keys = [str(gk) for gk in counts.get("group_keys") or []]
+    for gk in keys:
+        holds[gk] = holds.get(gk, 0) + 1
+    if any(holds.get(gk, 0) >= MAX_ABANDONED_HOLDS for gk in keys):
+        cursor_seq = max(cursor_seq, int(counts.get("seen_max_seq", cursor_seq)))
+        cursor_seq_global = max(
+            cursor_seq_global, int(counts.get("seen_max_seq_global", cursor_seq_global))
+        )
+        raw_carry = counts.get("carry")
+        carry = [c for c in raw_carry if isinstance(c, dict)] if raw_carry else []
+        counts["released"] = True
+        for gk in keys:
+            holds.pop(gk, None)
+    return cursor_seq, cursor_seq_global, carry
+
+
 def start_pass(
     ctx: Context, *, token_budget: int = DEFAULT_CONSOLIDATE_BUDGET
 ) -> ConsolidationWork:
@@ -618,25 +648,20 @@ def start_pass(
         ).fetchall()
         for prev in open_rows:
             prev_counts = json.loads(str(prev["counts"] or "{}"))
-            prev_keys = [str(gk) for gk in prev_counts.get("group_keys") or []]
-            for gk in prev_keys:
-                holds[gk] = holds.get(gk, 0) + 1
-            if any(holds.get(gk, 0) >= MAX_ABANDONED_HOLDS for gk in prev_keys):
-                # Treat the stuck pass as finished for the cursor; its carry goes on.
-                cursor_seq = max(cursor_seq, int(prev_counts.get("seen_max_seq", cursor_seq)))
-                cursor_seq_global = max(
-                    cursor_seq_global,
-                    int(prev_counts.get("seen_max_seq_global", cursor_seq_global)),
-                )
-                raw_carry = prev_counts.get("carry")
-                carry = [c for c in raw_carry if isinstance(c, dict)] if raw_carry else []
-                prev_counts["released"] = True
-                for gk in prev_keys:
-                    holds.pop(gk, None)
+            cursor_seq, cursor_seq_global, carry = _hold_abandoned(
+                prev_counts, holds, cursor_seq, cursor_seq_global, carry
+            )
             ctx.business.execute(
                 "UPDATE passes SET status = 'abandoned', finished_at = ?, counts = ?, "
-                "cursor_seq = ?, cursor_seq_global = ? WHERE id = ?",
-                (now, json.dumps(prev_counts), cursor_seq, cursor_seq_global, int(prev["id"])),
+                "cursor_seq = ?, cursor_seq_global = ?, holds = ? WHERE id = ?",
+                (
+                    now,
+                    json.dumps(prev_counts),
+                    cursor_seq,
+                    cursor_seq_global,
+                    json.dumps(holds),
+                    int(prev["id"]),
+                ),
             )
 
         conflicts, check_first, twins, corrections, groups, seen_biz, seen_glob = (
@@ -685,6 +710,8 @@ def start_pass(
             "seen_max_seq": seen_biz,
             "seen_max_seq_global": seen_glob,
             "group_keys": [g.key for g in kept_groups],
+            # The process that runs the pass: only its writes are tagged into it (`audit`).
+            "pid": os.getpid(),
             # Groups cut off by the budget: offered again by the next pass.
             "carry": [
                 {"k": g.key, "kind": g.kind, "ids": list(g.fact_ids)}
@@ -712,12 +739,43 @@ def start_pass(
 
 
 def abandon_pass(ctx: Context, pass_id: int) -> None:
-    """Mark an open pass abandoned without moving the cursor (a run that failed)."""
+    """Mark an open pass abandoned without moving the cursor (a run that failed).
+
+    Like the abandon of a pass that was never closed, it counts against the groups it
+    showed, so a group that makes every run fail (`--llm`) is released after
+    `MAX_ABANDONED_HOLDS` runs instead of being offered forever.
+    """
     with transaction(ctx.business):
-        ctx.business.execute(
-            "UPDATE passes SET status = 'abandoned', finished_at = ? "
+        row = ctx.business.execute(
+            "SELECT id, counts, cursor_seq, cursor_seq_global, holds FROM passes "
             "WHERE id = ? AND agent = ? AND status = 'open'",
-            (now_iso(), int(pass_id), ctx.scope.agent),
+            (int(pass_id), ctx.scope.agent),
+        ).fetchone()
+        if row is None:
+            return
+        counts = json.loads(str(row["counts"] or "{}"))
+        holds_raw = json.loads(str(row["holds"] or "{}"))
+        holds = (
+            {str(k): int(v) for k, v in holds_raw.items()} if isinstance(holds_raw, dict) else {}
+        )
+        cursor_seq, cursor_seq_global, _ = _hold_abandoned(
+            counts,
+            holds,
+            int(row["cursor_seq"]),
+            int(row["cursor_seq_global"]),
+            _pass_state(ctx).carry,
+        )
+        ctx.business.execute(
+            "UPDATE passes SET status = 'abandoned', finished_at = ?, counts = ?, "
+            "cursor_seq = ?, cursor_seq_global = ?, holds = ? WHERE id = ?",
+            (
+                now_iso(),
+                json.dumps(counts),
+                cursor_seq,
+                cursor_seq_global,
+                json.dumps(holds),
+                int(pass_id),
+            ),
         )
 
 

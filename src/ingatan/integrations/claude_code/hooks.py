@@ -449,33 +449,36 @@ def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
         if prompt_id and path == paths[0]:
             _drop_older_prompts(path, claimed)
         break
-    user_text = ""
-    if claimed is not None:
-        try:
+    # The claimed file lives until the capture is done (see CLAIMED_SUFFIX): a Stop that dies
+    # meanwhile leaves it for the prune instead of losing the prompt unseen.
+    try:
+        user_text = ""
+        if claimed is not None:
             with contextlib.suppress(OSError):
                 os.utime(claimed)  # the file kept the prompt's age: restart it for the prune
             pending = json.loads(claimed.read_text(encoding="utf-8"))
             user_text = _text(pending.get("prompt")) if isinstance(pending, dict) else ""  # pyright: ignore[reportUnknownMemberType]
-        finally:
+        elif harness == "antigravity" and norm.prompt.strip():
+            stripped, _ = strip_blocks(norm.prompt)
+            user_text = redact(stripped[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[
+                : episodes.TRUNCATE_AT
+            ]
+        if not user_text.strip():
+            return format_hook_output(harness, "stop", None)
+        reply = norm.last_assistant_message
+        if not reply.strip() and norm.transcript_path:
+            if harness == "claude-code":
+                reply = _last_assistant_text(norm.transcript_path)
+            else:
+                reply = read_transcript_assistant_delta(
+                    scope, norm.transcript_path
+                ) or _last_assistant_text(norm.transcript_path)
+        # `capture` redacts and truncates, logs its own failures and never raises.
+        episodes.capture(scope, user_text, reply, session=session_id)
+    finally:
+        if claimed is not None:
             with contextlib.suppress(OSError):
                 claimed.unlink()
-    elif harness == "antigravity" and norm.prompt.strip():
-        stripped, _ = strip_blocks(norm.prompt)
-        user_text = redact(stripped[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[
-            : episodes.TRUNCATE_AT
-        ]
-    if not user_text.strip():
-        return format_hook_output(harness, "stop", None)
-    reply = norm.last_assistant_message
-    if not reply.strip() and norm.transcript_path:
-        if harness == "claude-code":
-            reply = _last_assistant_text(norm.transcript_path)
-        else:
-            reply = read_transcript_assistant_delta(
-                scope, norm.transcript_path
-            ) or _last_assistant_text(norm.transcript_path)
-    # `capture` redacts and truncates, logs its own failures and never raises.
-    episodes.capture(scope, user_text, reply, session=session_id)
     return format_hook_output(harness, "stop", None)
 
 
@@ -593,9 +596,11 @@ def run(event: str, *, harness: str = "claude-code", agent: str | None = None) -
     output: str | None = None
     home: Path | None = None
     norm_harness = harness.strip().casefold() or "claude-code"
+    name = event.strip().lower()
+    canonical = EVENT_ALIASES.get(name, name)
+    # What the harness expects when there is nothing to say (antigravity wants "{}").
+    noop = format_hook_output(norm_harness, canonical, None)
     try:
-        name = event.strip().lower()
-        canonical = EVENT_ALIASES.get(name, name)
         handler = EVENTS.get(canonical)
         if handler is None:
             # Exit 0 all the same (a hook must not break the session), but leave a trace:
@@ -605,24 +610,27 @@ def run(event: str, *, harness: str = "claude-code", agent: str | None = None) -
                 ValueError(f"unknown hook event {event!r}; use one of {', '.join(EVENTS)}"),
                 "hook",
             )
-            return 0
-        payload = _read_payload()
-        if agent is None:
-            scope = _scope(payload)
         else:
-            import inspect
+            payload = _read_payload()
+            if agent is None:
+                scope = _scope(payload)
+            else:
+                import inspect
 
-            sig = inspect.signature(_scope)
-            scope = _scope(payload, agent=agent) if "agent" in sig.parameters else _scope(payload)
-        if scope is None:
-            return 0
-        home = scope.home
-        # Anything a library prints by accident must not reach the harness stdout.
-        with contextlib.redirect_stdout(io.StringIO()):
-            output = _call_handler(handler, payload, scope, norm_harness)
+                sig = inspect.signature(_scope)
+                scope = (
+                    _scope(payload, agent=agent) if "agent" in sig.parameters else _scope(payload)
+                )
+            if scope is None:
+                output = noop
+            else:
+                home = scope.home
+                # Anything a library prints by accident must not reach the harness stdout.
+                with contextlib.redirect_stdout(io.StringIO()):
+                    output = _call_handler(handler, payload, scope, norm_harness)
     except Exception as exc:
         _log_failure(home, exc, event)
-        output = None
+        output = noop
     if output:
         try:
             with contextlib.suppress(Exception):

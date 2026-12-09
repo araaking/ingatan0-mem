@@ -64,6 +64,11 @@ def _runs_ingatan_codex_hook(entry: Any) -> bool:
     return False
 
 
+def _is_flat_ingatan_hook(entry: Any) -> bool:
+    """A handler placed directly in the event array (the pre-nested shape) that is ours."""
+    return isinstance(entry, dict) and "hooks" not in entry and _runs_ingatan_codex_hook(entry)
+
+
 def config_toml_change(
     home_dir: Path | None = None,
     *,
@@ -141,13 +146,20 @@ def hooks_json_change(
         for event, entry in desired.items():
             current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
             if current is None:
-                hooks[event] = [entry]
+                hooks[event] = [{"hooks": [entry]}]
                 changed = True
             elif not isinstance(current, list):
                 raise ConfigError(f"`hooks.{event}` in {path} is not a list. {BY_HAND_HOOKS}")
             elif not any(_runs_ingatan_codex_hook(item) for item in current):  # pyright: ignore[reportUnknownVariableType]
-                current.append(entry)  # pyright: ignore[reportUnknownMemberType]
+                current.append({"hooks": [entry]})  # pyright: ignore[reportUnknownMemberType]
                 changed = True
+            else:
+                # Older installs wrote the handler flat in the event array; Codex documents
+                # `[{"matcher"?, "hooks": [handler]}]`, so wrap only Ingatan's own flat ones.
+                for index, item in enumerate(current):  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
+                    if _is_flat_ingatan_hook(item):
+                        current[index] = {"hooks": [item]}  # pyright: ignore[reportUnknownMemberType]
+                        changed = True
         return changed
 
     return merge_json_file(

@@ -238,6 +238,8 @@ token_budget = 1000
 
 `.ingatan.toml` proyek hanya boleh **memperketat**, karena repo hasil clone belum tentu tepercaya. Pengaturan yang bisa mengirim teks keluar mesin atau melonggarkan pengamanan hanya dibaca dari `<INGATAN_HOME>/config.toml` (bawaan `~/.ingatan/config.toml`) dan variabel lingkungan: penyedia embedding jarak jauh (`ollama`, `openai`, `gemini`), `model_dir`, penyedia `[llm]`, `api_base` dan `api_key_env`, serta `[hooks].inject_recall` (berkas proyek boleh mematikannya, tetapi tidak bisa menyalakannya). Berkas proyek boleh memilih `provider = "none"` atau `"local"`, boleh menyalakan `require_approval` tetapi tidak bisa mematikannya bila config home menyalakannya, dan `allowed_businesses` di sana hanya mempersempit daftar di config home. Pengaturan yang diabaikan dilaporkan di stderr beserta tempat yang benar.
 
+Bisnis atau agent yang dipilih `.ingatan.toml` proyek baru dipakai setelah dikonfirmasi sekali dari terminal: jalankan `ingatan status` (atau `ingatan init`) di folder itu. Hook dan server MCP stdio tidak pernah mengonfirmasinya sendiri; mereka menolak berkas yang belum dikonfirmasi dengan pesan yang menyebut perintah itu.
+
 | Variabel lingkungan | Fungsi |
 |---|---|
 | `INGATAN_BUSINESS` | Menimpa `business` dari berkas konfigurasi |
@@ -765,6 +767,8 @@ token_budget = 1000
 
 A project `.ingatan.toml` can only **tighten** settings, because a cloned repository is not necessarily trusted. Settings that can send text off the machine or loosen a safeguard are read only from `<INGATAN_HOME>/config.toml` (default `~/.ingatan/config.toml`) and environment variables: a remote embedding provider (`ollama`, `openai`, `gemini`), `model_dir`, the `[llm]` provider, `api_base` and `api_key_env`, and `[hooks].inject_recall` (a project file may turn it off, never on). The project file may choose `provider = "none"` or `"local"`, may turn `require_approval` on but not off when the home config turned it on, and its `allowed_businesses` only narrows the home list. Anything set aside is reported on stderr, with where to put it instead.
 
+The business or agent a project `.ingatan.toml` chooses is used only after it is confirmed once from a terminal: run `ingatan status` (or `ingatan init`) in that folder. Hooks and the stdio MCP server never confirm it themselves; they refuse an unconfirmed file with a message naming that command.
+
 | Environment variable | Purpose |
 |---|---|
 | `INGATAN_BUSINESS` | Overrides `business` from the config file |
@@ -930,7 +934,7 @@ The current eval contains 83 scenarios in Indonesian (76 pattern-based + 7 anony
 |---|---|---|---|
 | Scenarios | 83: 80 pass, 2 xfail, 1 skipped | 79: 77 pass, 2 xfail | none |
 | recall@5 | 97.7% over 87 checks (100% outside `paraphrase`) | 98.8% over 85 checks | over 80% |
-| hit@1 / MRR@10 | 90.8% / 0.858 over 87 checks | 92.9% / 0.873 over 85 checks | higher is better |
+| hit@1 / MRR@10 | 92.0% / 0.863 over 87 checks | 92.9% / 0.873 over 85 checks | higher is better |
 | Stale rate | 0.0% over 116 recall checks | 0.0% over 113 recall checks | under 5% |
 | Leak rate | 0.0% (0 of 188 results) | 0.0% (0 of 195 results) | 0 |
 | Tokens per brief | mean 83, max 256 over 24 briefs | mean 83, max 256 over 24 briefs | about 1,000 |

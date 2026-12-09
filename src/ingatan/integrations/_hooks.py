@@ -200,6 +200,13 @@ def _flatten_content(content: Any) -> str:
     return "\n".join(parts)
 
 
+def _is_complete_json_object(data: bytes) -> bool:
+    try:
+        return isinstance(json.loads(data.decode("utf-8")), dict)
+    except ValueError:
+        return False
+
+
 def read_transcript_assistant_delta(scope: Scope, transcript_path: str) -> str:
     """Incrementally read new lines from `transcript_path` and return the latest assistant reply.
 
@@ -233,13 +240,17 @@ def read_transcript_assistant_delta(scope: Scope, transcript_path: str) -> str:
         return ""
 
     last_nl = data.rfind(b"\n")
-    if last_nl == -1:
-        # Process complete lines only if the file doesn't end in newline yet, unless it's small.
+    if last_nl != -1:
+        slice_bytes = data[: last_nl + 1]
+        consumed = last_nl + 1
+    elif len(data) >= _MAX_CURSOR_READ_BYTES or _is_complete_json_object(data):
+        # No newline yet: only take the bytes if they are a whole object (or hopelessly long).
         slice_bytes = data
         consumed = len(data)
     else:
-        slice_bytes = data[: last_nl + 1]
-        consumed = last_nl + 1
+        # Half-flushed line: leave it for the next call.
+        slice_bytes = b""
+        consumed = 0
 
     latest_reply = ""
     for line in slice_bytes.splitlines():
