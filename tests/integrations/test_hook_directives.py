@@ -204,6 +204,70 @@ def test_require_approval_queues_a_proposal_and_saves_no_fact(
     assert "already waiting" in context_of(out_again)
 
 
+def test_rule_style_directive_is_stored_in_category_rule(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    project: Path,
+    ingatan_home: Path,
+) -> None:
+    prompt = "From now on reply to Budi in Indonesian."
+    payload = {"session_id": SESSION, "cwd": str(project), "prompt": prompt}
+    out = run_hook(monkeypatch, capsys, "user-prompt", payload)
+    [row] = fact_rows(ingatan_home)
+    assert row["text"] == "From now on reply to Budi in Indonesian"
+    assert (row["category"], row["tier"]) == ("rule", "business")
+    assert f"business fact ({row['id']})" in context_of(out)
+
+
+def test_remember_style_directive_keeps_category_fact(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    project: Path,
+    ingatan_home: Path,
+) -> None:
+    payload = {"session_id": SESSION, "cwd": str(project), "prompt": DIRECTIVE}
+    run_hook(monkeypatch, capsys, "user-prompt", payload)
+    [row] = fact_rows(ingatan_home)
+    assert row["category"] == "fact"
+
+
+def test_tentative_directive_is_queued_even_without_require_approval(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    project: Path,
+    ingatan_home: Path,
+) -> None:
+    prompt = "always use sync_report.py for the weekly report"
+    payload = {"session_id": SESSION, "cwd": str(project), "prompt": prompt}
+    out = run_hook(monkeypatch, capsys, "user-prompt", payload)
+    assert fact_rows(ingatan_home) == []
+    [proposal] = proposal_rows(ingatan_home)
+    assert proposal["status"] == "pending" and proposal["tier"] == "business"
+    assert (
+        json.loads(proposal["payload"])["text"] == "Always use sync_report.py for the weekly report"
+    )
+    assert f"ingatan proposals approve {proposal['id']}" in context_of(out)
+    assert not (ingatan_home / hooks.ERROR_LOG_NAME).exists()
+
+
+def test_polite_rule_is_saved_directly_without_require_approval(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    project: Path,
+    ingatan_home: Path,
+) -> None:
+    payload = {
+        "session_id": SESSION,
+        "cwd": str(project),
+        "prompt": "please always answer in English",
+    }
+    out = run_hook(monkeypatch, capsys, "user-prompt", payload)
+    [row] = fact_rows(ingatan_home)
+    assert (row["text"], row["category"]) == ("Always answer in English", "rule")
+    assert proposal_rows(ingatan_home) == []
+    assert "ingatan undo " in context_of(out)
+
+
 def test_a_secret_is_never_saved(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

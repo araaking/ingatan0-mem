@@ -42,6 +42,8 @@ TRIVIAL = [
     "how does it work?",
     "kenapa begitu",
     "bisa dibantu",
+    "Is the staging db the one we should migrate first",
+    "boleh tanya?",
 ]
 WORTH_KEEPING = [
     "Remember that the shop closes on Sundays",
@@ -64,6 +66,16 @@ WORTH_KEEPING = [
     "No, I meant the other supplier",
     "Toko-a mengantar gula pasir tiap Senin dan memakai kurir lokal.",
     "x" * (admission.LONG_CHARS + 1),
+    "Do not use npm in this repo, use pnpm instead",
+    "Di proyek ini deploy lewat Vercel, bukan Netlify",
+    "bisa pakai JNE atau SiCepat untuk toko-a",
+    "Don't deploy toko-a on Fridays",
+    "Don’t deploy toko-a on Fridays",
+    "kita wajib backup sebelum migrasi",
+    (
+        "Database toko-a sudah saya pindah ke Postgres minggu lalu, "
+        "tolong cek konfigurasinya sudah benar?"
+    ),
 ]
 
 
