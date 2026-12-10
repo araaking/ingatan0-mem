@@ -18,6 +18,24 @@ is a question, longer than `MAX_DIRECTIVE_CHARS`, more than one line, leaves few
 `MIN_WORDS` words after the trigger, or mentions forgetting anything (`FORGET_PHRASES`):
 `forget` on shared tiers is the user's CLI command only. `jangan lupa` ("don't forget") is
 not a trigger: it is usually a reminder for the session at hand.
+
+A question is a trailing `?`, a question phrase (`QUESTION_PHRASES`), or a question or
+request word anywhere in the prompt (`QUESTION_WORDS`: "why", "kenapa", "can you", "bisa
+gak", ...), because people often type a question without the `?`.
+
+A frequency word opens a rule only when it states what to do (`TENTATIVE_TRIGGERS`:
+"always", "never", "selalu", "jangan pernah"). It is not a rule when the next word describes
+what happens (`STATE_WORDS`: "selalu error", "never seen") or, for "always"/"never", is an
+English "-ing" word ("always getting a timeout"). Such a rule is `tentative` unless it is
+asked for with `tolong`/`please`: "always use X" may be a passing remark, so the hook queues
+it for approval instead of saving it. "from now on", "mulai sekarang", "mulai hari ini" and
+every remember-style trigger are never tentative.
+
+`catat` is also "write this down in a file" (`tolong catat hasil rapat ke notes.md`). For
+the `catat` triggers only, a text that names where to write (`CATAT_DESTINATION_RE`: `ke`,
+`di`, `dalam` or `pada` followed by file, sheet, dokumen, notes, or a name that ends in a
+known document or code extension such as `laporan.xlsx` or `notes.md`; a domain like
+`toko-a.com` is not one) is a task, not something to remember, and is ignored.
 """
 
 from __future__ import annotations
@@ -32,8 +50,11 @@ __all__ = [
     "MIN_WORDS",
     "NOT_RULE_PHRASES",
     "QUESTION_PHRASES",
+    "QUESTION_WORDS",
     "REMEMBER_TRIGGERS",
     "RULE_TRIGGERS",
+    "STATE_WORDS",
+    "TENTATIVE_TRIGGERS",
     "Directive",
     "detect_directive",
 ]
@@ -66,6 +87,33 @@ RULE_TRIGGERS: tuple[str, ...] = (
     "selalu ",
     "jangan pernah ",
 )
+# Frequency words: a subset of RULE_TRIGGERS. They also open complaints and remarks ("selalu
+# error ...", "never seen ..."), so a rule they open is `tentative` unless asked for politely.
+TENTATIVE_TRIGGERS: tuple[str, ...] = ("always ", "never ", "selalu ", "jangan pernah ")
+# After a tentative trigger, the first word being one of these means the sentence says what
+# happens, not what to do. English "-ing" words after "always"/"never" count too.
+STATE_WORDS: tuple[str, ...] = (
+    # Indonesian
+    "error",
+    "gagal",
+    "muncul",
+    "crash",
+    "kena",
+    "lemot",
+    "lambat",
+    "kepikiran",
+    "begini",
+    "begitu",
+    "gini",
+    "gitu",
+    # English
+    "been",
+    "seen",
+    "had",
+    "got",
+    "gotten",
+    "heard",
+)
 # A rule trigger followed by one of these is not a rule ("never mind, ...").
 NOT_RULE_PHRASES: tuple[str, ...] = ("never mind",)
 # Asking whether something is remembered is not an instruction to remember it.
@@ -78,12 +126,45 @@ QUESTION_PHRASES: tuple[str, ...] = (
     "do you remember",
     "remember when",
 )
+# A question or a request, even without a "?", when found anywhere in the prompt.
+QUESTION_WORDS: tuple[str, ...] = (
+    # English
+    "why",
+    "how come",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+    # Indonesian
+    "kenapa",
+    "mengapa",
+    "gimana",
+    "bagaimana",
+    "apakah",
+    "kok",
+    "bisakah",
+    "bisa gak",
+    "bisa nggak",
+    "bisa ga",
+)
 # Never acted on, anywhere in the prompt: forgetting is the user's CLI command only.
 FORGET_PHRASES: tuple[str, ...] = ("lupakan", "hapus memori", "forget")
 # Politeness or filler words skipped before the trigger is looked for.
 FILLER_PREFIXES: tuple[str, ...] = ("tolong", "please", "btw", "eh")
 # Words that join a remember-style trigger to its text ("remember that ...", "ingat ya, ...").
 _CONNECTORS: tuple[str, ...] = ("that", "bahwa", "ya", "yah")
+
+# Triggers that, with `catat`, may mean "write this in a file" rather than "remember this".
+_CATAT_TRIGGERS = ("catat:", "catat bahwa", "tolong catat")
+# Where a `catat` text says to write: "ke notes.md", "di sheet", "dalam dokumen proyek".
+CATAT_DESTINATION_RE = re.compile(
+    r"(?<!\w)(?:ke|di|dalam|pada)\s+(?:"
+    r"(?:file|berkas|sheet|spreadsheet|dokumen|doc|docs|note|notes|catatan|readme|changelog|todo)(?!\w)"
+    r"|\S*\.(?:md|txt|csv|tsv|json|toml|yaml|yml|xlsx|xls|docx|doc|pdf|pptx|ppt|log|ini|cfg"
+    r"|py|ts|js|html|sql)(?!\w)"
+    r")",
+    re.IGNORECASE,
+)
 
 MAX_DIRECTIVE_CHARS = 280
 MIN_WORDS = 3
@@ -98,6 +179,8 @@ class Directive:
     text: str
     style: str  # "remember" or "rule"
     trigger: str  # the trigger as listed in REMEMBER_TRIGGERS / RULE_TRIGGERS
+    # A bare frequency rule ("always use X") that was not asked for with tolong/please.
+    tentative: bool = False
 
 
 def _phrase_pattern(phrase: str) -> str:
@@ -132,6 +215,17 @@ _NOT_RULE_RE = re.compile(
     r"\A(?:" + "|".join(_phrase_pattern(p) for p in NOT_RULE_PHRASES) + ")", re.IGNORECASE
 )
 _QUESTION_RE = _compile_any(QUESTION_PHRASES)
+_QUESTION_WORDS_RE = _compile_any(QUESTION_WORDS)
+_STATE_WORDS = frozenset(STATE_WORDS)
+_ING_RE = re.compile(r"[a-z]+ing\Z")
+# Base-form verbs that end in "ing": "always bring ..." is an instruction, not a state.
+_ING_VERBS = frozenset(
+    {"bring", "sing", "ring", "sting", "swing", "spring", "string", "cling", "fling", "wring"}
+    | {"ping", "sling"}
+)
+_FIRST_WORD_RE = re.compile(r"\w+")
+# "tolong"/"please" before the trigger: the user is asking, so the rule is not tentative.
+_REQUEST_FILLERS = ("tolong", "please")
 # A forget phrase also matches its longer forms ("forgetting", "lupakanlah", "hapus memorinya").
 _FORGET_RE = re.compile(
     "|".join(r"(?<!\w)" + r"\s+".join(map(re.escape, p.split())) for p in FORGET_PHRASES),
@@ -177,32 +271,52 @@ def _strip_leading_connectors(text: str) -> str:
     return current
 
 
-def _candidates(text: str) -> list[str]:
-    """`text`, then `text` with up to `_MAX_FILLERS` leading filler words removed."""
-    found = [text]
+def _candidates(text: str) -> list[tuple[str, bool]]:
+    """`text`, then `text` with up to `_MAX_FILLERS` leading filler words removed. Each comes
+    with whether a request filler (`tolong`/`please`) was among the words removed."""
+    found = [(text, False)]
     current = text
+    requested = False
     for _ in range(_MAX_FILLERS):
         match = _FILLER_RE.match(current)
         if match is None:
             break
+        if match.group().strip(" \t,.!:;-").casefold() in _REQUEST_FILLERS:
+            requested = True
         current = current[match.end() :]
-        found.append(current)
+        found.append((current, requested))
     return found
 
 
 def _is_excluded(text: str) -> bool:
-    if text.endswith("?") or _QUESTION_RE.search(text):
+    if text.endswith("?") or _QUESTION_RE.search(text) or _QUESTION_WORDS_RE.search(text):
         return True
     return _FORGET_RE.search(text) is not None
 
 
-def _match(candidate: str) -> Directive | None:
+def _describes_state(trigger: str, after_trigger: str) -> bool:
+    """Whether the sentence after a frequency word says what happens ("selalu error",
+    "always getting a timeout") rather than what to do."""
+    first = _FIRST_WORD_RE.match(after_trigger.lstrip())
+    if first is None:
+        return False
+    word = first.group().casefold()
+    if word in _STATE_WORDS:
+        return True
+    if word in _ING_VERBS:
+        return False
+    return trigger.strip() in ("always", "never") and _ING_RE.match(word) is not None
+
+
+def _match(candidate: str, requested: bool) -> Directive | None:
     for trigger, pattern in _REMEMBER_RES:
         match = pattern.match(candidate)
         if match is None:
             continue
         rest = _strip_trailing_filler(_strip_leading_connectors(candidate[match.end() :]))
         if _word_count(rest) < MIN_WORDS:
+            return None
+        if trigger in _CATAT_TRIGGERS and CATAT_DESTINATION_RE.search(rest):
             return None
         return Directive(text=rest, style="remember", trigger=trigger)
     if _NOT_RULE_RE.match(candidate):
@@ -214,7 +328,15 @@ def _match(candidate: str) -> Directive | None:
         sentence = _strip_trailing_filler(candidate)
         if _word_count(sentence[match.end() :]) < MIN_WORDS:
             return None
-        return Directive(text=sentence[:1].upper() + sentence[1:], style="rule", trigger=trigger)
+        tentative = trigger in TENTATIVE_TRIGGERS
+        if tentative and _describes_state(trigger, sentence[match.end() :]):
+            return None
+        return Directive(
+            text=sentence[:1].upper() + sentence[1:],
+            style="rule",
+            trigger=trigger,
+            tentative=tentative and not requested,
+        )
     return None
 
 
@@ -231,8 +353,8 @@ def detect_directive(prompt: str) -> Directive | None:
     text = " ".join(stripped.split())
     if _is_excluded(text):
         return None
-    for candidate in _candidates(text):
-        found = _match(candidate)
+    for candidate, requested in _candidates(text):
+        found = _match(candidate, requested)
         if found is not None:
             return found
     return None

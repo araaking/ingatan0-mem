@@ -98,6 +98,20 @@ NEGATIVE = [
     "Always-on display is required for the kiosk",
     "Can you add a test for the always flag in the parser",
     "fix the bug, then remember: tests must pass",
+    # complaints and remarks after a frequency word, questions without "?"
+    "selalu error pas jalanin test di folder ini",
+    "selalu gagal build-nya kenapa ya",
+    "always getting a timeout when I run the evals",
+    "never seen this error before, can you check",
+    "jangan pernah kepikiran sih bakal secepat ini",
+    "why does the build always fail on toko-a",
+    "gimana caranya selalu pakai rupiah di laporan",
+    # "catat" naming where to write is a task
+    "tolong catat hasil meeting tadi ke notes.md",
+    "catat: harga kopi toko-a di sheet",
+    "tolong catat ringkasan rapat ke dokumen proyekku",
+    "catat bahwa laporan mingguan ditulis di laporan.xlsx",
+    "tolong catat ringkasannya di laporan.xlsx",
     # too few words after the trigger
     "remember: ok",
     "always reply",
@@ -129,6 +143,87 @@ def test_blank_lines_around_a_single_line_are_fine() -> None:
     found = detect_directive("\n\n  remember: toko-a closes at 16:00 on Saturdays  \n\n")
     assert found is not None
     assert found.text == "toko-a closes at 16:00 on Saturdays"
+
+
+@pytest.mark.parametrize(
+    ("prompt", "tentative"),
+    [
+        ("always use sync_report.py for the weekly report", True),
+        ("selalu cek stok sebelum konfirmasi pesanan", True),
+        ("btw always use sync_report.py for the weekly report", True),
+        ("eh selalu cek stok sebelum konfirmasi pesanan", True),
+        ("jangan pernah kirim paket tanpa resi", True),
+        ("always bring the delivery receipt to toko-a", True),
+        ("never ping Budi after 21:00 on weekdays", True),
+        ("Never ship to toko-b on Sundays!", True),
+        ("please always answer in English", False),
+        ("tolong selalu cek stok sebelum kirim", False),
+        ("btw please always answer in English", False),
+        ("From now on reply to Budi in Indonesian.", False),
+        ("mulai sekarang semua harga pakai rupiah ya", False),
+        ("mulai hari ini laporan stok dikirim jam 9", False),
+        ("remember: toko-a ships with JNE on weekdays", False),
+        ("tolong catat harga teh Rp 12.000, ok", False),
+        ("Ingat ya, harga kopi naik jadi Rp 18.000 ya", False),
+    ],
+)
+def test_tentative_marks_a_bare_frequency_rule(prompt: str, tentative: bool) -> None:
+    found = detect_directive(prompt)
+    assert found is not None, prompt
+    assert found.tentative is tentative
+
+
+def test_ingat_is_not_catat_family_so_a_destination_does_not_exclude_it() -> None:
+    found = detect_directive("ingat bahwa laporan toko-a ada di sheet mingguan")
+    assert found is not None
+    assert found.text == "laporan toko-a ada di sheet mingguan"
+    assert found.style == "remember"
+
+
+def test_ing_base_verbs_are_rules_but_ing_states_are_not() -> None:
+    for prompt in (
+        "always bring the delivery receipt to toko-a",
+        "never ping Budi after 21:00 on weekdays",
+    ):
+        found = detect_directive(prompt)
+        assert found is not None and found.style == "rule"
+    assert detect_directive("always getting a timeout when I run the evals") is None
+
+
+def test_catat_with_a_domain_is_still_a_fact() -> None:
+    found = detect_directive("catat: domain toko-a pindah ke toko-a.com")
+    assert found is not None
+    assert (found.style, found.text) == ("remember", "domain toko-a pindah ke toko-a.com")
+
+
+def test_catat_without_a_destination_is_still_recognised() -> None:
+    found = detect_directive("catat: harga kopi toko-a ke Bandung Rp 18.000")
+    assert found is not None and found.text == "harga kopi toko-a ke Bandung Rp 18.000"
+
+
+def test_question_state_and_tentative_lists_have_the_documented_entries() -> None:
+    assert {"why", "how come", "can you", "could you", "would you", "will you"} <= set(
+        directives.QUESTION_WORDS
+    )
+    assert {
+        "kenapa",
+        "mengapa",
+        "gimana",
+        "bagaimana",
+        "apakah",
+        "kok",
+        "bisakah",
+        "bisa gak",
+        "bisa nggak",
+        "bisa ga",
+    } <= set(directives.QUESTION_WORDS)
+    assert {"error", "gagal", "muncul", "crash", "kena", "lemot", "lambat", "kepikiran"} <= set(
+        directives.STATE_WORDS
+    )
+    assert {"begini", "begitu", "gini", "gitu"} <= set(directives.STATE_WORDS)
+    assert {"been", "seen", "had", "got", "gotten", "heard"} <= set(directives.STATE_WORDS)
+    assert set(directives.TENTATIVE_TRIGGERS) == {"always ", "never ", "selalu ", "jangan pernah "}
+    assert set(directives.TENTATIVE_TRIGGERS) <= set(directives.RULE_TRIGGERS)
 
 
 def test_trigger_lists_have_the_documented_entries() -> None:

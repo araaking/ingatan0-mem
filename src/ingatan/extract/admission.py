@@ -14,8 +14,10 @@ A turn is admitted when any of these holds, checked in this order:
 4. the user text is longer than `LONG_CHARS`.
 
 Otherwise it is rejected when the user text is empty, only acknowledgements, thanks or
-greetings (`FILLER_WORDS`), a short question (`QUESTION_STARTS`, or a trailing `?`), or
-shorter than `MIN_STATEMENT_WORDS` words. Anything else is admitted.
+greetings (`FILLER_WORDS`), a short question (at most `SHORT_QUESTION_WORDS` words that start
+with one of `QUESTION_STARTS` or end with `?`), or shorter than `MIN_STATEMENT_WORDS` words.
+A longer turn is not rejected as a question: it usually states something and then asks.
+Anything else is admitted.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ __all__ = [
     "LONG_CHARS",
     "MIN_STATEMENT_WORDS",
     "QUESTION_STARTS",
+    "SHORT_QUESTION_WORDS",
     "admit",
 ]
 
@@ -37,6 +40,8 @@ __all__ = [
 LONG_CHARS = 200
 # A short statement needs at least this many words to be admitted without another cue.
 MIN_STATEMENT_WORDS = 4
+# Only a turn of at most this many words is rejected as a question.
+SHORT_QUESTION_WORDS = 10
 
 # Phrases that say something should last (or is a decision). Matched as whole words.
 DURABLE_CUES: tuple[str, ...] = (
@@ -68,6 +73,13 @@ DURABLE_CUES: tuple[str, ...] = (
     "aturan",
     "kebijakan",
     "harga",
+    "do not",
+    "don't",
+    "don’t",
+    "must",
+    "wajib",
+    "harus",
+    "tidak boleh",
 )
 
 # Words that, when they are all a turn says, make it an acknowledgement, thanks or a
@@ -103,8 +115,8 @@ QUESTION_STARTS: frozenset[str] = frozenset(
     {
         "what", "why", "how", "when", "where", "who", "which", "can", "could", "should",
         "would", "is", "are", "do", "does", "did", "will", "apa", "kenapa", "mengapa",
-        "bagaimana", "gimana", "kapan", "dimana", "di", "siapa", "berapa", "bisa",
-        "bisakah", "apakah", "adakah", "boleh",
+        "bagaimana", "gimana", "kapan", "dimana", "siapa", "berapa", "bisakah",
+        "apakah", "adakah",
     }
 )  # fmt: skip
 
@@ -145,6 +157,8 @@ def admit(user_text: str, reply_text: str = "") -> bool:
         return True
     if not words or all(word in FILLER_WORDS for word in words):
         return False
-    if text.endswith(("?", "？")) or words[0] in QUESTION_STARTS:
+    if len(words) <= SHORT_QUESTION_WORDS and (
+        text.endswith(("?", "？")) or words[0] in QUESTION_STARTS
+    ):
         return False
     return len(words) >= MIN_STATEMENT_WORDS

@@ -6,8 +6,9 @@ Events:
   digest offer (FR-49) except when the session continues (`source` is `compact` or `resume`).
 - `user-prompt`: keep the (redacted) prompt in `<home>/pending/<session_id>.json`. A prompt
   that is an explicit memory instruction (`episodes.directives`, `[hooks] directives`, on by
-  default) is saved as a business fact through `facts.remember` (a proposal when
-  `require_approval` is on), and the agent is told the id and how to undo it.
+  default) is saved as a business fact through `facts.remember` (category `rule` for a
+  rule-style one; a proposal when `require_approval` is on or when it is a tentative bare
+  "always ..." / "selalu ..."), and the agent is told the id and how to undo or approve it.
 - `stop`: pair the stored prompt with the final reply and call `episodes.capture` (FR-44).
   Only those two texts are ever stored: no tool input or output, no file contents.
 
@@ -351,11 +352,14 @@ def _save_directive(scope: Scope, session_id: str, prompt: str) -> str | None:
 
     Returns the note for the agent, or None when `prompt` is not a directive. The write goes
     through `facts.remember`, so it is redacted, deduplicated, checked for conflicts and
-    logged (`ingatan undo` reverses it), and it is queued as a proposal instead when
-    `require_approval` is on. A text that holds anything redaction would replace is not
-    saved at all. No embedding model is called from a hook: a direct save leaves the vector
-    to the queue (`defer`), and a proposal is checked against the word index only (its
-    vector is made when it is approved).
+    logged (`ingatan undo` reverses it). A rule-style directive is stored in category `rule`,
+    a remember-style one in `fact`. It is queued as a proposal instead when `require_approval`
+    is on, and also when the directive is `tentative` (a bare "always ..." / "selalu ..."
+    that may be a passing remark): the user approves it with `ingatan proposals approve`.
+    A text that holds anything redaction would replace is not saved at all. No embedding
+    model is called from a hook: a direct save leaves the vector to the queue (`defer`), and
+    a proposal is checked against the word index only (its vector is made when it is
+    approved).
     """
     directive = detect_directive(prompt)
     if directive is None:
@@ -364,13 +368,20 @@ def _save_directive(scope: Scope, session_id: str, prompt: str) -> str | None:
         return _DIRECTIVE_SECRET_NOTE
     from ingatan import audit, facts  # lazy: only a directive needs them
 
-    if scope.require_approval:
+    if scope.require_approval or directive.tentative:
         embeddings = EmbeddingConfig(provider="none")
     else:
         embeddings = replace(scope.embeddings, defer=True)
     ctx = open_context(replace(scope, embeddings=embeddings))
     try:
-        result = facts.remember(ctx, directive.text, tier="business", kind="stable")
+        result = facts.remember(
+            ctx,
+            directive.text,
+            tier="business",
+            kind="stable",
+            category="rule" if directive.style == "rule" else "fact",
+            as_proposal=directive.tentative,
+        )
         log_id: int | None = None
         # A new fact, not a repeat that refreshed or named an existing one.
         if result.created and result.fact_id:
