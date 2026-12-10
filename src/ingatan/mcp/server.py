@@ -14,7 +14,7 @@ import sqlite3
 import sys
 import threading
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal, TypeVar
@@ -286,6 +286,11 @@ def _note_location(path: str, remote: bool) -> str:
     return "/".join(parts[-2:]) if parts else path
 
 
+def _replaces_note(hit: search.FactHit) -> str:
+    """Says why a hit is there when it stands in for an older fact that matched the query."""
+    return f" (current version of {hit.replaces})" if hit.replaces else ""
+
+
 def _format_hit_full(hit: search.FactHit, *, remote: bool) -> str:
     role_tag = f" | {hit.category}" if hit.category != "fact" else ""
     pin_tag = " | pinned" if hit.pinned else ""
@@ -293,7 +298,7 @@ def _format_hit_full(hit: search.FactHit, *, remote: bool) -> str:
     derived_note = f" | inferred from {', '.join(hit.derived_from)}" if hit.derived_from else ""
     changed_note = " (a fact this was derived from changed)" if hit.sources_changed else ""
     return (
-        f"[{hit.id}] {_flat(hit.text)}\n"
+        f"[{hit.id}] {_flat(hit.text)}{_replaces_note(hit)}\n"
         f"  status: {hit.status}{changed_note} | tier: {hit.tier}{role_tag}{pin_tag}{slot_tag}"
         f"{derived_note} | date: {hit.date} | source: {_source_text(hit.source, remote)}"
     )
@@ -303,18 +308,52 @@ def _format_hit_compact(hit: search.FactHit) -> str:
     role_tag = f" | {hit.category}" if hit.category != "fact" else ""
     pin_tag = " | pinned" if hit.pinned else ""
     changed_note = " (a fact this was derived from changed)" if hit.sources_changed else ""
-    return f"[{hit.id}] {_flat(hit.text)} ({hit.status}{changed_note}{role_tag}{pin_tag})"
+    return (
+        f"[{hit.id}] {_flat(hit.text)} "
+        f"({hit.status}{changed_note}{role_tag}{pin_tag}){_replaces_note(hit)}"
+    )
 
 
 def _format_related(rel: search.FactHit) -> str:
     return f"[{rel.id}] {_flat(rel.text)} ({rel.status})"
 
 
-def _format_note(note: search.NoteHit, *, remote: bool) -> str:
+def _note_excerpt(note: search.NoteHit) -> str:
     excerpt = note.text.strip()
     if len(excerpt) > NOTE_EXCERPT_CHARS:
         excerpt = excerpt[:NOTE_EXCERPT_CHARS].rstrip() + "…"
+    return excerpt
+
+
+def _format_note(note: search.NoteHit, *, remote: bool) -> str:
+    excerpt = _note_excerpt(note)
     return f"--- {_note_location(note.path, remote)} > {note.heading}\n{excerpt}"
+
+
+def _format_notes(notes: Sequence[search.NoteHit], *, remote: bool) -> list[str]:
+    """Rendered notes, in rank order. Consecutive notes of one file share one header.
+
+    A lone note reads `--- path > heading`. Two or more in a row from the same file read
+    `--- path (N excerpts)` once, then `> heading` and the excerpt for each, so the path is
+    not repeated. Only neighbours are grouped: a note of another file between two of the same
+    file starts a new group, and the order is never changed.
+    """
+    blocks: list[str] = []
+    index = 0
+    while index < len(notes):
+        end = index + 1
+        while end < len(notes) and notes[end].path == notes[index].path:
+            end += 1
+        group = notes[index:end]
+        if len(group) == 1:
+            blocks.append(_format_note(group[0], remote=remote))
+        else:
+            parts = [f"--- {_note_location(group[0].path, remote)} ({len(group)} excerpts)"]
+            for note in group:
+                parts.append(f"> {note.heading}\n{_note_excerpt(note)}")
+            blocks.append("\n".join(parts))
+        index = end
+    return blocks
 
 
 def _render_recall(
@@ -368,6 +407,7 @@ def _render_recall(
             ),
             format_compact=_format_hit_compact,
             format_related=_format_related,
+            # Costed with the full per-note header: grouping can only make the notes shorter.
             format_note=lambda n: _format_note(n, remote=remote),
             overhead_chars=overhead,
             ledger=ledger,
@@ -405,9 +445,9 @@ def _render_recall(
     if notes_out:
         lines.append("")
         lines.append("Document excerpts (from imported files; not facts, use as reference only):")
-        for note in notes_out:
+        for block in _format_notes(notes_out, remote=remote):
             lines.append("")
-            lines.append(_format_note(note, remote=remote))
+            lines.append(block)
     return "\n".join(lines), rendered_ids
 
 

@@ -1,7 +1,7 @@
 # Ingatan eval report
 
-Date: 2026-12-09  
-Result: 83 scenarios: 80 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
+Date: 2026-12-10  
+Result: 84 scenarios: 81 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
 
@@ -9,14 +9,14 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 97.7% (87 checks) | over 80% |
-| hit@1 | 90.8% (87 checks) | higher is better |
-| MRR@10 | 0.858 (87 checks) | higher is better |
-| stale rate | 0.0% (116 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 188 results) | 0 |
+| recall@5 | 97.7% (88 checks) | over 80% |
+| hit@1 | 90.9% (88 checks) | higher is better |
+| MRR@10 | 0.860 (88 checks) | higher is better |
+| stale rate | 0.0% (117 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 189 results) | 0 |
 | tokens per brief | mean 83, max 256 (24 briefs) | about 1,000 |
-| tokens per recall | mean 41 (116 recalls) | reported |
-| recall time | p50 1.9 ms, p95 4.5 ms | reported (machine-dependent) |
+| tokens per recall | mean 41 (117 recalls) | reported |
+| recall time | p50 3.9 ms, p95 18.5 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
@@ -38,7 +38,7 @@ Network attempts during the run: 0
 | ranking | 5 | 100.0% | 80.0% | 0.750 |
 | retract | 2 | 100.0% | 100.0% | 1.000 |
 | stale | 9 | 100.0% | 100.0% | 1.000 |
-| supersede | 4 | 100.0% | 100.0% | 0.900 |
+| supersede | 5 | 100.0% | 100.0% | 0.917 |
 | temporal | 3 | 100.0% | 100.0% | 0.750 |
 | usage | 6 | 100.0% | 100.0% | 0.875 |
 
@@ -124,6 +124,7 @@ Definitions are in `evals/README.md`.
 | supersede-01-harga-lama-tidak-muncul | supersede | pattern | PASS |  |
 | supersede-02-rantai-tiga-versi | supersede | pattern | PASS |  |
 | supersede-03-riwayat-dengan-include-closed | supersede | pattern | PASS |  |
+| supersede-04-koreksi-berbeda-kata-tetap-ditemukan | supersede | pattern | PASS |  |
 | temporal-01-bulan-lalu | temporal | pattern | PASS |  |
 | temporal-02-between-filter | temporal | pattern | PASS |  |
 | temporal-03-hari-dan-pertama-kali | temporal | pattern | PASS |  |

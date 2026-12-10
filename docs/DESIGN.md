@@ -107,7 +107,9 @@ Given both, digest at the start of the next session is the default for the MVP.
 ## Search
 
 FTS5 with BM25, entity match and recency, fused by reciprocal rank. Only valid
-facts by default. A trigram tokenizer backs up partial-word matches. Indonesian
+facts by default; a superseded fact that matches is replaced by the live end of its
+`superseded_by` chain, so a correction worded differently from the old fact is still found
+through the old wording. A trigram tokenizer backs up partial-word matches. Indonesian
 text is a first-class eval case, since exact-word search misses inflected forms.
 Vector search is an optional extra after the MVP.
 

@@ -24,7 +24,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover - exercised on Python 3.10 only
     import tomli as tomllib
 
-__all__ = ["apply", "updated_text"]
+__all__ = ["apply", "split_comment", "updated_text"]
 
 _TABLE_START = re.compile(r"^\s*\[")
 
@@ -51,7 +51,7 @@ def _split_ending(line: str) -> tuple[str, str]:
     return body, line[len(body) :]
 
 
-def _split_comment(rest: str) -> tuple[str, str]:
+def split_comment(rest: str) -> tuple[str, str]:
     """Split what follows `key =` into the value and the spaces and comment after it."""
     quote = ""
     index = 0
@@ -103,7 +103,7 @@ def updated_text(text: str, section: str, key: str, value: str | int | bool) -> 
             body, ending = _split_ending(lines[index])
             found = key_line.match(body)
             if found is not None:
-                _old, tail = _split_comment(found.group(2))
+                _old, tail = split_comment(found.group(2))
                 lines[index] = f"{found.group(1)}{rendered}{tail}{ending}"
                 break
         else:

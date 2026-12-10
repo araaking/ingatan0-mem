@@ -478,3 +478,24 @@ def test_prefetch_cache_key_covers_the_whole_query(
     shared = "kopi " * 120  # 600 characters in common
     assert provider.prefetch(shared + "satu", session_id="s") == "res:i satu"
     assert provider.prefetch(shared + "dua!", session_id="s") == "res:i dua!"
+
+
+def test_prefetch_says_which_old_fact_a_hit_replaces(make_ctx: Any) -> None:
+    from ingatan import facts
+
+    ctx = make_ctx(agent="hermes")
+    old = facts.remember(
+        ctx, "Ongkir ke Bandung pakai JNE Rp10.000", keywords=["x"], tier="business"
+    )
+    new = facts.remember(
+        ctx,
+        "Pengiriman luar kota sekarang lewat SiCepat, tarif 12 ribu",
+        keywords=["x"],
+        tier="business",
+        check_conflicts=False,
+    )
+    assert old.fact_id and new.fact_id
+    facts.supersede(ctx, old.fact_id, new.fact_id)
+    provider = started(agent_context="primary")
+    text = provider.prefetch("ongkir JNE Bandung", session_id="s")
+    assert f"[{new.fact_id}]" in text and f"(current version of {old.fact_id})" in text

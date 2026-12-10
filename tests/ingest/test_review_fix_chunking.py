@@ -67,3 +67,17 @@ def test_files_stored_by_an_older_chunker_or_mode_are_read_again(
 
     forced = ingest_path(ctx, doc, mode="claude-memory", force=True)
     assert forced.created == 1 and not forced.skipped
+
+
+def test_files_stored_under_the_previous_chunker_version_are_read_again(
+    tmp_path: Path, ctx: Context
+) -> None:
+    doc = tmp_path / "chat.md"
+    doc.write_text("# Chat\n\nUser: a?\nAssistant: b.\n[2026-05-02 09:15]\nUser: c?\n", "utf-8")
+    assert ingest_path(ctx, doc).created >= 1
+
+    # Pretend the notes were written by chunker version 3 (before timestamp headers moved).
+    ctx.business.execute("UPDATE notes SET file_hash = '3' || substr(file_hash, 2)")
+    ctx.business.commit()
+    again = ingest_path(ctx, doc)
+    assert not again.skipped and again.replaced == 1

@@ -1,0 +1,56 @@
+{
+  "id": "supersede-04-koreksi-berbeda-kata-tetap-ditemukan",
+  "title": "Koreksi yang kalimatnya beda dari fakta lama tetap muncul lewat kata lama",
+  "category": "supersede",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "lama",
+      "text": "Ongkir ke Bandung pakai JNE Rp10.000 per paket.",
+      "keywords": [
+        "ongkir",
+        "biaya kirim"
+      ],
+      "entities": [
+        "JNE"
+      ]
+    },
+    {
+      "op": "remember",
+      "key": "baru",
+      "text": "Pengiriman luar kota sekarang lewat SiCepat, tarif 12 ribu per paket.",
+      "keywords": [
+        "kurir",
+        "tarif luar kota"
+      ],
+      "entities": [
+        "SiCepat"
+      ]
+    },
+    {
+      "op": "supersede",
+      "old": "lama",
+      "new": "baru"
+    },
+    {
+      "op": "recall",
+      "query": "ongkir JNE Bandung",
+      "expect_top5": [
+        "baru"
+      ],
+      "expect_absent": [
+        "lama"
+      ],
+      "expect_status": {
+        "baru": "valid"
+      }
+    }
+  ]
+}

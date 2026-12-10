@@ -81,6 +81,49 @@ def test_toml_merge_preserves_top_level_keys_and_existing_tables(tmp_path: Path)
     )
 
 
+def _merge_hooks(tmp_path: Path, text: str) -> str:
+    cfg = tmp_path / "config.toml"
+    cfg.write_bytes(text.encode("utf-8"))
+    change = _shared.merge_toml_sections(cfg, {"features": {"hooks": True}}, by_hand_hint="x")
+    assert change is not None
+    tomllib.loads(change.after)
+    return change.after
+
+
+def test_toml_merge_keeps_trailing_comment(tmp_path: Path) -> None:
+    after = _merge_hooks(tmp_path, "[features]\nhooks = false  # off while testing\nother = 1\n")
+    assert after == "[features]\nhooks = true  # off while testing\nother = 1\n"
+
+
+def test_toml_merge_hash_inside_string_is_not_a_comment(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.toml"
+    cfg.write_bytes(b"[s]\nname = \"a # b\"  # note\nk = 'x#y'\n")
+    change = _shared.merge_toml_sections(cfg, {"s": {"name": "z # w", "k": "n"}}, by_hand_hint="x")
+    assert change is not None
+    assert change.after == '[s]\nname = "z # w"  # note\nk = "n"\n'
+    assert tomllib.loads(change.after)["s"] == {"name": "z # w", "k": "n"}
+
+
+def test_toml_merge_crlf_keeps_endings_and_comment(tmp_path: Path) -> None:
+    after = _merge_hooks(tmp_path, "[features]\r\nhooks = false # c\r\nother = 1\r\n")
+    assert after == "[features]\r\nhooks = true # c\r\nother = 1\r\n"
+    assert "\n" not in after.replace("\r\n", "")
+
+
+def test_toml_merge_replaces_multiline_value_whole(tmp_path: Path) -> None:
+    text = (
+        "[features]\nhooks = [\n  1, # one\n  2,\n]  # trailing\n"
+        'doc = """\nhooks = false\n"""\nother = 1\n'
+    )
+    after = _merge_hooks(tmp_path, text)
+    parsed = tomllib.loads(after)["features"]
+    assert parsed == {"hooks": True, "doc": "hooks = false\n", "other": 1}
+    assert "hooks = true  # trailing\n" in after
+    triple = _merge_hooks(tmp_path, '[features]\nhooks = """\nx\n"""  # t\nz = 2\n')
+    assert tomllib.loads(triple)["features"] == {"hooks": True, "z": 2}
+    assert "# t" in triple
+
+
 def test_toml_merge_rejects_malformed_file(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
     cfg.write_text("broken = [unclosed\n", encoding="utf-8")

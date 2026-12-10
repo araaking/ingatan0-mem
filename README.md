@@ -270,7 +270,7 @@ Bisnis atau agent yang dipilih `.ingatan.toml` proyek baru dipakai setelah dikon
 | Tool | Fungsi |
 |---|---|
 | `brief()` | Ringkasan awal sesi dalam anggaran token (bawaan 1.000): fakta "check first", lalu fakta global, bisnis, dan agen, jumlah proposal yang menunggu, paling banyak tiga episode untuk dicerna, serta tawaran konsolidasi bila `[consolidate] enabled = true` dan sudah waktunya. |
-| `recall(query, ...)` | Fakta valid yang cocok (leksikal + tanggal + alias + semantik opsional), mendukung `max_tokens` (degradasi mulus), `skip_served` (fakta yang sudah tampil di sesi diringkas sebagai id; lewat HTTP hanya untuk permintaan yang membawa header `X-Ingatan-Session` atau `mcp-session-id`), `between` (`[from, to]`), `as_of` (time-travel), `category`, `include_related` (sampai dua tautan jauhnya), `include_closed`, dan `compact` (bawaan `notes=0`). |
+| `recall(query, ...)` | Fakta valid yang cocok (leksikal + tanggal + alias + semantik opsional), mendukung `max_tokens` (degradasi mulus), `skip_served` (fakta yang sudah tampil di sesi diringkas sebagai id; lewat HTTP hanya untuk permintaan yang membawa header `X-Ingatan-Session` atau `mcp-session-id`), `between` (`[from, to]`), `as_of` (time-travel), `category`, `include_related` (sampai dua tautan jauhnya), `include_closed`, dan `compact` (bawaan `notes=0`). Fakta lama yang sudah diganti (`supersede`) dan cocok dengan kueri diganti di urutannya oleh versi terbarunya yang masih berlaku dan terlihat oleh pemanggil, dengan catatan `(current version of f_...)`; tanpa versi baru yang valid, ia tidak tampil. Kutipan dokumen dari satu berkas yang berurutan mencetak path-nya sekali. |
 | `remember(text, ...)` | Menyimpan fakta (`keywords` opsional, `category`, `pinned` dibatasi `[brief].max_pinned`, `related_to`, `part_of`, `derived_from`, `slot`). Teks yang sama persis hanya menyegarkan fakta yang sudah ada (`dedup=true`); teks yang sekadar mirip selalu disimpan. Mengembalikan fakta serupa yang berpotensi konflik atau pemegang `slot` yang sama. |
 | `supersede(old, new)` | Menutup fakta lama dan menautkannya ke yang baru (langsung berlaku secara bawaan, atau jadi proposal jika `require_approval = true`). |
 | `confirm(id, reason)` | Menyatakan fakta yang diragukan masih benar dan memajukan tanggal tinjaunya. Alasan wajib dan dicatat. |
@@ -399,19 +399,19 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 ### Angka terukur
 
-Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-08, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (baseline model lokal 2026-12-06 pada 79 skenario), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-10, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (baseline model lokal 2026-12-06 pada 79 skenario), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-Eval terkini berisi 83 skenario berbahasa Indonesia (76 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan; dua skenario `paraphrase` ditandai *xfail* tanpa model embedding karena memang tidak berbagi kata atau akar kata; dengan model, satu dari keduanya ditemukan dan satu tidak (lihat di bawah). Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
+Eval terkini berisi 84 skenario berbahasa Indonesia (77 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan; dua skenario `paraphrase` ditandai *xfail* tanpa model embedding karena memang tidak berbagi kata atau akar kata; dengan model, satu dari keduanya ditemukan dan satu tidak (lihat di bawah). Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
-| Metrik | Bawaan (FTS5 saja, 2026-12-08) | Dengan model lokal (baseline 2026-12-06) | Target tebakan awal |
+| Metrik | Bawaan (FTS5 saja, 2026-12-10) | Dengan model lokal (baseline 2026-12-06) | Target tebakan awal |
 |---|---|---|---|
-| Skenario | 83: 80 lulus, 2 xfail, 1 dilewati | 79: 77 lulus, 2 xfail | tidak ada |
-| recall@5 | 97,7% dari 87 pemeriksaan (100% di luar `paraphrase`) | 98,8% dari 85 pemeriksaan | di atas 80% |
-| hit@1 / MRR@10 | 90,8% / 0,858 dari 87 pemeriksaan | 92,9% / 0,873 dari 85 pemeriksaan | makin tinggi makin baik |
-| Stale rate | 0,0% dari 116 pemeriksaan recall | 0,0% dari 113 pemeriksaan recall | di bawah 5% |
-| Leak rate | 0,0% (0 dari 188 hasil) | 0,0% (0 dari 195 hasil) | 0 |
+| Skenario | 84: 81 lulus, 2 xfail, 1 dilewati | 79: 77 lulus, 2 xfail | tidak ada |
+| recall@5 | 97,7% dari 88 pemeriksaan (100% di luar `paraphrase`) | 98,8% dari 85 pemeriksaan | di atas 80% |
+| hit@1 / MRR@10 | 90,9% / 0,860 dari 88 pemeriksaan | 92,9% / 0,873 dari 85 pemeriksaan | makin tinggi makin baik |
+| Stale rate | 0,0% dari 117 pemeriksaan recall | 0,0% dari 113 pemeriksaan recall | di bawah 5% |
+| Leak rate | 0,0% (0 dari 189 hasil) | 0,0% (0 dari 195 hasil) | 0 |
 | Token per brief | rata-rata 83, maksimum 256 dari 24 brief | rata-rata 83, maksimum 256 dari 24 brief | sekitar 1.000 |
-| Token per recall | rata-rata 41 dari 116 recall | rata-rata 44 dari 113 recall | dilaporkan |
+| Token per recall | rata-rata 41 dari 117 recall | rata-rata 44 dari 113 recall | dilaporkan |
 
 Pemeriksaan kode, dijalankan 2026-12-08 di Windows 11 dengan Python 3.14 (perintahnya ada di [Pengembangan](#id-pengembangan); run penuh memakai `--basetemp` di luar konfigurasi `.ingatan.toml` di profil user host):
 
@@ -420,12 +420,12 @@ Pemeriksaan kode, dijalankan 2026-12-08 di Windows 11 dengan Python 3.14 (perint
 | Test (`pytest`) | 2.650 lulus, 17 dilewati (5 butuh model embedding lokal; 12 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas) |
 | Lint dan format (`ruff check`, `ruff format --check`) | bersih (333 berkas terformat) |
 | Type check (`pyright`) | 0 error, 0 peringatan |
-| Eval (`python -m evals`) | 80 lulus, 2 xfail, 1 dilewati, 0 gagal dari 83 skenario; 0 percobaan jaringan |
+| Eval (`python -m evals`) | 81 lulus, 2 xfail, 1 dilewati, 0 gagal dari 84 skenario; 0 percobaan jaringan |
 | Eval dengan model lokal (`--embeddings local`, baseline 2026-12-06) | 77 lulus, 2 xfail, 0 dilewati, 0 gagal dari 79 skenario; 0 percobaan jaringan |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori: 83 skenario (80 lulus, 2 xfail paraphrase, 1 dilewati semantic).">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori: 84 skenario (81 lulus, 2 xfail paraphrase, 1 dilewati semantic).">
 </picture>
 
 <details>
@@ -444,7 +444,7 @@ Pemeriksaan kode, dijalankan 2026-12-08 di Windows 11 dengan Python 3.14 (perint
 | stale | 4 | 4 | 0 | 4 | 0 | 0 |
 | usage | 4 | 3 | 1 | 4 | 0 | 0 |
 | forget | 3 | 3 | 0 | 3 | 0 | 0 |
-| supersede | 3 | 3 | 0 | 3 | 0 | 0 |
+| supersede | 4 | 4 | 0 | 4 | 0 | 0 |
 | temporal | 3 | 3 | 0 | 3 | 0 | 0 |
 | graph | 2 | 2 | 0 | 2 | 0 | 0 |
 | noise | 2 | 1 | 1 | 2 | 0 | 0 |
@@ -453,7 +453,7 @@ Pemeriksaan kode, dijalankan 2026-12-08 di Windows 11 dengan Python 3.14 (perint
 | accent | 1 | 1 | 0 | 1 | 0 | 0 |
 | filter | 1 | 1 | 0 | 1 | 0 | 0 |
 | semantic | 1 | 1 | 0 | 0 | 0 | 1 |
-| **Total** | **83** | **76** | **7** | **80** | **2** | **1** |
+| **Total** | **84** | **77** | **7** | **81** | **2** | **1** |
 
 </details>
 
@@ -533,7 +533,7 @@ src/ingatan/
   mcp/           server MCP (stdio, dan HTTP di http.py)
   cli/           perintah untuk manusia
   integrations/  adaptor & hook untuk Antigravity, Claude Code, Codex, OpenCode, Pi Code, dan Hermes
-evals/           harness dan 83 skenario
+evals/           harness dan 84 skenario
 tests/           satu folder per modul
 docs/            desain, PRD, peta jalan, kontrak, embedding, RAM, panduan setup
 scripts/         pengukuran: RAM, kecepatan, kalibrasi embedding; grafik eval
@@ -801,7 +801,7 @@ The business or agent a project `.ingatan.toml` chooses is used only after it is
 | Tool | What it does |
 |---|---|
 | `brief()` | Session-start summary within a token budget (default 1,000): "check first" facts, then global, business and agent facts, the number of proposals waiting, up to three captured episodes to digest, and a consolidation offer when `[consolidate] enabled = true` and a pass is due. |
-| `recall(query, ...)` | Valid facts matching the query (lexical + dates + aliases + optional semantic), supporting `max_tokens` (smooth degradation), `skip_served` (facts already shown in the session summarized by id; over HTTP only for requests that carry an `X-Ingatan-Session` or `mcp-session-id` header), `between` (`[from, to]`), `as_of` (time-travel), `category`, `include_related` (up to two links away), `include_closed`, and `compact` (defaults `notes=0`). |
+| `recall(query, ...)` | Valid facts matching the query (lexical + dates + aliases + optional semantic), supporting `max_tokens` (smooth degradation), `skip_served` (facts already shown in the session summarized by id; over HTTP only for requests that carry an `X-Ingatan-Session` or `mcp-session-id` header), `between` (`[from, to]`), `as_of` (time-travel), `category`, `include_related` (up to two links away), `include_closed`, and `compact` (defaults `notes=0`). A superseded fact that matches the query is replaced, at its rank, by the live end of its `supersede` chain (when that fact is valid and visible to the caller), marked `(current version of f_...)`; without a valid successor it is not shown. Consecutive document excerpts from one file print their path once. |
 | `remember(text, ...)` | Saves a fact (`keywords` optional, `category`, `pinned` capped by `[brief].max_pinned`, `related_to`, `part_of`, `derived_from`, `slot`). An exact repeat of a stored text only refreshes that fact (`dedup=true`); a text that is merely similar is always saved. Returns similar existing facts or holders of the same `slot`. |
 | `supersede(old, new)` | Closes the old fact and links it to the new one (applied immediately by default, or queued as a proposal when `require_approval = true`). |
 | `confirm(id, reason)` | Says a doubtful fact is still true and moves its review date forward. A reason is required and logged. |
@@ -930,19 +930,19 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 ### Measured numbers
 
-Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-08, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (2026-12-06 local-model baseline over 79 scenarios), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-10, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (2026-12-06 local-model baseline over 79 scenarios), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-The current eval contains 83 scenarios in Indonesian (76 pattern-based + 7 anonymized incident scenarios). One needs an embedding model and is skipped in the default run; two `paraphrase` scenarios are expected failures (`xfail`) without an embedding model because query and fact share zero words or roots; with the model, one of the two is found and one is not (see below). These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
+The current eval contains 84 scenarios in Indonesian (77 pattern-based + 7 anonymized incident scenarios). One needs an embedding model and is skipped in the default run; two `paraphrase` scenarios are expected failures (`xfail`) without an embedding model because query and fact share zero words or roots; with the model, one of the two is found and one is not (see below). These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
-| Metric | Default (FTS5 only, 2026-12-08) | With the local model (2026-12-06 baseline) | First-guess target |
+| Metric | Default (FTS5 only, 2026-12-10) | With the local model (2026-12-06 baseline) | First-guess target |
 |---|---|---|---|
-| Scenarios | 83: 80 pass, 2 xfail, 1 skipped | 79: 77 pass, 2 xfail | none |
-| recall@5 | 97.7% over 87 checks (100% outside `paraphrase`) | 98.8% over 85 checks | over 80% |
-| hit@1 / MRR@10 | 90.8% / 0.858 over 87 checks | 92.9% / 0.873 over 85 checks | higher is better |
-| Stale rate | 0.0% over 116 recall checks | 0.0% over 113 recall checks | under 5% |
-| Leak rate | 0.0% (0 of 188 results) | 0.0% (0 of 195 results) | 0 |
+| Scenarios | 84: 81 pass, 2 xfail, 1 skipped | 79: 77 pass, 2 xfail | none |
+| recall@5 | 97.7% over 88 checks (100% outside `paraphrase`) | 98.8% over 85 checks | over 80% |
+| hit@1 / MRR@10 | 90.9% / 0.860 over 88 checks | 92.9% / 0.873 over 85 checks | higher is better |
+| Stale rate | 0.0% over 117 recall checks | 0.0% over 113 recall checks | under 5% |
+| Leak rate | 0.0% (0 of 189 results) | 0.0% (0 of 195 results) | 0 |
 | Tokens per brief | mean 83, max 256 over 24 briefs | mean 83, max 256 over 24 briefs | about 1,000 |
-| Tokens per recall | mean 41 over 116 recalls | mean 44 over 113 recalls | reported |
+| Tokens per recall | mean 41 over 117 recalls | mean 44 over 113 recalls | reported |
 
 Code checks, run on 2026-12-08 on Windows 11 with Python 3.14 (the commands are under [Development](#en-development); full local suite run used `--basetemp` outside host user `.ingatan.toml` ancestors):
 
@@ -951,12 +951,12 @@ Code checks, run on 2026-12-08 on Windows 11 with Python 3.14 (the commands are 
 | Tests (`pytest`) | 2,650 pass, 17 skipped (5 need the local embedding model; 12 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock) |
 | Lint and format (`ruff check`, `ruff format --check`) | clean (333 files formatted) |
 | Type check (`pyright`) | 0 errors, 0 warnings |
-| Evals (`python -m evals`) | 80 pass, 2 xfail, 1 skipped, 0 fail over 83 scenarios; 0 network attempts |
+| Evals (`python -m evals`) | 81 pass, 2 xfail, 1 skipped, 0 fail over 84 scenarios; 0 network attempts |
 | Evals with the local model (`--embeddings local`, 2026-12-06 baseline) | 77 pass, 2 xfail, 0 skipped, 0 fail over 79 scenarios; 0 network attempts |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category: 83 scenarios (80 pass, 2 xfail paraphrase, 1 skipped semantic).">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category: 84 scenarios (81 pass, 2 xfail paraphrase, 1 skipped semantic).">
 </picture>
 
 <details>
@@ -975,7 +975,7 @@ Code checks, run on 2026-12-08 on Windows 11 with Python 3.14 (the commands are 
 | stale | 4 | 4 | 0 | 4 | 0 | 0 |
 | usage | 4 | 3 | 1 | 4 | 0 | 0 |
 | forget | 3 | 3 | 0 | 3 | 0 | 0 |
-| supersede | 3 | 3 | 0 | 3 | 0 | 0 |
+| supersede | 4 | 4 | 0 | 4 | 0 | 0 |
 | temporal | 3 | 3 | 0 | 3 | 0 | 0 |
 | graph | 2 | 2 | 0 | 2 | 0 | 0 |
 | noise | 2 | 1 | 1 | 2 | 0 | 0 |
@@ -984,7 +984,7 @@ Code checks, run on 2026-12-08 on Windows 11 with Python 3.14 (the commands are 
 | accent | 1 | 1 | 0 | 1 | 0 | 0 |
 | filter | 1 | 1 | 0 | 1 | 0 | 0 |
 | semantic | 1 | 1 | 0 | 0 | 0 | 1 |
-| **Total** | **83** | **76** | **7** | **80** | **2** | **1** |
+| **Total** | **84** | **77** | **7** | **81** | **2** | **1** |
 
 </details>
 
@@ -1064,7 +1064,7 @@ src/ingatan/
   mcp/           MCP server (stdio, and HTTP in http.py)
   cli/           commands for humans
   integrations/  adapters & hooks for Antigravity, Claude Code, Codex, OpenCode, Pi Code, and Hermes
-evals/           harness and 83 scenarios
+evals/           harness and 84 scenarios
 tests/           one folder per module
 docs/            design, PRD, roadmap, contract, embeddings, RAM, setup guides
 scripts/         measurements: RAM, speed, embedding calibration; eval charts
