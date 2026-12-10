@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
+One-step setup for six harnesses, memory instructions saved from chat, recall that follows a correction to its current version, and dialogue- and date-aware retrieval, plus a code-review pass of fixes. Upgrade notes: schema migrations `0017` and `0018` run on the first open and cannot be read by 0.2.0 afterwards; the stdio MCP server stops on a project `.ingatan.toml` it has not seen before until `ingatan status` is run once in that folder; ingested notes are read again once on the next `ingatan ingest`.
+
 ### Added
 - **Unified multi-harness setup & status (`ingatan setup --all`, `ingatan integrations status`)**: detects installed AI coding harnesses on the machine (`claude-code`, `antigravity`, `codex`, `opencode`, `pi`, `hermes`) and configures global MCP entries, native lifecycle hooks/plugins/extensions (`~/.gemini/config/plugins/ingatan/`, `~/.codex/config.toml` + `hooks.json`, `~/.config/opencode/plugins/ingatan.ts`, `~/.pi/agent/extensions/ingatan.ts`), and cross-agent skills in one atomic step without starting extra background daemons. Includes `--scope project|user`, `--write-gemini-md`, and unscoped global setup support.
 - **Cross-harness hook normalization & generic CLI/MCP capture (`integrations/_hooks.py`, `episodes`, `cli`)**: `ingatan hook --harness <claude-code|antigravity|codex> --agent <name>` normalizes Antigravity (`SessionStart` / `PreInvocation` / `Stop` + incremental `injectSteps` protojson reading), Codex (`notify` / `SessionStart` / `Stop` + `turn_id` deduplication), and Claude Code payloads. Added `ingatan episode capture --stdin-json [--quiet-unscoped] [--json]`, `--json` / `--as-agent` output flags on `remember`, `supersede`, `confirm`, `retract`, `history`, and `brief --offer-episodes --json`, plus opt-in `capture_episode` MCP tool (`[episodes] mcp_capture = true` / `INGATAN_MCP_CAPTURE=1`).
