@@ -14,7 +14,7 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 <a href="https://pypi.org/project/ingatan/"><img src="https://img.shields.io/pypi/v/ingatan" alt="PyPI version"></a>
 <img src="https://img.shields.io/badge/status-early%20release-b45309" alt="Status: early release">
 <a href="https://github.com/araaking/ingatan0-mem/actions/workflows/ci.yml"><img src="https://github.com/araaking/ingatan0-mem/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-<img src="https://img.shields.io/badge/version-0.2.0-0f766e" alt="Version 0.2.0">
+<img src="https://img.shields.io/badge/version-0.3.0-0f766e" alt="Version 0.3.0">
 <img src="https://img.shields.io/badge/python-3.10%2B-3776ab" alt="Python 3.10 or newer">
 <img src="https://img.shields.io/badge/storage-SQLite%20FTS5-0f766e" alt="Storage: SQLite FTS5">
 <img src="https://img.shields.io/badge/protocol-MCP%20stdio-0f766e" alt="Protocol: MCP over stdio">
@@ -26,8 +26,8 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 </div>
 
 > [!WARNING]
-> **Early release (0.2.0).** Core MCP stdio usage has been exercised in real sessions. The Claude Code hooks were exercised in real headless sessions on 0.1.1 and have not been rerun on 0.2.0, whose hook changes are covered by tests and a dry run so far; the Hermes memory-provider plugin and HTTP behind a reverse proxy or private network are not yet verified end to end (`scripts/smoke_http.py` runs 7 checks against a real `ingatan serve --http` process on a loopback socket). Read [Status](#en-status) before you rely on it.<br>
-> **Rilis awal (0.2.0).** Pemakaian inti MCP stdio sudah dijalankan di sesi nyata. Hook Claude Code dijalankan di sesi headless nyata pada 0.1.1 dan belum diulang pada 0.2.0; perubahan hook di 0.2.0 sejauh ini baru tercakup oleh tes dan uji latihan (dry run). Plugin memory-provider Hermes dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (`scripts/smoke_http.py` menjalankan 7 pemeriksaan terhadap proses `ingatan serve --http` yang nyata di socket loopback). Baca [Status](#id-status) sebelum mengandalkannya.
+> **Early release (0.3.0).** Core MCP stdio usage has been exercised in real sessions. The Claude Code hooks were exercised in real headless sessions on 0.1.1, and the `SessionStart` brief runs in real interactive sessions on 0.3.0 builds; the other hook changes since then (chat directives, the Stop hook fix) and the setup for the other harnesses are covered by tests so far; the Hermes memory-provider plugin and HTTP behind a reverse proxy or private network are not yet verified end to end (`scripts/smoke_http.py` runs 7 checks against a real `ingatan serve --http` process on a loopback socket). Read [Status](#en-status) before you rely on it.<br>
+> **Rilis awal (0.3.0).** Pemakaian inti MCP stdio sudah dijalankan di sesi nyata. Hook Claude Code dijalankan di sesi headless nyata pada 0.1.1, dan brief `SessionStart` berjalan di sesi interaktif nyata pada build 0.3.0; perubahan hook lain sejak itu (chat directive, perbaikan hook Stop) dan setup untuk harness lain sejauh ini baru tercakup oleh tes. Plugin memory-provider Hermes dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (`scripts/smoke_http.py` menjalankan 7 pemeriksaan terhadap proses `ingatan serve --http` yang nyata di socket loopback). Baca [Status](#id-status) sebelum mengandalkannya.
 
 ## Architecture · Arsitektur
 
@@ -413,12 +413,12 @@ Eval terkini berisi 84 skenario berbahasa Indonesia (77 berbasis pola + 7 skenar
 | Token per brief | rata-rata 83, maksimum 256 dari 24 brief | rata-rata 83, maksimum 256 dari 24 brief | sekitar 1.000 |
 | Token per recall | rata-rata 41 dari 117 recall | rata-rata 44 dari 113 recall | dilaporkan |
 
-Pemeriksaan kode, dijalankan 2026-12-08 di Windows 11 dengan Python 3.14 (perintahnya ada di [Pengembangan](#id-pengembangan); run penuh memakai `--basetemp` di luar konfigurasi `.ingatan.toml` di profil user host):
+Pemeriksaan kode, dijalankan 2026-12-10 di Windows 11 dengan Python 3.14 (perintahnya ada di [Pengembangan](#id-pengembangan); run penuh memakai `--basetemp` di luar konfigurasi `.ingatan.toml` di profil user host):
 
 | Pemeriksaan | Hasil |
 |---|---|
-| Test (`pytest`) | 2.650 lulus, 17 dilewati (5 butuh model embedding lokal; 12 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas) |
-| Lint dan format (`ruff check`, `ruff format --check`) | bersih (333 berkas terformat) |
+| Test (`pytest`) | 2.979 lulus, 21 dilewati (5 butuh model embedding lokal; 16 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas); 1 tes yang membuat symlink gagal di Windows tanpa hak membuat symlink |
+| Lint dan format (`ruff check`, `ruff format --check`) | bersih (376 berkas terformat) |
 | Type check (`pyright`) | 0 error, 0 peringatan |
 | Eval (`python -m evals`) | 81 lulus, 2 xfail, 1 dilewati, 0 gagal dari 84 skenario; 0 percobaan jaringan |
 | Eval dengan model lokal (`--embeddings local`, baseline 2026-12-06) | 77 lulus, 2 xfail, 0 dilewati, 0 gagal dari 79 skenario; 0 percobaan jaringan |
@@ -944,12 +944,12 @@ The current eval contains 84 scenarios in Indonesian (77 pattern-based + 7 anony
 | Tokens per brief | mean 83, max 256 over 24 briefs | mean 83, max 256 over 24 briefs | about 1,000 |
 | Tokens per recall | mean 41 over 117 recalls | mean 44 over 113 recalls | reported |
 
-Code checks, run on 2026-12-08 on Windows 11 with Python 3.14 (the commands are under [Development](#en-development); full local suite run used `--basetemp` outside host user `.ingatan.toml` ancestors):
+Code checks, run on 2026-12-10 on Windows 11 with Python 3.14 (the commands are under [Development](#en-development); full local suite run used `--basetemp` outside host user `.ingatan.toml` ancestors):
 
 | Check | Result |
 |---|---|
-| Tests (`pytest`) | 2,650 pass, 17 skipped (5 need the local embedding model; 12 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock) |
-| Lint and format (`ruff check`, `ruff format --check`) | clean (333 files formatted) |
+| Tests (`pytest`) | 2,979 pass, 21 skipped (5 need the local embedding model; 16 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock); 1 test that creates a symlink fails on Windows without the symlink privilege |
+| Lint and format (`ruff check`, `ruff format --check`) | clean (376 files formatted) |
 | Type check (`pyright`) | 0 errors, 0 warnings |
 | Evals (`python -m evals`) | 81 pass, 2 xfail, 1 skipped, 0 fail over 84 scenarios; 0 network attempts |
 | Evals with the local model (`--embeddings local`, 2026-12-06 baseline) | 77 pass, 2 xfail, 0 skipped, 0 fail over 79 scenarios; 0 network attempts |
