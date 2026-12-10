@@ -302,7 +302,8 @@ def _inject_recall_for_prompt(scope: Scope, session_id: str, prompt: str) -> str
     lines: list[str] = [_INJECT_HEADER]
     added_ids: list[str] = []
     for hit in fresh[:INJECT_MAX_HITS]:
-        line = f"- [{hit.id}] {_safe_fact_snippet(hit.text)} ({hit.status})"
+        replaces = f" (current version of {hit.replaces})" if hit.replaces else ""
+        line = f"- [{hit.id}] {_safe_fact_snippet(hit.text)} ({hit.status}){replaces}"
         candidate = wrap_context("\n".join([*lines, line]))
         if len(candidate) > INJECT_MAX_CHARS:
             break

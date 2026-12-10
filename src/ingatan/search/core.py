@@ -70,6 +70,10 @@ CATEGORIES = ("fact", "rule", "procedure", "preference")
 
 RRF_K = 60
 CANDIDATES_PER_SIGNAL = 50
+# How many `superseded_by` links recall follows from a superseded fact to its live successor.
+MAX_SUPERSEDE_CHAIN = 8
+# Superseded candidates fetched per signal, apart from the CANDIDATES_PER_SIGNAL live ones.
+SUPERSEDED_CANDIDATES_PER_SIGNAL = 10
 MAX_QUERY_TOKENS = 40
 MIN_TRIGRAM_LENGTH = 3
 MAX_EXPANDED_TOKENS = 60
@@ -236,6 +240,9 @@ class FactHit:
     derived_from: tuple[str, ...] = ()
     sources_changed: bool = False
     slot: str | None = None
+    # Set when this hit stands in for a superseded fact that matched the query: the id of that
+    # older fact. The hit itself is the live end of its `superseded_by` chain.
+    replaces: str | None = None
 
 
 @dataclass(frozen=True)
@@ -299,6 +306,30 @@ def is_valid_sql(alias: str = "", *, as_of_mode: bool = False) -> str:
         f"({p}valid_from <= :now AND ({p}valid_to IS NULL OR {p}valid_to > :now) "
         f"AND {p}superseded_by IS NULL AND {p}retracted_at IS NULL)"
     )
+
+
+def _only_superseded_sql(alias: str = "f") -> str:
+    """Facts closed only by a later version (never retracted ones: those were never true).
+
+    A superseded fact can match a query its replacement does not, because a correction is
+    often worded differently. These rows are looked up apart from the live candidates (see
+    `_admit_superseded`), so they can never crowd a live fact out of a candidate list.
+    """
+    p = f"{alias}."
+    return f"({p}valid_from <= :now AND {p}superseded_by IS NOT NULL AND {p}retracted_at IS NULL)"
+
+
+def _has_superseded(ctx: Context) -> bool:
+    """True when any visible fact is superseded (an index lookup, so cheap when none is)."""
+    for conn in ctx.connections():
+        row = conn.execute(
+            "SELECT 1 FROM facts f WHERE f.superseded_by IS NOT NULL AND f.retracted_at IS NULL "
+            f"AND {ctx.visible_sql(conn, alias='f')} LIMIT 1",
+            ctx.params,
+        ).fetchone()
+        if row is not None:
+            return True
+    return False
 
 
 def _now() -> str:
@@ -601,6 +632,7 @@ def _bm25_scores(
     *,
     limit: int = CANDIDATES_PER_SIGNAL,
     window: DateWindow | None = None,
+    tops: dict[int, float] | None = None,
 ) -> dict[str, float]:
     """How well every candidate of one index matches, from both files. Fills `pool`.
 
@@ -618,6 +650,8 @@ def _bm25_scores(
             ctx, conn, table, match, validity, time_param, category, limit=limit, window=window
         )
         top = max((abs(float(row["bm"])) for row in rows), default=0.0)
+        if tops is not None:
+            tops[id(conn)] = top
         for row in rows:
             pool.setdefault(row["id"], _Candidate(row, conn))
             share = abs(float(row["bm"])) / top if top > 0.0 else 1.0
@@ -682,6 +716,7 @@ def _hit(
     as_of: str | None = None,
     open_conflicts: set[str] | None = None,
     misleading_ids: set[str] | None = None,
+    replaces: str | None = None,
 ) -> FactHit:
     row = cand.row
     source = _json_dict(row["source"])
@@ -713,6 +748,7 @@ def _hit(
         derived_from=derived_from,
         sources_changed=sources_changed,
         slot=slot,
+        replaces=replaces,
     )
 
 
@@ -1139,6 +1175,150 @@ def _date_window_matches(
     return found
 
 
+def _live_successors(
+    ctx: Context, firsts: Mapping[str, str], now: str
+) -> dict[str, tuple[sqlite3.Row, sqlite3.Connection]]:
+    """For each superseded fact id, the live end of its `superseded_by` chain, if it has one.
+
+    `firsts` maps a superseded id to the id that replaced it. A chain is followed level by
+    level, one batched lookup per level (usually one in all), at most MAX_SUPERSEDE_CHAIN
+    links deep. It ends without a successor when a link is missing or not visible to the
+    caller (the same visibility rule as every other hit), is retracted (a retracted fact
+    leads nowhere), loops back on itself, is too deep, or ends in a fact that is expired or
+    not yet valid.
+    """
+    rows: dict[str, tuple[sqlite3.Row, sqlite3.Connection]] = {}
+    absent: set[str] = set()
+    frontier = dict(firsts)
+    seen: dict[str, set[str]] = {old: {old} for old in firsts}
+    found: dict[str, tuple[sqlite3.Row, sqlite3.Connection]] = {}
+    for _ in range(MAX_SUPERSEDE_CHAIN):
+        need = sorted({cur for cur in frontier.values() if cur not in rows and cur not in absent})
+        for start in range(0, len(need), 500):
+            chunk = need[start : start + 500]
+            marks = ",".join(f":i{n}" for n in range(len(chunk)))
+            params: dict[str, Any] = {f"i{n}": fid for n, fid in enumerate(chunk)}
+            for conn in ctx.connections():
+                for row in conn.execute(
+                    f"SELECT * FROM facts WHERE id IN ({marks}) AND {ctx.visible_sql(conn)}",
+                    {**params, **ctx.params},
+                ):
+                    rows.setdefault(str(row["id"]), (row, conn))
+        absent.update(cur for cur in need if cur not in rows)
+        onward: dict[str, str] = {}
+        for old, cur in frontier.items():
+            entry = rows.get(cur)
+            if entry is None or cur in seen[old]:
+                continue
+            seen[old].add(cur)
+            row = entry[0]
+            if row["retracted_at"] is not None:
+                continue
+            if row["superseded_by"] is not None:
+                onward[old] = str(row["superseded_by"])
+            elif row["valid_from"] <= now and (row["valid_to"] is None or row["valid_to"] > now):
+                found[old] = entry
+        if not onward:
+            break
+        frontier = onward
+    return found
+
+
+def _admit_superseded(
+    ctx: Context,
+    pool: Mapping[str, _Candidate],
+    sup_rows: Mapping[str, tuple[sqlite3.Row, sqlite3.Connection]],
+    sup_signals: Mapping[str, Mapping[str, float]],
+    *,
+    now: str,
+    category: str | None,
+) -> tuple[list[str], dict[str, tuple[sqlite3.Row, sqlite3.Connection]]]:
+    """Which superseded candidates may join the pool, and the live end of each one's chain.
+
+    One batched chain lookup for all of them. A candidate is dropped when its chain has no
+    live, visible end (or the end is outside the `category`), and when that end is already in
+    `pool`: the successor matched on its own and keeps its own rank. Of several candidates
+    with the same live end only the best stays (the highest share or similarity in any
+    signal, then the id), so a successor adds at most one entry to the pool however many old
+    versions matched.
+    """
+    ends = _live_successors(
+        ctx, {fid: str(row["superseded_by"]) for fid, (row, _) in sup_rows.items()}, now
+    )
+    best: dict[str, tuple[float, str]] = {}
+    for old, (end_row, _) in ends.items():
+        succ = str(end_row["id"])
+        if succ in pool:
+            continue
+        if category is not None and (
+            "category" not in set(end_row.keys()) or end_row["category"] != category
+        ):
+            continue
+        key = (-max(sup_signals[old].values()), old)
+        if succ not in best or key < best[succ]:
+            best[succ] = key
+    admitted = sorted(key[1] for key in best.values())
+    return admitted, {old: ends[old] for old in admitted}
+
+
+def _swap_superseded(
+    ordered: list[str],
+    pool: dict[str, _Candidate],
+    scores: dict[str, float],
+    live: Mapping[str, tuple[sqlite3.Row, sqlite3.Connection]],
+    *,
+    category: str | None,
+    details: dict[str, dict[str, SignalDetail]] | None,
+) -> tuple[list[str], dict[str, str], list[str]]:
+    """`ordered` with every superseded fact replaced, at its place, by its live successor.
+
+    `live` maps each superseded fact in `pool` (admitted by `_admit_superseded`) to its live
+    successor.
+
+    Returns `(order, replaces, added)`: `replaces` maps a successor shown in place of an older
+    fact to that fact's id, `added` lists the successors that were not in `pool` before
+    (they are added to it, with the score of the fact they replace). A superseded fact
+    without a live, visible successor is dropped. A successor that is already in the results
+    keeps its better place and is not repeated: the first place in the order wins.
+    """
+    olds = {fid for fid in ordered if pool[fid].row["superseded_by"] is not None}
+    if not olds:
+        return ordered, {}, []
+    result: list[str] = []
+    placed: set[str] = set()
+    replaces: dict[str, str] = {}
+    added: list[str] = []
+    for fid in ordered:
+        if fid not in olds:
+            if fid not in placed:
+                result.append(fid)
+                placed.add(fid)
+            continue
+        entry = live.get(fid)
+        if entry is None:
+            continue
+        row, conn = entry
+        succ = str(row["id"])
+        if succ in placed:
+            continue
+        if category is not None and (
+            "category" not in set(row.keys()) or row["category"] != category
+        ):
+            continue
+        if succ in pool:
+            scores[succ] = max(scores[succ], scores[fid])
+        else:
+            pool[succ] = _Candidate(row, conn)
+            scores[succ] = scores[fid]
+            added.append(succ)
+            if details is not None and fid in details:
+                details[succ] = dict(details[fid])
+        replaces[succ] = fid
+        result.append(succ)
+        placed.add(succ)
+    return result, replaces, added
+
+
 def recall(
     ctx: Context,
     query: str,
@@ -1207,6 +1387,11 @@ def recall(
         validity_sql = "f.valid_from <= :now"
     else:
         validity_sql = is_valid_sql("f")
+    # A current recall (not `include_closed`, not a look into the past, not a `between`
+    # window, whose dates belong to the matched fact itself) lets a superseded fact match and
+    # then shows its live successor instead. Everything else keeps `validity_sql` as is.
+    follow_superseded = resolved_as_of is None and not include_closed and between_window is None
+    superseded_in_play = follow_superseded and _has_superseded(ctx)
 
     non_stop_tokens = [t for t in raw_tokens if t.casefold() not in STOPWORDS]
     tokens = non_stop_tokens or raw_tokens
@@ -1226,12 +1411,20 @@ def recall(
     pool: dict[str, _Candidate] = {}
     lexical_strength: dict[str, float] = {}
 
+    # Superseded candidates, kept apart from the live ones until `_admit_superseded`:
+    # fact id -> (row, connection), fact id -> {signal: its share/score}, and the live
+    # score dict (plus tail-gate strengths) of every signal, which the admitted ones join.
+    sup_rows: dict[str, tuple[sqlite3.Row, sqlite3.Connection]] = {}
+    sup_signals: dict[str, dict[str, float]] = {}
+    signal_scores: dict[str, tuple[dict[str, float], dict[str, float] | None]] = {}
+
     def lexical(
-        table: str, terms: Sequence[str], strength: dict[str, float] | None = None
+        name: str, table: str, terms: Sequence[str], strength: dict[str, float] | None = None
     ) -> dict[str, float]:
         if not terms:
             return {}
-        return _bm25_scores(
+        tops: dict[int, float] = {}
+        live = _bm25_scores(
             ctx,
             table,
             _match(terms),
@@ -1241,22 +1434,46 @@ def recall(
             strength,
             category,
             window=between_window,
+            tops=tops,
         )
+        if superseded_in_play:
+            signal_scores[name] = (live, strength)
+            for conn in ctx.connections():
+                dead = _fact_matches(
+                    ctx,
+                    conn,
+                    table,
+                    _match(terms),
+                    _only_superseded_sql("f"),
+                    time_param,
+                    category,
+                    limit=SUPERSEDED_CANDIDATES_PER_SIGNAL,
+                )
+                # The same BM25 order as the live rows, as a share of the best live hit of
+                # this index and file (above 1.0 when a dead version matches better).
+                base = tops.get(id(conn), 0.0) or max(
+                    (abs(float(r["bm"])) for r in dead), default=0.0
+                )
+                for row in dead:
+                    share = abs(float(row["bm"])) / base if base > 0.0 else 1.0
+                    sup_rows.setdefault(str(row["id"]), (row, conn))
+                    sup_signals.setdefault(str(row["id"]), {})[name] = share
+        return live
 
-    word_bm = lexical("facts_fts", tokens, lexical_strength)
-    tri_bm = lexical("facts_tri", trigram_tokens, lexical_strength)
-    phrase_bm = lexical("facts_fts", phrases)
-    bigram_bm = lexical("facts_fts", bigrams)
-    qualifier_bm = lexical("facts_fts", qualifiers)
-    alias_word_bm = lexical("facts_fts", alias_terms)
-    alias_tri_bm = lexical("facts_tri", alias_tri)
+    word_bm = lexical("word", "facts_fts", tokens, lexical_strength)
+    tri_bm = lexical("tri", "facts_tri", trigram_tokens, lexical_strength)
+    phrase_bm = lexical("phrase", "facts_fts", phrases)
+    bigram_bm = lexical("bigram", "facts_fts", bigrams)
+    qualifier_bm = lexical("qualifier", "facts_fts", qualifiers)
+    alias_word_bm = lexical("alias_word", "facts_fts", alias_terms)
+    alias_tri_bm = lexical("alias_tri", "facts_tri", alias_tri)
 
     # Roots of the query words, against both indexes, as separate and weaker signals.
     extra = _expansions(tokens)
     # A hit through a root is judged by the tail gate like a literal one-word hit, so it too
     # records its share of the best hit of its index (otherwise it would need two matched terms).
-    exp_word_bm = lexical("facts_fts", extra, lexical_strength)
-    exp_tri_bm = lexical("facts_tri", extra, lexical_strength)
+    exp_word_bm = lexical("exp_word", "facts_fts", extra, lexical_strength)
+    exp_tri_bm = lexical("exp_tri", "facts_tri", extra, lexical_strength)
 
     # Optional semantic embedding signal (pluggable, fails gracefully to empty).
     query_vec: list[float] | None = None
@@ -1278,6 +1495,20 @@ def recall(
             )
             for fid, (conn, row) in sem_rows.items():
                 pool.setdefault(fid, _Candidate(row, conn))
+            if superseded_in_play:
+                signal_scores["semantic"] = (sem_scores, None)
+                dead_scores, dead_sem_rows = embed.semantic_fact_scores(
+                    ctx,
+                    sem_query,
+                    validity_sql=_only_superseded_sql("f"),
+                    time_param=time_param,
+                    query_vec=query_vec,
+                    category=category,
+                )
+                best_dead = sorted(dead_scores.items(), key=lambda item: (-item[1], item[0]))
+                for fid, sim in best_dead[:SUPERSEDED_CANDIDATES_PER_SIGNAL]:
+                    sup_rows.setdefault(fid, (dead_sem_rows[fid][1], dead_sem_rows[fid][0]))
+                    sup_signals.setdefault(fid, {})["semantic"] = sim
             if sem_scores:
                 anchor_floor = embed.similarity_profile(ctx.scope.embeddings).conflict
                 anchor_seeds = [
@@ -1296,6 +1527,22 @@ def recall(
                     )
                     for fid, (conn, row) in prf_rows.items():
                         pool.setdefault(fid, _Candidate(row, conn))
+
+    # Superseded candidates join the pool only when they lead to a live fact the live
+    # candidates did not find; every signal they matched in takes them into its ranking.
+    live_ends: dict[str, tuple[sqlite3.Row, sqlite3.Connection]] = {}
+    if sup_rows:
+        admitted, live_ends = _admit_superseded(
+            ctx, pool, sup_rows, sup_signals, now=time_param, category=category
+        )
+        for old in admitted:
+            row, conn = sup_rows[old]
+            pool[old] = _Candidate(row, conn)
+            for name, share in sup_signals[old].items():
+                live, strength = signal_scores[name]
+                live[old] = share
+                if strength is not None:
+                    strength[old] = max(strength.get(old, 0.0), share)
 
     # Optional date-window signal (F8):
     # - `between` filters strictly to facts overlapping `[b_start, b_end]`.
@@ -1634,6 +1881,17 @@ def recall(
         pool,
         key=lambda i: (-round(scores[i], 12), -recency[i], *_write_order(pool[i].row), i),
     )
+    replaces: dict[str, str] = {}
+    if live_ends:
+        ordered, replaces, added = _swap_superseded(
+            ordered, pool, scores, live_ends, category=category, details=details
+        )
+        if added:
+            misleading_ids.update(
+                fid
+                for fid, summary in feedback_for_facts(ctx, added, reference=reference).items()
+                if summary.needs_check
+            )
     moved: set[str] = set()
     if doubted:
         ordered, moved = _newer_of_a_pair_first(ctx, ordered, pool, doubted)
@@ -1647,6 +1905,7 @@ def recall(
             as_of=resolved_as_of,
             open_conflicts=doubted,
             misleading_ids=misleading_ids,
+            replaces=replaces.get(i),
         )
         for i in ordered
     ]

@@ -141,3 +141,26 @@ def test_recall_command_has_a_plain_no_related_flag(invoke: Invoke, cli_ctx: Con
     _fact(cli_ctx)
     assert invoke("recall", "kopi", "--no-related").exit_code == 0
     assert "--no-no-related" not in invoke("recall", "--help").output
+
+
+def test_recall_command_says_which_old_fact_a_hit_replaces(
+    invoke: Invoke, cli_ctx: Context
+) -> None:
+    old = facts.remember(cli_ctx, "Ongkir ke Bandung pakai JNE Rp10.000", keywords=["x"])
+    new = facts.remember(
+        cli_ctx,
+        "Pengiriman luar kota sekarang lewat SiCepat, tarif 12 ribu",
+        keywords=["x"],
+        check_conflicts=False,
+    )
+    assert old.fact_id is not None and new.fact_id is not None
+    facts.supersede(cli_ctx, old.fact_id, new.fact_id)
+    plain = invoke("recall", "ongkir JNE Bandung")
+    assert plain.exit_code == 0, plain.output
+    assert new.fact_id in plain.output
+    assert f"(current version of {old.fact_id})" in plain.output
+    as_json = json.loads(invoke("recall", "ongkir JNE Bandung", "--json").stdout)
+    assert as_json["hits"][0]["id"] == new.fact_id
+    assert as_json["hits"][0]["replaces"] == old.fact_id
+    closed = invoke("recall", "ongkir JNE Bandung", "--include-closed")
+    assert "current version of" not in closed.output

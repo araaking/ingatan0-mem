@@ -46,7 +46,7 @@ __all__ = [
 # Bump when chunking, heading or date-token output changes: files stored under an older
 # version are then read again instead of being skipped as "unchanged". It is part of the
 # stored `file_hash` (`<version>:<mode>:<sha256>`), so no schema change is needed.
-CHUNKER_VERSION = "3"
+CHUNKER_VERSION = "4"
 
 
 def _stored_hash(mode: str, digest: str) -> str:

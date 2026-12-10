@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from itertools import pairwise
 
@@ -40,6 +40,13 @@ _TURN_HEADER_RE = re.compile(
     r"(user|human|pengguna|assistant|ai|asisten|model)"
     r"(?:\*{0,2})\s*$",
     re.IGNORECASE,
+)
+# A line holding only a bracketed date or date-time, e.g. `[2026-05-02 09:15]`. It is the header
+# of the turn that follows it, so it travels with that turn instead of the previous one.
+_TIMESTAMP_LINE_RE = re.compile(
+    r"^\[\s*(\d{4}-\d{2}-\d{2})"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?"
+    r"\s*(?:Z|UTC|WIB|WITA|WIT|[+-]\d{2}(?::?\d{2})?)?)?\s*\]$"
 )
 
 _MONTH_NAMES: dict[int, tuple[str, ...]] = {
@@ -84,15 +91,30 @@ class _Turn:
     label: str  # the speaker label exactly as written, e.g. "User:" or "## Model"
     body: str
     header: bool = False  # label sat on its own line (`## User`) with the body below it
+    prefix: str = ""  # a `[YYYY-MM-DD HH:MM]` line that sat right above the label, verbatim
 
     def render(self) -> str:
         if self.role == "preamble":
             return self.body
         if not self.body:
-            return self.label
-        if self.header:
-            return f"{self.label}\n{self.body}"
-        return f"{self.label} {self.body}"
+            text = self.label
+        elif self.header:
+            text = f"{self.label}\n{self.body}"
+        else:
+            text = f"{self.label} {self.body}"
+        return f"{self.prefix}\n{text}" if self.prefix else text
+
+
+def _is_timestamp_line(stripped: str) -> bool:
+    """True for a line that is only `[date]` or `[date time[ zone]]` with a real calendar date."""
+    m = _TIMESTAMP_LINE_RE.match(stripped)
+    if not m:
+        return False
+    try:
+        date.fromisoformat(m.group(1))
+    except ValueError:
+        return False
+    return True
 
 
 def extract_note_date_tokens(heading: str, text: str) -> str:
@@ -160,32 +182,49 @@ def extract_note_date_tokens(heading: str, text: str) -> str:
 def _split_dialogue_turns(text: str) -> list[_Turn] | None:
     """Parse speaker turns when `text` represents a multi-turn conversation transcript."""
     lines = text.splitlines()
-    raw_turns: list[tuple[str, str, bool, list[str]]] = []
+    raw_turns: list[tuple[str, str, bool, list[str], str]] = []
     preamble: list[str] = []
+    # A timestamp line (and any blank lines after it) waits here until the next line shows
+    # whether it heads a turn (it moves onto that turn) or is ordinary text (it stays put).
+    pending: list[str] = []
+
+    def _flush_pending() -> None:
+        if pending:
+            (raw_turns[-1][3] if raw_turns else preamble).extend(pending)
+            pending.clear()
 
     for line in lines:
         stripped = line.strip()
+        if _is_timestamp_line(stripped):
+            _flush_pending()
+            pending.append(line)
+            continue
+        if pending and not stripped:
+            pending.append(line)
+            continue
         m_prefix = _TURN_PREFIX_RE.match(stripped)
         m_header = None if m_prefix else _TURN_HEADER_RE.match(stripped)
         match = m_prefix or m_header
         if match:
             low = match.group(1).casefold()
             role = "user" if low in _USER_ROLES else "assistant"
+            stamp = pending[0].strip() if pending else ""
+            pending.clear()
             # Keep the label as written so that re-rendering never rewrites stored text.
             if m_prefix:
                 label = stripped[: m_prefix.start(2)].rstrip()
                 first_line = m_prefix.group(2).strip()
-                raw_turns.append((role, label, False, [first_line] if first_line else []))
+                raw_turns.append((role, label, False, [first_line] if first_line else [], stamp))
             else:
-                raw_turns.append((role, stripped, True, []))
-        elif raw_turns:
-            raw_turns[-1][3].append(line)
+                raw_turns.append((role, stripped, True, [], stamp))
         else:
-            preamble.append(line)
+            _flush_pending()
+            (raw_turns[-1][3] if raw_turns else preamble).append(line)
+    _flush_pending()
 
     # Guard against non-dialogue technical lists (e.g. `Model: v2` + `User: admin`): a
     # transcript starts with a user turn and has a user turn answered by an assistant turn.
-    roles = [role for role, _, _, _ in raw_turns]
+    roles = [t[0] for t in raw_turns]
     answered = any(a == "user" and b == "assistant" for a, b in pairwise(roles))
     if len(raw_turns) < 2 or roles[0] != "user" or not answered:
         return None
@@ -194,10 +233,18 @@ def _split_dialogue_turns(text: str) -> list[_Turn] | None:
     pre_text = "\n".join(preamble).strip()
     if pre_text:
         turns.append(_Turn("preamble", "", pre_text))
-    for role, label, header, body_lines in raw_turns:
+    carry = ""  # a timestamp whose turn had no body moves on to the next kept turn
+    for role, label, header, body_lines, stamp in raw_turns:
         body = "\n".join(body_lines).strip()
+        stamp = f"{carry}\n{stamp}".strip() if carry else stamp
         if body:
-            turns.append(_Turn(role, label, body, header))
+            turns.append(_Turn(role, label, body, header, stamp))
+            carry = ""
+        else:
+            carry = stamp
+    if carry and turns:
+        last = turns[-1]
+        turns[-1] = replace(last, body=f"{last.body}\n{carry}")
     if sum(1 for t in turns if t.role != "preamble") < 2:
         return None
     return turns

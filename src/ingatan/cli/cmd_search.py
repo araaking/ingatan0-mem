@@ -15,6 +15,11 @@ from ingatan.search.core import FactHit, RecallExplain
 _NOTE_EXCERPT_CHARS = 400
 
 
+def _replaces_note(hit: FactHit) -> str:
+    """Why a hit is there when it stands in for an older fact that matched the query."""
+    return f" (current version of {hit.replaces})" if hit.replaces else ""
+
+
 def _json_hit(
     hit: FactHit, explanations: dict[str, RecallExplain], *, explain: bool
 ) -> dict[str, Any]:
@@ -25,6 +30,8 @@ def _json_hit(
         "status": hit.status,
         "final_score": detail.final_score if detail is not None else hit.score,
     }
+    if hit.replaces:
+        entry["replaces"] = hit.replaces
     if detail is not None:
         entry.update(
             {
@@ -138,10 +145,16 @@ def recall_command(
             from ingatan.search.assemble import assemble_recall
 
             def _fmt_full(hit: search.FactHit) -> str:
-                return f"{hit.id}\tscore={hit.score:.4f}\t{hit.status}\t{safe(hit.text)}"
+                return (
+                    f"{hit.id}\tscore={hit.score:.4f}\t{hit.status}\t{safe(hit.text)}"
+                    f"{_replaces_note(hit)}"
+                )
 
             def _fmt_compact(hit: search.FactHit) -> str:
-                return f"[{hit.id}] {safe(' '.join(hit.text.split()))} ({hit.status})"
+                return (
+                    f"[{hit.id}] {safe(' '.join(hit.text.split()))} ({hit.status})"
+                    f"{_replaces_note(hit)}"
+                )
 
             def _fmt_related(rel: search.FactHit) -> str:
                 return f"[{rel.id}] {safe(' '.join(rel.text.split()))} ({rel.status})"
@@ -199,7 +212,10 @@ def recall_command(
             )
             printed = True
         for hit in result.facts:
-            line = f"{hit.id}\tscore={hit.score:.4f}\t{hit.status}\t{safe(hit.text)}"
+            line = (
+                f"{hit.id}\tscore={hit.score:.4f}\t{hit.status}\t{safe(hit.text)}"
+                f"{_replaces_note(hit)}"
+            )
             if explain and hit.id in result.explanations:
                 detail: RecallExplain = result.explanations[hit.id]
                 contributions = sorted(detail.signals.items(), key=lambda item: -item[1].rrf_delta)

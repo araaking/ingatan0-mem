@@ -346,7 +346,8 @@ class IngatanProvider(_Base):
             text = _one_line(hit.text)
             if len(text) > PREFETCH_FACT_CHARS:
                 text = text[: PREFETCH_FACT_CHARS - 1].rstrip() + "…"
-            lines.append(f"- [{hit.id}] {text} ({hit.status} | {hit.tier} | by {agent})")
+            replaces = f" (current version of {hit.replaces})" if hit.replaces else ""
+            lines.append(f"- [{hit.id}] {text} ({hit.status} | {hit.tier} | by {agent}){replaces}")
         from ingatan.redact.tags import wrap_context
 
         # Leave room for the `<ingatan-context>` wrapper inside `PREFETCH_MAX_CHARS`.

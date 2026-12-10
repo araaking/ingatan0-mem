@@ -103,3 +103,21 @@ def test_user_prompt_injects_hits_skips_short_brief_and_repeats_and_prevents_tag
             "SELECT use_count FROM facts WHERE id = ?", (r_extra.fact_id,)
         ).fetchone()
         assert row["use_count"] == 0
+
+
+def test_injected_recall_says_which_old_fact_a_hit_replaces(ingatan_home: Path) -> None:
+    scope = Scope("tokoku", "claude-a", ingatan_home, inject_recall=True)
+    with open_context(scope) as ctx:
+        old = facts.remember(ctx, "Ongkir ke Bandung pakai JNE Rp10.000", keywords=["x"])
+        new = facts.remember(
+            ctx,
+            "Pengiriman luar kota sekarang lewat SiCepat, tarif 12 ribu",
+            keywords=["x"],
+            check_conflicts=False,
+        )
+        assert old.fact_id and new.fact_id
+        facts.supersede(ctx, old.fact_id, new.fact_id)
+    out = hooks._inject_recall_for_prompt(scope, "s1", "berapa ongkir JNE ke Bandung sekarang")  # pyright: ignore[reportPrivateUsage]
+    assert out is not None
+    assert f"[{new.fact_id}]" in out and f"(current version of {old.fact_id})" in out
+    assert f"[{old.fact_id}]" not in out

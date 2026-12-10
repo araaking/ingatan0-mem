@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ingatan.errors import ConfigError
+from ingatan.scope.configfile import split_comment
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -252,26 +253,95 @@ def _render_toml_section(section: str, values: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _scan_value_line(line: str, triple: str, depth: int, start: int = 0) -> tuple[str, int, int]:
+    """Scan one line of a TOML value. Returns `(open triple quote, bracket depth, end column)`.
+
+    The end column is just past the last character that belongs to the value, so a trailing
+    comment and the spaces before it are left out. A `#` inside a string is not a comment.
+    """
+    i = start
+    end = start
+    while i < len(line):
+        if triple:
+            if triple == '"""' and line[i] == "\\":
+                i += 2
+            elif line.startswith(triple, i):
+                i += 3
+                triple = ""
+            else:
+                i += 1
+            end = min(i, len(line))
+            continue
+        ch = line[i]
+        if line.startswith('"""', i) or line.startswith("'''", i):
+            triple = line[i : i + 3]
+            i += 3
+        elif ch in "\"'":
+            i += 1
+            while i < len(line) and line[i] != ch:
+                i += 2 if ch == '"' and line[i] == "\\" else 1
+            i += 1
+        elif ch == "#":
+            break
+        else:
+            if ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+            i += 1
+            if not ch.isspace():
+                end = i
+            continue
+        end = min(i, len(line))
+    return triple, depth, end
+
+
+def _value_extent(lines: list[str], idx: int, col: int) -> tuple[int, str]:
+    """Where the value that starts at `lines[idx][col:]` ends.
+
+    Returns `(index of its last line, what follows the value on that line)`. The second
+    part is the spaces and trailing comment, kept when the value is rewritten. A multi-line
+    array, inline table or triple-quoted string spans several lines.
+    """
+    triple, depth, end = _scan_value_line(lines[idx], "", 0, col)
+    if not triple and depth <= 0:
+        # The common one-line value: the comment split `.ingatan.toml` editing already uses.
+        return idx, split_comment(lines[idx][col:])[1]
+    last = idx
+    while (triple or depth > 0) and last + 1 < len(lines):
+        last += 1
+        triple, depth, end = _scan_value_line(lines[last], triple, depth)
+    return last, lines[last][end:]
+
+
 def _upsert_toml_keys_in_block(block_lines: list[str], values: Mapping[str, Any]) -> list[str]:
-    """Update or append keys in an existing `[section]` line block, preserving comments."""
-    result: list[str] = []
+    """Update or append keys in an existing `[section]` line block, preserving comments.
+
+    A replaced value keeps the spaces and trailing `# comment` that followed the old one.
+    An old value that spans several lines is replaced as a whole.
+    """
+    result: list[str] = [block_lines[0]] if block_lines else []
     seen: set[str] = set()
     key_pattern = re.compile(r"^(\s*)([A-Za-z0-9_.-]+|\"[^\"]+\")\s*=")
-    for idx, line in enumerate(block_lines):
-        if idx == 0:
-            result.append(line)
-            continue
+    idx = 1
+    while idx < len(block_lines):
+        line = block_lines[idx]
         match = key_pattern.match(line)
-        if match:
-            raw_key = match.group(2).strip().strip('"')
-            if raw_key in values:
-                seen.add(raw_key)
-                result.append(
-                    f"{match.group(1)}{_format_toml_key(raw_key)} = "
-                    f"{_format_toml_value(values[raw_key])}"
-                )
-                continue
-        result.append(line)
+        if not match:
+            result.append(line)
+            idx += 1
+            continue
+        last, tail = _value_extent(block_lines, idx, match.end())
+        raw_key = match.group(2).strip().strip('"')
+        if raw_key in values:
+            seen.add(raw_key)
+            result.append(
+                f"{match.group(1)}{_format_toml_key(raw_key)} = "
+                f"{_format_toml_value(values[raw_key])}{tail}"
+            )
+        else:
+            result.extend(block_lines[idx : last + 1])
+        idx = last + 1
     # Insert missing keys before trailing blank lines so formatting stays tidy.
     insert_at = len(result)
     while insert_at > 1 and not result[insert_at - 1].strip():
