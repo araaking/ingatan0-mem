@@ -35,6 +35,7 @@ from ingatan.scope import (
     Context,
     EmbeddingConfig,
     EpisodesConfig,
+    LlmConfig,
     Scope,
     load_embeddings,
     open_context,
@@ -390,6 +391,10 @@ def _render_recall(
                 "supersede(old, new) if one is outdated, or confirm(id, reason) naming the "
                 "other fact id if both are true."
             )
+            footer_parts.append(
+                "Verification & abstention guardrail: prefer the newest claim, surface "
+                "both sides of a contested pair, and abstain when evidence is missing."
+            )
         if include_closed:
             footer_parts.append(
                 "Closed facts (superseded, expired or retracted) are included above."
@@ -425,6 +430,16 @@ def _render_recall(
         if plan.id_only:
             lines.append("")
             lines.append("also matched: " + ", ".join(plan.id_only))
+        # G2: contested summary (from eling `[CONTESTED CLAIMS — VERIFY PROVENANCE]`).
+        # Collected from the rendered hits so what the agent reads matches what is listed.
+        rendered_hits = [*plan.full, *plan.compact]
+        contested = [h for h in rendered_hits if "possible conflict" in h.status]
+        if contested:
+            lines.append("")
+            lines.append("[CONTESTED CLAIMS — VERIFY PROVENANCE]")
+            for hit in contested:
+                agent = str(hit.source.get("agent") or "unknown")
+                lines.append(f"- [{hit.id}] {_flat(hit.text)} ({hit.date}, by {agent}, {hit.tier})")
         if plan.skipped_served:
             lines.append("")
             lines.append("already shown in this session: " + ", ".join(plan.skipped_served))
@@ -578,6 +593,9 @@ BetweenArg = Annotated[
         min_length=2,
         max_length=2,
     ),
+]
+DetailsArg = Annotated[
+    bool, Field(description="If false, return abstract (L0) one-liners instead of full text.")
 ]
 TextArg = Annotated[
     str, Field(description="The fact: one self-contained statement.", max_length=8000)
@@ -762,10 +780,12 @@ def _exec_recall(
     max_tokens: int | None = None,
     skip_served: bool = False,
     between: list[str] | None = None,
+    details: bool = True,
     *,
     remote: bool = False,
     ledger: RecallLedger | None = None,
 ) -> str:
+    compact = compact or not details
     effective_notes = notes if notes is not None else (0 if compact else 2)
     effective_budget = max_tokens if max_tokens is not None else ctx.scope.recall_token_budget
     # When token budgeting or session deduplication may suppress hits, defer touching so
@@ -951,6 +971,24 @@ def _exec_history(ctx: Context, id_or_entity: str, *, remote: bool = False) -> s
     return _history_text(id_or_entity, facts.history(ctx, id_or_entity), remote=remote)
 
 
+REFLECT_DOC = (
+    "Reflect(query): answer a question from stored facts with mandatory "
+    "[f_...] citations, or abstain when no fact answers it. "
+    "Only registered when an `[llm]` model is configured."
+)
+
+
+def _exec_reflect(ctx: Context, query: str) -> str:
+    from ingatan.reflect import reflect
+
+    return reflect(ctx, query)
+
+
+ReflectQueryArg = Annotated[
+    str, Field(description="Question to answer from memory.", max_length=1000)
+]
+
+
 # ---- the eight tools, declared once ------------------------------------------------
 
 
@@ -967,7 +1005,9 @@ class _ToolSpec:
     `run(ctx, **arguments)` does the work. Both servers register every spec (`_register`);
     the multi-business server adds a `business` argument in front. `remote` names a tool
     whose body is told whether the client is on another machine. `writes` marks tools that
-    mutate the store and are hidden in read-only mode.
+    mutate the store and are hidden in read-only mode. `idempotent` is passed to the SDK as
+    `idempotentHint` (progressive tool discovery, G6): read tools are idempotent, writes
+    leave it unset so clients do not assume a retry is safe.
     """
 
     name: str
@@ -978,10 +1018,11 @@ class _ToolSpec:
     writes: bool = False
     destructive: bool = False
     uses_ledger: bool = False
+    idempotent: bool | None = None
 
 
 TOOL_SPECS: tuple[_ToolSpec, ...] = (
-    _ToolSpec("brief", BRIEF_DOC, _exec_brief, writes=False, uses_ledger=True),
+    _ToolSpec("brief", BRIEF_DOC, _exec_brief, writes=False, uses_ledger=True, idempotent=True),
     _ToolSpec(
         "recall",
         RECALL_DOC,
@@ -998,10 +1039,12 @@ TOOL_SPECS: tuple[_ToolSpec, ...] = (
             _param("max_tokens", MaxTokensArg, None),
             _param("skip_served", SkipServedArg, False),
             _param("between", BetweenArg, None),
+            _param("details", DetailsArg, True),
         ),
         remote=True,
         writes=False,
         uses_ledger=True,
+        idempotent=True,
     ),
     _ToolSpec(
         "remember",
@@ -1062,6 +1105,7 @@ TOOL_SPECS: tuple[_ToolSpec, ...] = (
         (_param("id_or_entity", HistoryTargetArg),),
         remote=True,
         writes=False,
+        idempotent=True,
     ),
 )
 
@@ -1096,6 +1140,14 @@ _CAPTURE_EPISODE_SPEC = _ToolSpec(
         _param("session_id", EpisodeSessionArg, None),
     ),
     writes=True,
+)
+_REFLECT_SPEC = _ToolSpec(
+    "reflect",
+    REFLECT_DOC,
+    _exec_reflect,
+    (_param("query", ReflectQueryArg),),
+    writes=False,
+    idempotent=True,
 )
 
 # Runs a tool body for the business named by the call (None on the single-business server).
@@ -1132,6 +1184,7 @@ def _register(
     annotations = ToolAnnotations(
         read_only_hint=not spec.writes,
         destructive_hint=spec.destructive,
+        idempotent_hint=spec.idempotent,
         open_world_hint=False,
     )
     server.tool(
@@ -1183,6 +1236,8 @@ def build_server(
         specs.extend(_CONSOLIDATE_SPECS)
     if ctx.scope.episodes.mcp_capture:
         specs.append(_CAPTURE_EPISODE_SPEC)
+    if ctx.scope.llm.provider != "none":
+        specs.append(_REFLECT_SPEC)
     for spec in specs:
         if ctx.scope.read_only and spec.writes:
             continue
@@ -1207,6 +1262,7 @@ def build_multi_server(
     consolidate: ConsolidateConfig | None = None,
     episodes: EpisodesConfig | None = None,
     record_misses: bool = False,
+    llm: LlmConfig | None = None,
 ) -> tuple[MCPServer, dict[str, Context]]:
     """Build one MCP server serving an explicit allowlist of businesses (no cross-business search).
 
@@ -1216,6 +1272,7 @@ def build_multi_server(
     resolved_embeddings = embeddings if embeddings is not None else EmbeddingConfig()
     resolved_consolidate = consolidate if consolidate is not None else ConsolidateConfig()
     resolved_episodes = episodes if episodes is not None else EpisodesConfig()
+    resolved_llm = llm if llm is not None else LlmConfig()
     allowed = tuple(businesses)
     allowed_set = frozenset(allowed)
     opened: dict[str, Context] = {}
@@ -1251,6 +1308,7 @@ def build_multi_server(
                     consolidate=resolved_consolidate,
                     episodes=resolved_episodes,
                     record_misses=record_misses,
+                    llm=resolved_llm,
                 )
                 ctx = opened[name] = _open_with_retry(scope)
                 if not read_only and embed_store.is_enabled(scope.embeddings):
@@ -1309,6 +1367,8 @@ def build_multi_server(
         specs.extend(_CONSOLIDATE_SPECS)
     if resolved_episodes.mcp_capture:
         specs.append(_CAPTURE_EPISODE_SPEC)
+    if resolved_llm.provider != "none":
+        specs.append(_REFLECT_SPEC)
     for spec in specs:
         if read_only and spec.writes:
             continue

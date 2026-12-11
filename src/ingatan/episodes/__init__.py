@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from pathlib import Path
 from ingatan import audit, timeutil
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
-from ingatan.redact import redact
+from ingatan.redact import is_poisoning, redact
 from ingatan.redact.tags import strip_blocks
 from ingatan.scope import Context, Scope, data_home, open_context, resolve_scope
 
@@ -21,12 +22,14 @@ __all__ = [
     "MAX_OFFER",
     "MAX_OFFERS_PER_EPISODE",
     "MAX_PENDING_EPISODES",
+    "POISON_SIGNAL",
     "REDACT_MARGIN",
     "RETENTION_DAYS",
     "SESSION_MAX",
     "TRUNCATE_AT",
     "Episode",
     "capture",
+    "capture_receipt",
     "capture_turn",
     "count_failure",
     "detect_signal",
@@ -58,6 +61,9 @@ MAX_OFFERS_PER_EPISODE = 3
 
 ERROR_LOG_NAME = "capture-errors.log"
 CORRECTION_SIGNAL = "correction"
+# G5: a captured turn that matches the poisoning detector is kept as evidence
+# but never offered for digest — `offer`/`pending` skip it (see below).
+POISON_SIGNAL = "poisoned"
 
 # Anchored Indonesian & English user-correction patterns (F9). Favours missing a correction
 # over inventing one: phrases like "salah satu", "tidak salah", and "kalau tidak salah"
@@ -85,7 +91,9 @@ _FALSE_CORRECTION_RE = re.compile(
 
 
 def detect_signal(user_text: str) -> str | None:
-    """Return `'correction'` when `user_text` clearly starts a sentence correcting something."""
+    """`'poisoned'` for injection turns, else `'correction'`, else None."""
+    if is_poisoning(user_text or "") is not None:
+        return POISON_SIGNAL
     text = (user_text or "").strip()
     if not text:
         return None
@@ -108,6 +116,9 @@ class Episode:
     offered: int
     processed_at: str | None
     signal: str | None = None
+    actor_role: str = "user"
+    verified: bool = False
+    receipt: str | None = None
 
 
 def _episode(row: sqlite3.Row) -> Episode:
@@ -123,6 +134,9 @@ def _episode(row: sqlite3.Row) -> Episode:
         offered=row["offered"],
         processed_at=row["processed_at"],
         signal=row["signal"] if "signal" in keys else None,
+        actor_role=str(row["actor_role"]) if "actor_role" in keys and row["actor_role"] else "user",
+        verified=bool(row["verified"]) if "verified" in keys else False,
+        receipt=str(row["receipt"]) if "receipt" in keys and row["receipt"] else None,
     )
 
 
@@ -211,6 +225,52 @@ def capture_turn(
     return True, episode_id, signal
 
 
+def capture_receipt(
+    ctx: Context,
+    *,
+    command: str,
+    exit_code: int,
+    error: str = "",
+    session: str | None = None,
+) -> int | None:
+    """Store one verified tool receipt as an episode (G4). Never raises.
+
+    Only verification commands (`test|lint|build|check`) or failures
+    (`exit_code != 0`) are stored; anything else returns None. The stored
+    text is `command` + the first 160 chars of `error` (redacted);
+    stdout/stderr beyond that is never kept.
+    """
+    cmd = (command or "").strip()
+    if not cmd:
+        return None
+    lowered = cmd.casefold()
+    if not any(k in lowered for k in ("test", "lint", "build", "check")) and exit_code == 0:
+        return None
+    err = redact((error or "").strip()[:160])
+    receipt = json.dumps({"command": cmd[:500], "exit_code": exit_code, "error": err})
+    role = "tool" if exit_code == 0 else "tool_error"
+    user_text = f"{cmd} (exit {exit_code})"
+    assistant_text = err[:TRUNCATE_AT] if err else f"exit {exit_code}"
+    with transaction(ctx.business):
+        cursor = ctx.business.execute(
+            "INSERT INTO episodes "
+            "(agent, session, user_text, assistant_text, created_at, status, signal, "
+            "actor_role, verified, receipt) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, 1, ?)",
+            (
+                ctx.scope.agent,
+                None if session is None else _clean(session, SESSION_MAX),
+                redact(user_text[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
+                redact(assistant_text[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
+                timeutil.iso(timeutil.now()),
+                role,
+                receipt,
+            ),
+        )
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
+
+
 def _log_failure(home: Path | None, exc: BaseException) -> None:
     try:
         folder = home if home is not None else data_home()
@@ -272,6 +332,7 @@ def offer(ctx: Context, limit: int = MAX_OFFER) -> list[Episode]:
     with transaction(ctx.business):
         rows = ctx.business.execute(
             "SELECT * FROM episodes WHERE agent = ? AND status = 'pending' "
+            "AND (signal IS NULL OR signal != 'poisoned') "
             "ORDER BY CASE WHEN signal = 'correction' THEN 0 ELSE 1 END, id ASC LIMIT ?",
             (ctx.scope.agent, max(limit, 0)),
         ).fetchall()

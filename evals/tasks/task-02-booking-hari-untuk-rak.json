@@ -1,0 +1,7 @@
+{
+  "id": "task-02-booking-hari-untuk-rak",
+  "title": "Agen tahu hari bongkar rak sebelum memesan gudang",
+  "fact": "Bongkar rak gudang dijadwalkan setiap tanggal 25 pukul 08.00.",
+  "keywords": ["rak", "gudang", "jadwal"],
+  "query": "jadwal bongkar rak gudang"
+}

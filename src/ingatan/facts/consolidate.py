@@ -36,7 +36,9 @@ __all__ = [
     "GroupWorkItem",
     "TwinOrSlotWorkItem",
     "abandon_pass",
+    "apply_decay",
     "finish_pass",
+    "fold_day_notes",
     "is_due",
     "preview_work",
     "render_work_list",
@@ -811,3 +813,91 @@ def finish_pass(ctx: Context, pass_id: int) -> FinishPassResult:
             f"cursor at seq {new_cursor_biz}/{new_cursor_glob})."
         ),
     )
+
+
+def apply_decay(ctx: Context) -> int:
+    """Decay `facts.confidence` x0.85 for idle, non-rule facts (G9, eling).
+
+    A fact is idle when it was not recalled for 30+ days
+    (`COALESCE(last_used, created_at)`). Rules/procedures/pinned facts
+    are never decayed. Returns the number of rows updated. Fail-open
+    when the `confidence` column is absent (pre-0020 open).
+    """
+    now = now_iso()
+    try:
+        with transaction(ctx.business):
+            cur = ctx.business.execute(
+                "UPDATE facts SET confidence = confidence * 0.85 "
+                "WHERE confidence > 0.35 "
+                "AND category NOT IN ('rule', 'procedure') "
+                "AND pinned = 0 "
+                "AND superseded_by IS NULL AND valid_to IS NULL "
+                "AND julianday(?) - julianday(COALESCE(last_used, created_at)) >= 30",
+                (now,),
+            )
+            return cur.rowcount or 0
+    except Exception:
+        return 0
+
+
+def fold_day_notes(ctx: Context, date: str) -> int:
+    """Fold same-day episodic facts sharing an entity into one summary (G9).
+
+    Mutates via the public `remember`/`supersede` so every write is
+    logged and undoable. Groups with <3 facts are untouched. Returns
+    the number of groups folded. Pinned/rule/procedure are never folded.
+    """
+    from ingatan.facts.change import supersede as _supersede
+    from ingatan.facts.create import remember as _remember
+
+    if ctx.scope.read_only:
+        return 0
+    try:
+        rows = ctx.business.execute(
+            "SELECT id, text, entities, tier, category FROM facts "
+            "WHERE substr(valid_from, 1, 10) = ? AND superseded_by IS NULL "
+            "AND category = 'fact' AND pinned = 0 "
+            "ORDER BY seq ASC LIMIT 200",
+            (date,),
+        ).fetchall()
+    except Exception:
+        return 0
+    # Group by first entity (casefolded); entity-free facts group by day only.
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        ents = loads_list(str(row["entities"]))
+        key = ents[0].casefold() if ents else f"__day_{date}"
+        groups.setdefault(key, []).append(
+            {"id": str(row["id"]), "text": str(row["text"]), "tier": str(row["tier"])}
+        )
+    folded = 0
+    for key, members in groups.items():
+        if len(members) < 3 or len(members) > 20:
+            continue
+        tier = members[0]["tier"]
+        if tier == "global":
+            continue  # global files are consolidated from their own business context
+        first_lines = " ".join(m["text"][:80] for m in members[:3])
+        summary = f"Ringkasan {len(members)} catatan {date} ({key}): {first_lines}"
+        try:
+            result = _remember(
+                ctx,
+                summary,
+                keywords=["ringkasan"],
+                entities=[key] if not key.startswith("__") else [],
+                tier=tier,  # type: ignore[arg-type]
+                category="fact",
+                derived_from=[m["id"] for m in members],
+                check_conflicts=False,
+            )
+        except Exception:
+            continue
+        assert result.fact_id is not None
+        for member in members:
+            with_ctx = ctx
+            try:
+                _supersede(with_ctx, member["id"], result.fact_id)
+            except Exception:
+                continue
+        folded += 1
+    return folded

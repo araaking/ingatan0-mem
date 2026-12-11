@@ -28,7 +28,7 @@ from ingatan.facts._util import (
 )
 from ingatan.facts._util import clean_text as _clean_text
 from ingatan.facts.links import link_facts, pin_cap_message, pinned_in_tier
-from ingatan.redact import MARKER
+from ingatan.redact import MARKER, is_poisoning
 from ingatan.redact.tags import strip_private
 from ingatan.scope import Context, find_fact
 from ingatan.search import (
@@ -131,9 +131,13 @@ def create_fact(
     if basis not in ("stated", "inferred"):
         raise ValidationError(f"Unknown basis '{basis}'. Use stated or inferred.")
     slot = validate_slot(fields.get("slot"))
+    # G12: L0 abstract — first sentence, ≤140 chars. Heuristic, never a model.
+    _flat = " ".join(safe_text.split())
+    _abstract = _flat.split(". ", 1)[0][:140] if _flat else ""
     row: dict[str, Any] = {
         "id": fact_id,
         "text": safe_text,
+        "abstract": _abstract,
         "entities": json.dumps(safe_entities, ensure_ascii=False),
         "keywords": json.dumps(safe_keywords, ensure_ascii=False),
         "tier": fields["tier"],
@@ -763,6 +767,12 @@ def _prepare(
     clean_text = _clean_text(stripped_text)
     if had_private and not clean_text:
         raise ValidationError("The fact text is empty after removing private blocks.")
+    poison = is_poisoning(clean_text)
+    if poison is not None:
+        raise ValidationError(
+            f"Refused: the text looks like a prompt-injection / poisoning attempt "
+            f"(matched: {poison}). Nothing was stored."
+        )
     _check_sizes(
         clean_text,
         keywords=keywords,

@@ -1,0 +1,30 @@
+{
+  "id": "literal-01-error-code",
+  "title": "Kode error E3012 ketemu lewat literal walau BM25 memecahnya",
+  "category": "literal",
+  "source": "pattern",
+  "actors": {
+    "asisten": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "err",
+      "text": "Error E3012: trace file missing di modul ingest, cek file_hash.",
+      "keywords": ["error", "ingest"]
+    },
+    {
+      "op": "remember",
+      "key": "noise",
+      "text": "Catatan rapat umum membahas jadwal dan menu tanpa kode apapun.",
+      "keywords": ["rapat", "menu"]
+    },
+    {
+      "op": "recall",
+      "query": "E3012:",
+      "limit": 5,
+      "expect_first": "err",
+      "expect_top5": ["err"]
+    }
+  ]
+}

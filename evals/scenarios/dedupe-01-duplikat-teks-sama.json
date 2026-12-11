@@ -1,0 +1,32 @@
+{
+  "id": "dedupe-01-duplikat-teks-sama",
+  "title": "Dua teks hampir sama tetap terurut skor, yang pertama tetap pertama",
+  "category": "dedupe",
+  "source": "pattern",
+  "actors": {
+    "asisten": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "first",
+      "text": "Stok kopi habis dan perlu belanja ulang.",
+      "entities": ["kopi", "stok"],
+      "keywords": ["stok", "kopi"]
+    },
+    {
+      "op": "remember",
+      "key": "second",
+      "text": "Stok kopi habis dan perlu belanja ulang sekarang.",
+      "entities": ["kopi", "stok"],
+      "keywords": ["stok", "kopi"]
+    },
+    {
+      "op": "recall",
+      "query": "stok kopi habis",
+      "limit": 5,
+      "expect_first": "first",
+      "expect_top5": ["first", "second"]
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+"""Static standing-rules file (`rules/AGENTS.md`, G3 from eling).
+
+Active `rule` / `preference` facts (kind stable) are rendered to a compact,
+prompt-prefix-friendly Markdown file so coding agents load them once at the
+top of the prompt. Bounded to 180 lines / 20,000 bytes, written atomically
+(temp file + `os.replace`). Hooks that already load AGENTS.md skip the
+`## Rule` block here on purpose — the file is the source, not the brief.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from ingatan.scope import Context
+from ingatan.search import is_valid_sql
+
+__all__ = ["MAX_BYTES", "MAX_LINES", "render_rules", "rules_path", "sync_rules_file"]
+
+MAX_LINES = 180
+MAX_BYTES = 20_000
+HEADER = "# Ingatan standing rules (generated — do not edit by hand)\n"
+
+
+def rules_path(ctx: Context) -> Path:
+    """Default location: `<INGATAN_HOME>/AGENTS.md`."""
+    return ctx.scope.home / "AGENTS.md"
+
+
+def render_rules(ctx: Context) -> str:
+    """Render stable rule/preference facts visible to `ctx`, bounded."""
+    from ingatan import timeutil
+
+    stamp = timeutil.iso(timeutil.now())
+    lines: list[str] = [HEADER.rstrip()]
+    for conn in ctx.connections():
+        rows = conn.execute(
+            f"SELECT * FROM facts WHERE {is_valid_sql()} "
+            f"AND {ctx.visible_sql(conn)} "
+            "AND category IN ('rule', 'preference') AND kind = 'stable' "
+            "ORDER BY pinned DESC, use_count DESC, last_used DESC, valid_from DESC, seq DESC",
+            {"now": stamp, **ctx.params},
+        ).fetchall()
+        for row in rows:
+            text = " ".join(row["text"].split())
+            lines.append(f"- [{row['id']}] {text}")
+    # Deduplicate identical rendered lines, first wins.
+    seen: set[str] = set()
+    uniq: list[str] = []
+    for line in lines:
+        if line not in seen:
+            seen.add(line)
+            uniq.append(line)
+    lines = uniq
+    # Bound: whole lines only, never cut mid-line.
+    out: list[str] = []
+    total = 0
+    for line in lines:
+        if len(out) >= MAX_LINES:
+            break
+        cost = len(line.encode("utf-8")) + 1
+        if out and total + cost > MAX_BYTES:
+            break
+        out.append(line)
+        total += cost
+    return "\n".join(out) + "\n"
+
+
+def sync_rules_file(ctx: Context) -> Path:
+    """Render and atomically write the rules file. Returns its path."""
+    path = rules_path(ctx)
+    content = render_rules(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, path)
+    return path

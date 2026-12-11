@@ -1,7 +1,7 @@
 # Ingatan eval report
 
-Date: 2026-12-10  
-Result: 84 scenarios: 81 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
+Date: 2026-12-11  
+Result: 90 scenarios: 87 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
 
@@ -9,14 +9,14 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 97.7% (88 checks) | over 80% |
-| hit@1 | 90.9% (88 checks) | higher is better |
-| MRR@10 | 0.860 (88 checks) | higher is better |
-| stale rate | 0.0% (117 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 189 results) | 0 |
+| recall@5 | 97.9% (94 checks) | over 80% |
+| hit@1 | 91.5% (94 checks) | higher is better |
+| MRR@10 | 0.861 (94 checks) | higher is better |
+| stale rate | 0.0% (123 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 198 results) | 0 |
 | tokens per brief | mean 83, max 256 (24 briefs) | about 1,000 |
-| tokens per recall | mean 41 (117 recalls) | reported |
-| recall time | p50 3.9 ms, p95 18.5 ms | reported (machine-dependent) |
+| tokens per recall | mean 41 (123 recalls) | reported |
+| recall time | p50 16.8 ms, p95 103.8 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
@@ -25,12 +25,14 @@ Network attempts during the run: 0
 | accent | 1 | 100.0% | 100.0% | 1.000 |
 | brief | 3 | 100.0% | 100.0% | 1.000 |
 | conflict | 17 | 100.0% | 100.0% | 0.804 |
+| dedupe | 2 | 100.0% | 100.0% | 0.750 |
 | filter | 1 | 100.0% | 100.0% | 1.000 |
 | forget | 3 | 100.0% | 100.0% | 1.000 |
 | graph | 1 | 100.0% | 100.0% | 1.000 |
 | inflection | 10 | 100.0% | 90.0% | 0.933 |
 | leak-agent | 4 | 100.0% | 100.0% | 1.000 |
 | leak-business | 4 | 100.0% | 100.0% | 1.000 |
+| literal | 4 | 100.0% | 100.0% | 1.000 |
 | noise | 2 | 100.0% | 100.0% | 1.000 |
 | paraphrase | 2 | 0.0% | 0.0% | 0.000 |
 | partial-word | 4 | 100.0% | 75.0% | 0.875 |
@@ -71,6 +73,8 @@ Definitions are in `evals/README.md`.
 | conflict-10-konsolidasi-bersihkan-toko | conflict | pattern | PASS |  |
 | conflict-incident-01-entitas-umum-tidak-konflik | conflict | incident | PASS |  |
 | conflict-incident-02-snapshot-beda-tanggal-tidak-konflik | conflict | incident | PASS |  |
+| dedupe-01-duplikat-teks-sama | dedupe | pattern | PASS |  |
+| dedupe-02-kembar-entitas-beda | dedupe | pattern | PASS |  |
 | filter-01-aturan-ongkir-di-bawah-banyak-tarif | filter | pattern | PASS |  |
 | forget-01-fakta-agen-sendiri | forget | pattern | PASS |  |
 | forget-02-fakta-bisnis-tidak-bisa-dihapus-agen | forget | pattern | PASS |  |
@@ -96,6 +100,10 @@ Definitions are in `evals/README.md`.
 | leak-business-02-fakta-global-terlihat-di-semua-bisnis | leak-business | pattern | PASS |  |
 | leak-business-03-brief-dan-hitungan-proposal-bisnis-lain | leak-business | pattern | PASS |  |
 | leak-business-04-nama-agen-sama-di-bisnis-berbeda | leak-business | pattern | PASS |  |
+| literal-01-error-code | literal | pattern | PASS |  |
+| literal-02-camel-case | literal | pattern | PASS |  |
+| literal-03-file-path | literal | pattern | PASS |  |
+| literal-04-quoted-phrase | literal | pattern | PASS |  |
 | noise-01-pertanyaan-di-luar-topik-tanpa-hasil | noise | pattern | PASS |  |
 | noise-incident-01-tabrakan-satu-kata-di-luar-topik | noise | incident | PASS |  |
 | paraphrase-01-jam-tutup-operasional | paraphrase | pattern | XFAIL | step 2 (recall): query 'batas akhir operasional malam': expected in top 5: f1; top 5 was nothing |

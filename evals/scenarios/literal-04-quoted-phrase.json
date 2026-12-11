@@ -1,0 +1,30 @@
+{
+  "id": "literal-04-quoted-phrase",
+  "title": "Frase berkutip kopi susu mengalahkan dua kata terpisah",
+  "category": "literal",
+  "source": "pattern",
+  "actors": {
+    "asisten": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "exact",
+      "text": "Harga kopi susu naik jadi Rp 18.000 mulai Senin.",
+      "keywords": ["kopi", "susu", "harga"]
+    },
+    {
+      "op": "remember",
+      "key": "split",
+      "text": "Kopi hitam diskon dan susu UHT promo di toko.",
+      "keywords": ["kopi", "susu", "diskon"]
+    },
+    {
+      "op": "recall",
+      "query": "harga \"kopi susu\" naik",
+      "limit": 5,
+      "expect_first": "exact",
+      "expect_top5": ["exact"]
+    }
+  ]
+}

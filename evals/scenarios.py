@@ -47,6 +47,8 @@ CATEGORIES = (
     "retract",
     "paraphrase",
     "temporal",
+    "literal",
+    "dedupe",
 )
 SOURCES = ("pattern", "incident")
 NEEDS = ("keywords", "trigram", "embeddings")

@@ -1,0 +1,31 @@
+{
+  "id": "dedupe-02-kembar-entitas-beda",
+  "title": "Teks sama tapi entitas beda tetap tampil dua-duanya sebagai konflik",
+  "category": "dedupe",
+  "source": "pattern",
+  "actors": {
+    "asisten": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "tokoa",
+      "text": "Paket dikirim memakai ekspedisi reguler.",
+      "entities": ["paket A"],
+      "keywords": ["paket", "ekspedisi"]
+    },
+    {
+      "op": "remember",
+      "key": "tokob",
+      "text": "Paket dikirim memakai ekspedisi reguler.",
+      "entities": ["paket B"],
+      "keywords": ["paket", "ekspedisi"]
+    },
+    {
+      "op": "recall",
+      "query": "paket dikirim ekspedisi",
+      "limit": 5,
+      "expect_top5": ["tokoa", "tokob"]
+    }
+  ]
+}
