@@ -37,7 +37,9 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["MARKER", "redact"]
+from ingatan.redact.poisoning import POISON_PHRASES, is_poisoning
+
+__all__ = ["MARKER", "POISON_PHRASES", "is_poisoning", "redact"]
 
 MARKER = "[redacted]"
 

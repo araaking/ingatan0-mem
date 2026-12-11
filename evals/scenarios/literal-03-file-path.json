@@ -1,0 +1,30 @@
+{
+  "id": "literal-03-file-path",
+  "title": "Fragmen path /core.py menemukan baris config yang menyebutnya",
+  "category": "literal",
+  "source": "pattern",
+  "actors": {
+    "asisten": { "business": "tokoku", "agent": "asisten" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "cfg",
+      "text": "Config timeout ada di src/ingatan/search/core.py baris 42.",
+      "keywords": ["config", "timeout"]
+    },
+    {
+      "op": "remember",
+      "key": "noise",
+      "text": "Harga kopi naik dan pelanggan mengeluh soal rasa.",
+      "keywords": ["kopi", "harga"]
+    },
+    {
+      "op": "recall",
+      "query": "/core.py",
+      "limit": 5,
+      "expect_first": "cfg",
+      "expect_top5": ["cfg"]
+    }
+  ]
+}

@@ -43,7 +43,9 @@ from ingatan.search.stopwords import (
     distinct_dated_snapshots,
     extract_content_tokens,
     extract_figures,
+    extract_identifier_parts,
     extract_identifier_phrases,
+    extract_quoted_phrases,
     extract_resource_ids,
 )
 
@@ -143,6 +145,15 @@ SEMANTIC_PRF_WEIGHT = 0.45
 DATE_WEIGHT = 1.0
 # Soft temporal alignment boost (weekday, window proximity, earliness/recency cue).
 TEMPORAL_SOFT_WEIGHT = 0.25 / (RRF_K + 1)
+# Identifier split (G1): camelCase / snake / kebab pieces of query tokens as a
+# weak extra signal. Well below an exact match (like the affix-root signals).
+IDENTIFIER_WEIGHT = 0.35
+# Literal fallback (G1): exact `LIKE` substring hits (error codes, paths).
+# Only runs when lexical signals are sparse, so it costs one query only when
+# BM25/trigram found almost nothing.
+LITERAL_WEIGHT = 0.75
+LITERAL_MIN_QUERY = 3
+LITERAL_TRIGGER_HITS = 3
 # Query-term coverage weight in RRF scale: ensures a fact matching most specific query tokens
 # outranks older facts that only match one or two common words plus generic signals.
 COVERAGE_WEIGHT = 1.5
@@ -155,6 +166,8 @@ USER_CHUNK_BOOST = 1.16
 OVERDUE_FACTOR = 0.94
 # Gentle tie-breaking boost for pinned facts, rules, and procedures.
 ROLE_BOOST = 0.25 / (RRF_K + 1)
+# G4/G7: verified facts (user_confirmed / tool_verified) get a small boost (eling +0.015).
+VERIFIED_BOOST = 0.015
 # Default maximum number of document excerpts and 1-hop related facts returned alongside hits.
 DEFAULT_NOTES_LIMIT = 2
 MAX_RELATED = 3
@@ -658,6 +671,65 @@ def _bm25_scores(
             scores[row["id"]] = share
             if strength is not None:
                 strength[row["id"]] = max(strength.get(row["id"], 0.0), share)
+    return scores
+
+
+def _escape_like(pattern: str) -> str:
+    """Escape LIKE wildcards (`%`, `_`, backslash) for an ESCAPE clause."""
+    return pattern.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _literal_scores(
+    ctx: Context,
+    query: str,
+    validity: str,
+    time_param: str,
+    pool: dict[str, _Candidate],
+    category: str | None = None,
+    *,
+    limit: int = CANDIDATES_PER_SIGNAL,
+    window: DateWindow | None = None,
+) -> dict[str, float]:
+    """Exact substring hits over `facts.text` (case-insensitive), from both files.
+
+    Runs only as a fallback for punctuation-heavy or code queries that FTS5
+    tokenizes away (error codes, file paths). Visibility, validity, the
+    category filter and the date window are in the SQL, so nothing the caller
+    cannot see is ever returned. Scores are 1.0 for a hit (higher is better);
+    the caller fuses them as one RRF signal with `LITERAL_WEIGHT`.
+    """
+    needle = (query or "").strip()
+    if len(needle) < LITERAL_MIN_QUERY:
+        return {}
+    pattern = f"%{_escape_like(needle)}%"
+    in_category = " AND f.category = :category" if category is not None else ""
+    in_window = f" AND {_IN_WINDOW_SQL}" if window is not None else ""
+    scores: dict[str, float] = {}
+    for conn in ctx.connections():
+        sql = (
+            "SELECT f.* FROM facts f "
+            "WHERE lower(f.text) LIKE lower(:patn) ESCAPE '\\' "
+            f"AND {validity} AND {ctx.visible_sql(conn, alias='f')}"
+            f"{in_category}{in_window} ORDER BY f.valid_from DESC, f.seq DESC LIMIT :lim"
+        )
+        params: dict[str, Any] = {"patn": pattern, "now": time_param, "lim": limit}
+        if window is not None:
+            params.update(
+                w_start=window.start,
+                w_end=window.end,
+                d_start=window.start_date,
+                d_end=window.end_date,
+            )
+        if category is not None:
+            params["category"] = category
+        params.update(ctx.params)
+        for row in conn.execute(sql, params):
+            fid = str(row["id"])
+            # Exact full-query containment scores 1.0; other LIKE hits are the only
+            # ones that reached us, so they are scored equally (the RRF rank then
+            # falls back to recency within this signal).
+            pool.setdefault(fid, _Candidate(row, conn))
+            scores[fid] = 1.0
     return scores
 
 
@@ -1398,6 +1470,16 @@ def recall(
     non_noise = [t for t in tokens if t.casefold() not in CONFLICT_NOISE_WORDS]
     trigram_tokens = [t for t in tokens if len(t) >= MIN_TRIGRAM_LENGTH]
     phrases = extract_identifier_phrases(search_query)
+    # Quoted spans (`"kopi susu"`) are looked up as phrases too (G1).
+    quoted = extract_quoted_phrases(search_query or "")
+    if quoted:
+        seen_p = {p.casefold() for p in phrases}
+        for q in quoted:
+            if q.casefold() not in seen_p:
+                phrases.append(q)
+                seen_p.add(q.casefold())
+    # Split identifier pieces (camelCase / snake / kebab) for the weak `identifier` signal (G1).
+    identifier_terms = extract_identifier_parts(search_query or "")
     bigrams = _bigram_phrases(search_query)
     qualifiers = _qualifier_phrases(search_query)
 
@@ -1463,6 +1545,25 @@ def recall(
     word_bm = lexical("word", "facts_fts", tokens, lexical_strength)
     tri_bm = lexical("tri", "facts_tri", trigram_tokens, lexical_strength)
     phrase_bm = lexical("phrase", "facts_fts", phrases)
+    # Weak identifier-piece signal (camelCase split, etc.) — below an exact match.
+    identifier_bm = lexical("identifier", "facts_fts", identifier_terms)
+    # Literal fallback: only when BM25/trigram found almost nothing (error codes, paths).
+    # Live-only (like the `date` signal): a superseded fact that matches literally does not
+    # route to its successor — the correction wordings are found by the lexical signals above.
+    literal_bm: dict[str, float] = {}
+    if (
+        len(word_bm) + len(tri_bm) < LITERAL_TRIGGER_HITS
+        and len((search_query or "").strip()) >= LITERAL_MIN_QUERY
+    ):
+        literal_bm = _literal_scores(
+            ctx,
+            search_query or "",
+            validity_sql,
+            time_param,
+            pool,
+            category,
+            window=between_window,
+        )
     bigram_bm = lexical("bigram", "facts_fts", bigrams)
     qualifier_bm = lexical("qualifier", "facts_fts", qualifiers)
     alias_word_bm = lexical("alias_word", "facts_fts", alias_terms)
@@ -1571,6 +1672,8 @@ def recall(
         ((word_bm, 1.0), "word"),
         ((tri_bm, 1.0), "tri"),
         ((phrase_bm, PHRASE_WEIGHT), "phrase"),
+        ((identifier_bm, IDENTIFIER_WEIGHT), "identifier"),
+        ((literal_bm, LITERAL_WEIGHT), "literal"),
         ((bigram_bm, BIGRAM_PHRASE_WEIGHT), "bigram"),
         ((qualifier_bm, QUALIFIER_WEIGHT), "qualifier"),
         ((alias_word_bm, ALIAS_WEIGHT), "alias_word"),
@@ -1695,6 +1798,8 @@ def recall(
                 specific_counts[fact_id] >= 1
                 or fact_id in entity_counts
                 or fact_id in phrase_bm
+                or fact_id in identifier_bm
+                or fact_id in literal_bm
                 or fact_id in sem_scores
                 or fact_id in alias_word_bm
                 or fact_id in alias_tri_bm
@@ -1718,6 +1823,8 @@ def recall(
             has_strong_signal = any(
                 fid in entity_counts
                 or fid in phrase_bm
+                or fid in identifier_bm
+                or fid in literal_bm
                 or fid in sem_scores
                 or fid in alias_word_bm
                 or fid in alias_tri_bm
@@ -1742,6 +1849,8 @@ def recall(
                     specific_counts.get(fid, 0) >= 2
                     or fid in entity_counts
                     or fid in phrase_bm
+                    or fid in identifier_bm
+                    or fid in literal_bm
                     or fid in sem_scores
                     or fid in alias_word_bm
                     or fid in alias_tri_bm
@@ -1819,6 +1928,13 @@ def recall(
             scores[fact_id] += ROLE_BOOST
             if role_boosts is not None:
                 role_boosts[fact_id] = ROLE_BOOST
+        evidence = (
+            str(cand.row["evidence"])
+            if "evidence" in keys and cand.row["evidence"]
+            else "unverified"
+        )
+        if evidence in ("user_confirmed", "tool_verified"):
+            scores[fact_id] += VERIFIED_BOOST
 
     # Freshness: a bounded boost from the age of a volatile fact (see RECENCY_BOOST), plus a
     # gentle discount when a volatile fact is past its review date (`check first`).

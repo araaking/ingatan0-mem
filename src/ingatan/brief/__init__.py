@@ -423,6 +423,16 @@ def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = Non
         f"# Ingatan brief: {ctx.scope.business} / {ctx.scope.agent}\n"
         f"Pending proposals waiting for the user: {proposals.pending_count(ctx)}"
     )
+    # G12: stable profile — top stable rules the agent should obey (supermemory ~50ms).
+    try:
+        from ingatan.brief.rules_file import render_rules
+
+        _rules = render_rules(ctx).splitlines()
+        _profile_lines = [ln for ln in _rules if ln.startswith("- [")][:5]
+        if _profile_lines:
+            header += "\n\n## Stable profile\n" + "\n".join(_profile_lines)
+    except sqlite3.Error:
+        pass
     if ctx.scope.consolidate.enabled and not ctx.scope.read_only:
         from ingatan.facts.consolidate import is_due
 

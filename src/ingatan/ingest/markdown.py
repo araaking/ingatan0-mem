@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-__all__ = ["HEADING_SEPARATOR", "Section", "split_sections"]
+__all__ = ["HEADING_SEPARATOR", "Section", "extract_wikilinks", "split_sections"]
 
 # Joins the headings of a section's ancestors: `Toko B > Ongkir`.
 HEADING_SEPARATOR = " > "
@@ -13,6 +13,19 @@ HEADING_SEPARATOR = " > "
 _HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
 _CLOSING_HASHES = re.compile(r"(?:^|[ \t]+)#+$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_WIKILINK = re.compile(r"\[\[([^\[\]\n]{1,200})\]\]")
+
+
+def extract_wikilinks(text: str) -> list[str]:
+    """Raw `[[…]]` targets in `text`, in order, deduplicated preserve-first."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for match in _WIKILINK.findall(text or ""):
+        raw = match.strip()
+        if raw and raw not in seen:
+            seen.add(raw)
+            out.append(raw)
+    return out
 
 
 @dataclass(frozen=True)

@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Literal fallback + camelCase + quoted phrase (G1, from eling)**: `search/core.py` + `search/stopwords.py` — exact `LIKE` substring hits (error codes, paths) when BM25/trigram find <3 hits (`LITERAL_WEIGHT = 0.75`), split `camelCase`/`snake_case`/`kebab-case` into weak `identifier` signal (`IDENTIFIER_WEIGHT = 0.35`), and quoted spans (`"kopi susu"`) as phrases. New eval category `literal` (4 scenarios).
+- **Near-dupe collapse + contested block (G2, from eling)**: `search/assemble.py` `dedupe_hits` (exact text + Jaccard ≥0,72, same session/tier/category — twins with different entities never collapse) into `also matched:`; `mcp/server.py` renders `[CONTESTED CLAIMS — VERIFY PROVENANCE]` + abstention guardrail. Ranking order untouched. New eval category `dedupe` (2 scenarios).
+- **Tool receipts (G4, from eling/Memori)**: migration `0019` (`episodes.actor_role/verified/receipt`, `facts.evidence`) + `episodes.capture_receipt` (only `test|lint|build|check` or failures; error ≤160 chars, never stdout). Recall boosts verified facts by `VERIFIED_BOOST = 0.015`.
+- **Trust + deterministic CRT (G7, from eling)**: migration `0019` (`agent_trust` per agent/category, angka saja — tak ada teks) + `search/trust.py` (`effective_trust`, `crt_score` 0.30/0.45/0.25, `CRT_TAU = 0.12`). `confirm` sets `evidence='user_confirmed'` and raises trust; nothing auto-merges, near-ties stay `possible conflict`.
+- **Sleep + confidence/folding (G8/G9, from eling)**: migration `0020` (`sleep_leases`, `facts.confidence/last_accessed_at`) + `episodes/sleep.py` (`try_acquire_lease` PID+TTL, `run_once`) + `facts/consolidate.py` (`apply_decay` ×0,85/30 hari, `fold_day_notes` per-hari per-entitas → ringkasan `derived_from`) + CLI `ingatan sleep --once`.
+- **Wiki wikilinks (G11, from basic-memory/EverOS)**: migration `0021` (`note_links`) + `ingest/markdown.py` `extract_wikilinks` + wiring di `ingest` (raw `[[...]]`, ter-scrub bersama `forget n_<id>`).
+- **Abstract + `details` + profil brief (G12, from OpenViking/supermemory)**: migration `0022` (`facts.abstract` kalimat pertama ≤140 char) + MCP `recall(details=False)` = compact/L0 + `## Stable profile` (5 aturan stabil teratas) di `brief`.
+- **Connector + Studio (G13, dari supermemory/OpenViking)**: `ingest/connectors.py` (`github`/`notion`/`drive` atas folder lokal, tanpa sync daemon) + `studio.py` (`GET /` read-only stdlib).
+- **`reflect` opt-in (G14, dari hindsight/honcho)**: MCP `reflect(query)` hanya bila `[llm]` aktif, menjawab dari `recall` dengan sitasi wajib `[f_...]` atau abstain. Tetap offline bila model mati.
+- **Eval tugas DolphinBench-style (G15)**: `evals/tasks.py` + `evals/tasks/task-*.json` (2 tugas proxy recall→aksi, tanpa LLM).
+- **Anti-poisoning detector bilingual (G5, from eling)**: `redact/poisoning.py` — `remember` refuses injection phrases (`ValidationError`, nothing stored), captured turns matching it are marked `signal='poisoned'` and never offered for digest (`episodes`).
+- **Progressive tool discovery (G6, from basic-memory)**: `idempotentHint` on `brief`/`recall`/`history` in `mcp/server.py` + `docs/TOOL_HINTS.md` matrix. No schema description bytes added.
+- **Static rules file (G3, from eling)**: `brief/rules_file.py` — stable `rule`/`preference` facts rendered to `<INGATAN_HOME>/AGENTS.md`, bounded 180 lines / 20 KB, atomic `temp + os.replace`.
+- **`ingatan demo` (G10, from EverOS)**: `cli/cmd_demo.py` — `remember → recall` in a temporary folder, no API key, touches nothing in `~/.ingatan`.
+
+
 ## [0.3.0] - 2026-12-10
 
 One-step setup for six harnesses, memory instructions saved from chat, recall that follows a correction to its current version, and dialogue- and date-aware retrieval, plus a code-review pass of fixes. Upgrade notes: schema migrations `0017` and `0018` run on the first open and cannot be read by 0.2.0 afterwards; the stdio MCP server stops on a project `.ingatan.toml` it has not seen before until `ingatan status` is run once in that folder; ingested notes are read again once on the next `ingatan ingest`.

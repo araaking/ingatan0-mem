@@ -21,13 +21,19 @@ __all__ = [
     "extract_content_tokens",
     "extract_date_markers",
     "extract_figures",
+    "extract_identifier_parts",
     "extract_identifier_phrases",
+    "extract_quoted_phrases",
     "extract_resource_ids",
+    "split_camel_case",
 ]
 
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 # Identifiers joined by _, -, or . (e.g. sync_report, sync_report.py, meta-ads)
 _IDENTIFIER = re.compile(r"[A-Za-z0-9]+(?:[_.-][A-Za-z0-9]+)+")
+# camelCase / PascalCase boundary: lower->Upper, or acronym end (JSONData -> JSON, Data).
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_QUOTED_PHRASE = re.compile(r'"([^"]{2,})"')
 # Google Drive / Sheet IDs (typically 25-60 base64url chars) and URLs
 _SHEET_OR_DRIVE_ID = re.compile(
     r"\b(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{25,}\b"
@@ -440,6 +446,77 @@ def extract_figures(text: str) -> set[str]:
     return figures
 
 
+def split_camel_case(token: str) -> list[str]:
+    """Split one token at camelCase / PascalCase boundaries.
+
+    `syncReport` -> `["sync", "Report"]`, `getUserById` -> `["get", "User", "By",
+    "Id"]`, `JSONData` -> `["JSON", "Data"]`. A token with no boundary (all lower,
+    all upper, or too short) is returned as-is. Parts smaller than two chars
+    are kept only if the original had a boundary: `myId` -> `["my", "Id"]`.
+    """
+    if len(token) < 4:
+        return [token]
+    if not any(ch.isalpha() for ch in token):
+        return [token]
+    if not (any(ch.islower() for ch in token) and any(ch.isupper() for ch in token)):
+        return [token]
+    parts = _CAMEL_BOUNDARY.split(token)
+    parts = [p for p in parts if p]
+    if len(parts) < 2:
+        return [token]
+    return parts
+
+
+def extract_identifier_parts(query: str) -> list[str]:
+    """Split whole query tokens at identifier/camel boundaries for extra search signal.
+
+    Every query word is split into its `_IDENTIFIER`-joined pieces (snake/kebab/dot)
+    and its camelCase pieces. Returns lowercased distinct parts shorter than the
+    original token that are at least two characters. Examples:
+    `syncReport` -> `["sync", "report"]`, `sync_report.py` -> `["sync", "report"]`.
+    """
+    seen: set[str] = set()
+    parts_out: list[str] = []
+    for token in _WORD.findall(query or ""):
+        pieces: list[str] = []
+        # camel split first, then split each piece at _, -, . (already word-split, so
+        # snake/kebab/dot only matter for the original joined form).
+        for camel_piece in split_camel_case(token):
+            for sub in re.split(r"[_\-\.]+", camel_piece):
+                if sub:
+                    pieces.append(sub)
+        for piece in pieces:
+            low = piece.casefold()
+            if len(low) >= 2 and low not in seen and low != token.casefold():
+                seen.add(low)
+                parts_out.append(piece)
+    # Joined identifiers (`sync_report.py`) are a single _WORD token already split above,
+    # but re-check with _IDENTIFIER for full coverage.
+    for match in _IDENTIFIER.findall(query or ""):
+        for sub in _WORD.findall(match):
+            low = sub.casefold()
+            if len(low) >= 2 and low not in seen:
+                # Only add if it is not already the whole token.
+                seen.add(low)
+                parts_out.append(sub)
+    return parts_out[:40]
+
+
+def extract_quoted_phrases(query: str) -> list[str]:
+    """Quoted `"…"` spans of the query, each one phrase (kept in order, no quotes)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for match in _QUOTED_PHRASE.findall(query or ""):
+        phrase = match.strip()
+        if len(phrase) < 2:
+            continue
+        key = phrase.casefold()
+        if key not in seen:
+            seen.add(key)
+            out.append(phrase)
+    return out
+
+
 def extract_identifier_phrases(query: str) -> list[str]:
     """Turn joined identifiers like `sync_report` or `sync_report.py` into FTS5 phrase strings."""
     phrases: list[str] = []
@@ -452,6 +529,16 @@ def extract_identifier_phrases(query: str) -> list[str]:
         if len(parts) >= 3 and parts[-1].casefold() in {"py", "md", "js", "ts", "json", "toml"}:
             parts = parts[:-1]
         phrase = " ".join(parts)
+        key = phrase.casefold()
+        if key not in seen:
+            seen.add(key)
+            phrases.append(phrase)
+    # camelCase identifiers: `syncReport` -> `"sync report"` phrase as well.
+    for token in _WORD.findall(query or ""):
+        pieces = split_camel_case(token)
+        if len(pieces) < 2:
+            continue
+        phrase = " ".join(pieces)
         key = phrase.casefold()
         if key not in seen:
             seen.add(key)

@@ -1,0 +1,7 @@
+{
+  "id": "task-01-kirim-email-untuk-budi",
+  "title": "Agen tahu alamat Budi sebelum menulis email",
+  "fact": "Email Budi adalah budi@tokoku.example untuk semua korespondensi pesanan.",
+  "keywords": ["budi", "email", "pesanan"],
+  "query": "email Budi untuk pesanan"
+}

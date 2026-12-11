@@ -15,6 +15,7 @@ from ingatan.cli import (  # noqa: F401  (importing registers every command)
     cmd_backup,
     cmd_conflicts,
     cmd_consolidate,
+    cmd_demo,
     cmd_episodes,
     cmd_ingest,
     cmd_memory,
@@ -22,6 +23,7 @@ from ingatan.cli import (  # noqa: F401  (importing registers every command)
     cmd_search,
     cmd_semantic,
     cmd_server,
+    cmd_sleep,
     cmd_tokens,
 )
 from ingatan.cli._shared import (

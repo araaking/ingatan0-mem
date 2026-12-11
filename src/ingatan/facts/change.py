@@ -31,6 +31,7 @@ from ingatan.facts.create import (
 )
 from ingatan.scope import Context, find_fact
 from ingatan.search import embed as embed_store
+from ingatan.search.trust import apply_outcome
 
 __all__ = [
     "MAX_REASON_CHARS",
@@ -500,10 +501,19 @@ def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = Fals
         else:
             if row["kind"] == "volatile" and row["review_interval_days"]:
                 new_review = next_review(int(row["review_interval_days"]))
+            # G7: a confirm is user verification — set evidence + raise trust.
             conn.execute(
                 "UPDATE facts SET review_after = ?, pending_proposal = NULL, "
-                "sources_changed_at = NULL WHERE id = ?",
+                "sources_changed_at = NULL, evidence = 'user_confirmed' WHERE id = ?",
                 (new_review, fact_id),
+            )
+            apply_outcome(
+                conn,
+                ctx.scope.agent,
+                str(row["category"])
+                if "category" in set(row.keys()) and row["category"]
+                else "fact",
+                positive=True,
             )
         resolved = resolve_conflicts(ctx, fact_id, "confirm", only_with=named)
         before_confirm: dict[str, Any] = {

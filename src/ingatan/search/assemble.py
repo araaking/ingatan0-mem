@@ -19,12 +19,14 @@ from ingatan.search.core import FactHit, NoteHit, RecallResult
 __all__ = [
     "DEFAULT_LEDGER_TTL_SECONDS",
     "MAX_LEDGER_ENTRIES",
+    "NEAR_DUPE_JACCARD",
     "NOTES_BUDGET_SHARE",
     "RELATED_BUDGET_SHARE",
     "AssembledRecall",
     "RecallLedger",
     "assemble_recall",
     "brief_fact_ids",
+    "dedupe_hits",
     "estimate_tokens",
     "fact_fingerprint",
 ]
@@ -34,8 +36,73 @@ DEFAULT_LEDGER_TTL_SECONDS = 1800.0
 MAX_LEDGER_ENTRIES = 512
 RELATED_BUDGET_SHARE = 0.15
 NOTES_BUDGET_SHARE = 0.25
+# G2: token-Jaccard at or above this collapses a near-duplicate into `also matched`.
+NEAR_DUPE_JACCARD = 0.72
 
 _BRIEF_ID_RE = re.compile(r"^- \[(f_[0-9a-f]{12})\]", re.MULTILINE)
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def _dedupe_tokens(text: str) -> set[str]:
+    return {w.casefold() for w in _WORD_RE.findall(text or "") if len(w) >= 2}
+
+
+def _norm_text(text: str) -> str:
+    return " ".join((text or "").split()).strip().rstrip(".,;:!?").casefold()
+
+
+def dedupe_hits(hits: tuple[FactHit, ...]) -> tuple[tuple[FactHit, ...], tuple[str, ...]]:
+    """Split hits into kept (rank order) and near-duplicates.
+
+    Exact: same normalized text + same tier/category + same entity set
+    (twins with different entities are *not* collapsed — they are a
+    possible conflict both sides should see).
+    Near: token Jaccard >= 0.72, same session (both absent counts as same),
+    same tier/category and overlapping entities (or both entity-free).
+    The first (higher-ranked) of a group is kept; the rest are returned as
+    duplicate ids for the `also matched:` line. Ranking order is untouched.
+    """
+    kept: list[FactHit] = []
+    dup_ids: list[str] = []
+    kept_tokens: list[set[str]] = []
+    kept_keys: list[tuple[str, str, str, frozenset[str]]] = []
+    for hit in hits:
+        entities = frozenset(e.casefold() for e in hit.entities)
+        key = (_norm_text(hit.text), hit.tier, hit.category, entities)
+        tokens = _dedupe_tokens(hit.text)
+        is_dup = False
+        for idx, prior in enumerate(kept):
+            if key == kept_keys[idx]:
+                is_dup = True
+                break
+            prior_tokens = kept_tokens[idx]
+            if not tokens or not prior_tokens:
+                continue
+            union = tokens | prior_tokens
+            if not union:
+                continue
+            overlap = len(tokens & prior_tokens) / len(union)
+            if overlap < NEAR_DUPE_JACCARD:
+                continue
+            if hit.tier != prior.tier or hit.category != prior.category:
+                continue
+            prior_ents = frozenset(e.casefold() for e in prior.entities)
+            if entities and prior_ents and not (entities & prior_ents):
+                continue
+            # Same session guard (eling): facts from different sessions stay distinct.
+            sess = hit.source.get("session") if isinstance(hit.source, dict) else None
+            prior_sess = prior.source.get("session") if isinstance(prior.source, dict) else None
+            if sess is not None and prior_sess is not None and sess != prior_sess:
+                continue
+            is_dup = True
+            break
+        if is_dup:
+            dup_ids.append(hit.id)
+        else:
+            kept.append(hit)
+            kept_tokens.append(tokens)
+            kept_keys.append(key)
+    return tuple(kept), tuple(dup_ids)
 
 
 def estimate_tokens(text: str) -> int:
@@ -154,11 +221,16 @@ def assemble_recall(
         else:
             candidates.append(hit)
 
+    # G2: collapse exact/near duplicates before packing (rank order untouched;
+    # duplicates join the `also matched:` line as ids).
+    kept_hits, dup_ids = dedupe_hits(tuple(candidates))
+    candidates = list(kept_hits)
+
     if max_tokens is None:
         return AssembledRecall(
             full=tuple(candidates),
             compact=(),
-            id_only=(),
+            id_only=dup_ids,
             skipped_served=tuple(skipped_served),
             related=tuple(result.related),
             notes=tuple(result.notes),
@@ -234,12 +306,17 @@ def assemble_recall(
             level = 2
 
         # Level 2: id-only line ("also matched: f_a, f_b").
-        id_cost = len(hit.id) + (len("\nalso matched: ") if not id_only else 2)
+        id_cost = len(hit.id) + (len("\nalso matched: ") if not id_only and not dup_ids else 2)
         if used + id_cost <= facts_budget or (
             not full_hits and not compact_hits and rest_count > 0
         ):
             id_only.append(hit.id)
             used += id_cost
+
+    if dup_ids:
+        # Duplicates are already counted as ids only; append them to the same line.
+        # They cost almost nothing, so they are not charged against the budget again.
+        id_only.extend(dup_ids)
 
     return AssembledRecall(
         full=tuple(full_hits),

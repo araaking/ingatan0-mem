@@ -26,7 +26,7 @@ from ingatan import audit, timeutil
 from ingatan.db import transaction
 from ingatan.errors import IngatanError, NotFoundError
 from ingatan.ingest.chunking import NoteChunk, chunk_section
-from ingatan.ingest.markdown import split_sections
+from ingatan.ingest.markdown import extract_wikilinks, split_sections
 from ingatan.redact import redact
 from ingatan.scope import Context
 from ingatan.search import embed as embed_store
@@ -280,6 +280,15 @@ def ingest_path(
                         ctx.scope.embeddings,
                         vector=vector or [],
                     )
+                # G11: wikilinks [[target]] stored alongside the note (raw, unresolved).
+                if note_id is not None:
+                    for raw_link in extract_wikilinks(chunk.text + "\n" + chunk.heading):
+                        with contextlib.suppress(sqlite3.Error):
+                            ctx.business.execute(
+                                "INSERT OR IGNORE INTO note_links (note_id, raw, target_id) "
+                                "VALUES (?, ?, NULL)",
+                                (int(note_id), raw_link),
+                            )
                 audit.write(
                     ctx.business,
                     agent=ctx.scope.agent,
