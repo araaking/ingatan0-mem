@@ -535,7 +535,8 @@ def test_known_facts_are_offered_to_the_model_with_their_ids(
     extract.extract_pending(ctx)
     sent = model.asked[0][1]
     assert "FACTS ALREADY KNOWN" in sent
-    assert f"{supplier}: Supplier gula pasir adalah toko-a." in sent
+    assert "[0]: Supplier gula pasir adalah toko-a." in sent
+    assert supplier not in sent
     # Looking facts up for the prompt is not the user using them.
     row = ctx.business.execute("SELECT use_count FROM facts WHERE id = ?", (supplier,))
     assert row.fetchone()["use_count"] == 0
@@ -978,7 +979,8 @@ def test_extract_handles_long_episode_over_1000_chars(
     report = extract.extract_pending(ctx)
     assert (report.episodes_read, report.proposed) == (1, 1)
     assert status(ctx, eid) == "processed"
-    assert known in seen_prompts[0]
+    assert "[0]: Kopi-luwak kemasan 250g dijual Rp 120.000." in seen_prompts[0]
+    assert known not in seen_prompts[0]
 
 
 def test_extract_keeps_episode_pending_when_write_aborts_mid_episode(

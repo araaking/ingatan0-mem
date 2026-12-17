@@ -15,6 +15,7 @@ __all__ = [
     "SYSTEM",
     "document_message",
     "known_block",
+    "known_block_indexed",
     "parse_answer",
     "parse_relations",
     "user_message",
@@ -40,11 +41,12 @@ Answer with one JSON object and nothing else:
 fact is about. "kind" is "volatile" for something that changes (a price, a stock level, a \
 schedule) and "stable" otherwise. When nothing is worth remembering, answer {"facts": []}.
 
-The text may be followed by a list of facts that are already known, each with an id. Do not \
-repeat one of them as a new fact. If a new fact belongs with one of them, you may add \
-"relations": [{"fact": 0, "to": "<an id from that list>", "relation": "related_to"}] to the \
-object, where "fact" is the position of your fact in "facts", counted from 0, and "relation" is \
-"related_to" or "part_of". Use only ids from that list.
+The text may be followed by a list of facts that are already known, each with an index number. \
+Do not repeat one of them as a new fact. If a new fact belongs with one of them, you may add \
+"relations": [{"fact": 0, "to": "0", "relation": "related_to"}] to the \
+object, where "fact" is the position of your fact in "facts", counted from 0, "to" is the index \
+number from that list (e.g. "0"), and "relation" is "related_to" or "part_of". Use only indices \
+from that list.
 """
 
 
@@ -95,6 +97,28 @@ def known_block(known: list[tuple[str, str]]) -> str:
         return ""
     lines = "\n".join(f"- {fact_id}: {_escape_fence(text)}" for fact_id, text in known)
     return f"\n\nFACTS ALREADY KNOWN (relate to them by id, do not repeat them):\n<<<\n{lines}\n>>>"
+
+
+def known_block_indexed(known: list[tuple[str, str]]) -> tuple[str, dict[str, str]]:
+    """Format known facts with sequential index labels (`0`, `1`, ...) and return `(block, map)`.
+
+    Small local models frequently hallucinate or mangle 12-char hex IDs (`f_...`); sequential
+    integers eliminate ID mangling while preserving deterministic resolution back to `fact_id`.
+    """
+    if not known:
+        return "", {}
+    idx_to_fact_id: dict[str, str] = {}
+    lines: list[str] = []
+    for idx, (fact_id, text) in enumerate(known):
+        key = str(idx)
+        idx_to_fact_id[key] = fact_id
+        lines.append(f"- [{key}]: {_escape_fence(text)}")
+    joined = "\n".join(lines)
+    block = (
+        '\n\nFACTS ALREADY KNOWN (relate to them by index number, e.g. "0", '
+        f"do not repeat them):\n<<<\n{joined}\n>>>"
+    )
+    return block, idx_to_fact_id
 
 
 def _object(answer: str) -> dict[str, Any] | None:

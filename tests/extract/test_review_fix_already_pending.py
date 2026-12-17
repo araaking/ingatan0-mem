@@ -60,7 +60,8 @@ def test_extract_counts_an_already_waiting_text_apart_and_adds_no_links(
 
     monkeypatch.setattr(llm, "chat", chat)
     report = extract.extract_pending(ctx)
-    assert target in asked[0]  # the model was shown the fact, so the link would have been kept
+    assert "[0]: Ongkir dasar ke Bandung Rp 10.000 per kg" in asked[0]
+    assert target not in asked[0]
     assert (report.proposed, report.already_pending, report.relations) == (0, 1, 0)
     assert report.texts == ()
     assert len(proposals.pending(ctx)) == 1
