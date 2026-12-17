@@ -538,3 +538,55 @@ def test_bridge_skips_long_in_pool_transcripts_but_discovers_zero_overlap_hop2(
     # Zero-overlap 2-hop fact STILL gets full ENTITY_BRIDGE_WEIGHT discovery.
     bridge_sig = res.explanations[hop2_id].signals["entity_bridge"]
     assert bridge_sig.weight == ENTITY_BRIDGE_WEIGHT
+
+
+def test_bridge_does_not_resurrect_gate_rejected_long_fact_with_zombie_scores(
+    ctx: Context,
+) -> None:
+    # Populate >= 8 facts (MIN_CORPUS_FOR_TAIL_GATE) so tail_ratio / noise gates engage.
+    for idx in range(8):
+        facts.remember(
+            ctx,
+            f"Unrelated warehouse archive log entry number {idx}.",
+            keywords=[f"archive{idx}", "warehouse"],
+            entities=[f"ArchiveEnt{idx}"],
+            tier="business",
+            kind="stable",
+            check_conflicts=False,
+        )
+
+    seed_id = facts.remember(
+        ctx,
+        "Deployment pipeline release checklist verification guide.",
+        keywords=["deployment", "pipeline", "release", "checklist"],
+        entities=["SharedBridgeHub"],
+        tier="business",
+        kind="stable",
+    ).fact_id
+    # Long transcript (> 1200 chars) with only a weak single-term match ("release") so it
+    # enters the pre-gate pool with word/tri scores, fails tail_ratio, and shares
+    # SharedBridgeHub with seed_id. It must NOT be resurrected by entity_bridge.
+    long_filler = " ".join(f"unrelatednoise{i}" for i in range(220))
+    assert len(long_filler) > BRIDGE_MAX_IN_POOL_TEXT_CHARS
+    rejected_long_id = facts.remember(
+        ctx,
+        f"Release {long_filler}",
+        keywords=["unrelated"],
+        entities=["SharedBridgeHub"],
+        tier="business",
+        kind="stable",
+        check_conflicts=False,
+    ).fact_id
+    assert seed_id and rejected_long_id
+
+    res = search.recall(
+        ctx,
+        "deployment pipeline release checklist",
+        limit=10,
+        explain=True,
+        touch=False,
+    )
+    returned_ids = {h.id for h in res.facts}
+    assert seed_id in returned_ids
+    assert rejected_long_id not in returned_ids
+    assert res.dropped.get(rejected_long_id) in {"noise_gate", "tail_ratio"}

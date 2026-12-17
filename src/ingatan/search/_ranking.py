@@ -256,6 +256,7 @@ def _apply_coverage_bonus(
     coverage_bonuses: dict[str, float] | None,
     *,
     corpus_dfs: Mapping[str, int] | None = None,
+    total_valid: int = 0,
 ) -> None:
     if not (pool and target_terms):
         return
@@ -268,7 +269,7 @@ def _apply_coverage_bonus(
         rare_mult = 1.0
         if corpus_dfs:
             cdf = corpus_dfs.get(_fold(tok), 0)
-            if 1 <= cdf <= RARE_TERM_MAX_DF:
+            if 1 <= cdf <= RARE_TERM_MAX_DF and (total_valid <= 0 or cdf * 20 <= total_valid):
                 rare_mult = 1.0 + RARE_TERM_COVERAGE_BOOST
         term_weights[idx] = idf * p_mult * rare_mult
     total_term_weight = sum(term_weights.values())
