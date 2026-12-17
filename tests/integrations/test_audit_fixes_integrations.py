@@ -89,7 +89,8 @@ def test_status_honors_hermes_home_env_and_ignores_comments(
 def test_status_handles_unreadable_config_and_gemini_md_without_crashing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if os.geteuid() == 0:
+    geteuid = getattr(os, "geteuid", None)
+    if callable(geteuid) and geteuid() == 0:
         pytest.skip("root bypasses chmod 0o000")
     fake_home = tmp_path / "home"
     gemini_md = fake_home / ".gemini" / "GEMINI.md"
