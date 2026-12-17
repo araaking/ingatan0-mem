@@ -1,0 +1,37 @@
+{
+  "id": "graph-04-entity-bridge-en",
+  "title": "English 2-hop entity bridge recall across sessions without manual edges",
+  "category": "graph",
+  "source": "pattern",
+  "actors": {
+    "a": {
+      "business": "proyekku",
+      "agent": "assistant"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "hop1",
+      "text": "Order billing service uses FastPay gateway.",
+      "keywords": ["billing", "gateway", "order"],
+      "entities": ["FastPay"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "hop2",
+      "text": "FastPay webhooks are signed with HMAC-SHA256 in Bandung.",
+      "keywords": ["webhook", "hmac", "signature"],
+      "entities": ["FastPay", "Bandung"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "How is the order billing gateway configured?",
+      "expect_top5": ["hop1", "hop2"]
+    }
+  ]
+}

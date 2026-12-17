@@ -60,7 +60,7 @@ def _total_log_rows(ctx: Context) -> int:
 
 
 def _check_end_invariants(ctx: Context, seed: int) -> None:
-    """No edge, conflict, vector or queue row may name a missing fact."""
+    """No edge, conflict, vector, queue, or entity index row may name a missing fact."""
     fact_ids: set[str] = set()
     for conn in ctx.connections():
         fact_ids.update(str(r["id"]) for r in conn.execute("SELECT id FROM facts").fetchall())
@@ -74,10 +74,15 @@ def _check_end_invariants(ctx: Context, seed: int) -> None:
         assert str(row["fact_b"]) in fact_ids, f"seed={seed} orphan conflict b {row['fact_b']}"
 
     for conn in ctx.connections():
+        live_seqs = {int(r["seq"]) for r in conn.execute("SELECT seq FROM facts").fetchall()}
         for row in conn.execute("SELECT fact_id FROM fact_embeddings").fetchall():
             assert str(row["fact_id"]) in fact_ids, f"seed={seed} orphan vector {row['fact_id']}"
         for row in conn.execute("SELECT fact_id FROM embed_queue").fetchall():
             assert str(row["fact_id"]) in fact_ids, f"seed={seed} orphan queue {row['fact_id']}"
+        for row in conn.execute("SELECT fact_seq FROM fact_entities").fetchall():
+            assert int(row["fact_seq"]) in live_seqs, (
+                f"seed={seed} orphan fact_entities seq {row['fact_seq']}"
+            )
 
 
 @pytest.mark.parametrize("seed", _seed_list())

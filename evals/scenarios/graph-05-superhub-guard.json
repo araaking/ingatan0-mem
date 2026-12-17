@@ -1,0 +1,128 @@
+{
+  "id": "graph-05-superhub-guard",
+  "title": "Entitas generik yang muncul di >35% fakta tidak dijadikan jembatan ke fakta tak terkait",
+  "category": "graph",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "u1",
+      "text": "Jadwal piket kebersihan lantai satu setiap Selasa.",
+      "keywords": ["piket", "kebersihan"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "u2",
+      "text": "Stok kertas fotokopi lemari depan tersisa dua rim.",
+      "keywords": ["kertas", "fotokopi"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "u3",
+      "text": "Lampu taman belakang diganti bohlam hemat energi.",
+      "keywords": ["lampu", "taman"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "u4",
+      "text": "Kunci cadangan brankas disimpan oleh bendahara senior.",
+      "keywords": ["brankas", "kunci"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "u5",
+      "text": "Langganan air minum galon dikirim setiap Rabu pagi.",
+      "keywords": ["galon", "air"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "u6",
+      "text": "Servis rutin printer kasir dilakukan bulan Maret.",
+      "keywords": ["printer", "servis"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "u7",
+      "text": "Nomor telepon teknisi listrik darurat tercatat di papan.",
+      "keywords": ["listrik", "teknisi"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "u8",
+      "text": "Pengharum ruangan lobi memakai aroma sereh alami.",
+      "keywords": ["aroma", "lobi"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "u9",
+      "text": "Pintu gerbang gudang barat dikunci pukul sembilan malam.",
+      "keywords": ["gerbang", "gudang"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "x1",
+      "text": "Meja rapat utama muat delapan kursi kerja.",
+      "keywords": ["meja", "rapat"],
+      "entities": ["inventaris"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "x2",
+      "text": "Kursi tamu lobi berbahan rotan sintetis.",
+      "keywords": ["kursi", "rotan"],
+      "entities": ["perabot"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "target",
+      "text": "Server utama aplikasi kasir memakai database SQLite lokal.",
+      "keywords": ["server", "kasir", "database"],
+      "entities": ["proyekku", "SQLite"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "database server aplikasi kasir",
+      "expect_top5": ["target"],
+      "expect_absent": ["u1", "u2", "u3"]
+    }
+  ]
+}

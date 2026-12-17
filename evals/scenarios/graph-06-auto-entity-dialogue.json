@@ -1,0 +1,35 @@
+{
+  "id": "graph-06-auto-entity-dialogue",
+  "title": "Auto-entity fallback menautkan dua fakta dialog tanpa argumen entities eksplisit",
+  "category": "graph",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "d1",
+      "text": "User: Kemarin aku mendaftar ke kelompok Pottery Guild.",
+      "keywords": ["daftar", "kelompok", "kemarin"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "d2",
+      "text": "Assistant: Pertemuan rutin Pottery Guild berlangsung di studio Bandung.",
+      "keywords": ["pertemuan", "studio", "bandung"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "Kelompok apa yang baru saja didaftar oleh pengguna?",
+      "expect_top5": ["d1", "d2"]
+    }
+  ]
+}

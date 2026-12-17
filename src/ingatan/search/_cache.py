@@ -27,6 +27,10 @@ _entity_counts_cache: OrderedDict[
 # Exact validity interval `(floor_ts, ceil_ts)` for each key in `_entity_counts_cache`:
 # `floor_ts <= stamp < ceil_ts` guarantees no fact became valid or expired since computation.
 _entity_counts_bounds: dict[tuple[object, ...], tuple[str, str]] = {}
+_entity_df_cache: OrderedDict[
+    tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], dict[str, int]]
+] = OrderedDict()
+_entity_df_bounds: dict[tuple[object, ...], tuple[str, str]] = {}
 # Backwards-compatible alias for tests inspecting the entity cache directly.
 _generic_cache = _entity_counts_cache
 # Auxiliary per-connection caches keyed on `_change_marker` (excluding `_touch` writes).
@@ -121,6 +125,10 @@ def drop_connection_caches(conn: sqlite3.Connection) -> None:
             if conn in _entity_counts_cache[key][0]:
                 _entity_counts_cache.pop(key, None)
                 _entity_counts_bounds.pop(key, None)
+        for key in list(_entity_df_cache):
+            if conn in _entity_df_cache[key][0]:
+                _entity_df_cache.pop(key, None)
+                _entity_df_bounds.pop(key, None)
         for key in list(_has_superseded_cache):
             if conn in _has_superseded_cache[key][0]:
                 _has_superseded_cache.pop(key, None)
@@ -131,6 +139,8 @@ def clear_caches() -> None:
     with _cache_lock:
         _entity_counts_cache.clear()
         _entity_counts_bounds.clear()
+        _entity_df_cache.clear()
+        _entity_df_bounds.clear()
         _aliases_cache.clear()
         _has_superseded_cache.clear()
         _open_conflicts_pairs_cache.clear()
@@ -231,6 +241,84 @@ def entity_counts(ctx: Context, now: str | None = None) -> dict[str, tuple[str, 
             evicted_key, _ = _entity_counts_cache.popitem(last=False)
             _entity_counts_bounds.pop(evicted_key, None)
     return result
+
+
+def entity_doc_freqs(ctx: Context, now: str | None = None) -> dict[str, int]:
+    """Cached `{entity_norm: df}` via `fact_entities` (pre-0023 `json_each` fallback)."""
+    stamp = now if now is not None else _now()
+    conns = tuple(ctx.connections())
+    key = (
+        tuple(id(conn) for conn in conns),
+        tuple(_change_marker(conn) for conn in conns),
+        ctx.scope.agent,
+    )
+    with _cache_lock:
+        cached = _entity_df_cache.get(key)
+        bounds = _entity_df_bounds.get(key)
+        if (
+            cached is not None
+            and bounds is not None
+            and bounds[0] <= stamp < bounds[1]
+            and all(a is b for a, b in zip(cached[0], conns, strict=True))
+        ):
+            _entity_df_cache.move_to_end(key)
+            return cached[1]
+
+    counts: dict[str, int] = {}
+    floor_ts = ""
+    ceil_ts = "\uffff"
+    params = {"now": stamp, **ctx.params}
+    for conn in conns:
+        try:
+            rows = conn.execute(
+                "SELECT fe.entity_norm AS entity_norm, COUNT(*) AS df "
+                "FROM fact_entities fe "
+                "JOIN facts f ON f.seq = fe.fact_seq "
+                f"WHERE {is_valid_sql('f')} AND {ctx.visible_sql(conn, alias='f')} "
+                "GROUP BY fe.entity_norm",
+                params,
+            )
+        except sqlite3.OperationalError:
+            rows = conn.execute(
+                "SELECT lower(trim(j.value)) AS entity_norm, count(DISTINCT f.seq) AS df "
+                "FROM facts f, json_each(f.entities) j "
+                f"WHERE {is_valid_sql('f')} AND {ctx.visible_sql(conn, alias='f')} "
+                "AND typeof(j.value) = 'text' AND trim(j.value) != '' "
+                "GROUP BY entity_norm",
+                params,
+            )
+        for row in rows:
+            norm = str(row["entity_norm"]).strip()
+            if norm:
+                counts[norm] = counts.get(norm, 0) + int(row["df"])
+        b_row = conn.execute(
+            "SELECT "
+            "  max(CASE WHEN f.valid_from <= :now THEN f.valid_from END) AS max_vf_past, "
+            "  max(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to <= :now "
+            "    THEN f.valid_to END) AS max_vt_past, "
+            "  min(CASE WHEN f.valid_from > :now THEN f.valid_from END) AS min_vf_future, "
+            "  min(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to > :now "
+            "    THEN f.valid_to END) AS min_vt_future "
+            f"FROM facts f WHERE f.superseded_by IS NULL AND f.retracted_at IS NULL "
+            f"AND {ctx.visible_sql(conn, alias='f')}",
+            params,
+        ).fetchone()
+        if b_row is not None:
+            for past_val in (b_row["max_vf_past"], b_row["max_vt_past"]):
+                if past_val is not None and str(past_val) > floor_ts:
+                    floor_ts = str(past_val)
+            for fut_val in (b_row["min_vf_future"], b_row["min_vt_future"]):
+                if fut_val is not None and str(fut_val) < ceil_ts:
+                    ceil_ts = str(fut_val)
+
+    with _cache_lock:
+        _entity_df_cache[key] = (conns, counts)
+        _entity_df_bounds[key] = (floor_ts, ceil_ts)
+        _entity_df_cache.move_to_end(key)
+        while len(_entity_df_cache) > _GENERIC_CACHE_MAX:
+            evicted_key, _ = _entity_df_cache.popitem(last=False)
+            _entity_df_bounds.pop(evicted_key, None)
+    return counts
 
 
 def _generic_entities(ctx: Context, total: int, now: str) -> set[str]:
