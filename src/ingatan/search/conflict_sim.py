@@ -33,6 +33,7 @@ from ingatan.search.stopwords import (
     extract_figures,
     extract_resource_ids,
 )
+from ingatan.search.vocab import rare_symmetric_diff_veto
 
 if TYPE_CHECKING:
     from ingatan.search.core import FactHit
@@ -333,6 +334,7 @@ def similar_facts(
         slot=slot,
         limit=limit,
         lexical_fallback=not wanted,
+        total_valid=total,
     )
 
 
@@ -402,6 +404,7 @@ def similar_facts_after_seq(
         slot=slot,
         limit=limit,
         lexical_fallback=not wanted,
+        total_valid=total,
     )
 
 
@@ -423,6 +426,7 @@ def _score_similar_candidates(
     slot: str | None = None,
     limit: int,
     lexical_fallback: bool = False,
+    total_valid: int = 0,
 ) -> list[FactHit]:
     """The filtering/scoring predicate shared by `similar_facts` and the delta check."""
     from ingatan.search.core import _hit
@@ -503,6 +507,21 @@ def _score_similar_candidates(
             and ratio_all >= GENERIC_ONLY_OVERLAP_RATIO
         ):
             accepted = True
+
+        if (
+            accepted
+            and not same_slot
+            and rare_symmetric_diff_veto(
+                ctx,
+                text,
+                str(row["text"]),
+                new_tokens,
+                cand_tokens,
+                shared_ent_words=shared_ent_words,
+                total_valid=total_valid,
+            )
+        ):
+            accepted = False
 
         if accepted:
             scored.append(

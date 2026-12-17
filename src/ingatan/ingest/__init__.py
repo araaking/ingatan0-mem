@@ -279,21 +279,43 @@ def ingest_path(
                 (stored,),
             )
             removed = ctx.business.execute("DELETE FROM notes WHERE path = ?", (stored,)).rowcount
-            for chunk, vector in zip(chunks, vectors, strict=True):
-                note_id = ctx.business.execute(
-                    "INSERT INTO notes "
-                    "(path, heading, text, file_hash, created_at, is_user_chunk, fts_date_tokens) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        stored,
-                        chunk.heading,
-                        chunk.text,
-                        digest,
-                        now,
-                        1 if chunk.is_user_chunk else 0,
-                        chunk.fts_date_tokens,
-                    ),
-                ).lastrowid
+            for chunk_ord, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True)):
+                try:
+                    note_id = ctx.business.execute(
+                        "INSERT INTO notes "
+                        "(path, heading, text, file_hash, created_at, is_user_chunk, "
+                        "fts_date_tokens, chunk_ord) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            stored,
+                            chunk.heading,
+                            chunk.text,
+                            digest,
+                            now,
+                            1 if chunk.is_user_chunk else 0,
+                            chunk.fts_date_tokens,
+                            chunk_ord,
+                        ),
+                    ).lastrowid
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    if "chunk_ord" not in msg and "no column" not in msg:
+                        raise
+                    note_id = ctx.business.execute(
+                        "INSERT INTO notes "
+                        "(path, heading, text, file_hash, created_at, "
+                        "is_user_chunk, fts_date_tokens) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            stored,
+                            chunk.heading,
+                            chunk.text,
+                            digest,
+                            now,
+                            1 if chunk.is_user_chunk else 0,
+                            chunk.fts_date_tokens,
+                        ),
+                    ).lastrowid
                 if note_id is not None and embeddings_on:
                     # An empty vector means "could not embed": store nothing, compute nothing.
                     embed_store.store_note_embedding(

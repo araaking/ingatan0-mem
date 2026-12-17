@@ -1,0 +1,74 @@
+{
+  "id": "multisession-01-ringkasan-3-sesi",
+  "title": "MMR sadar-sesi membawa fakta relevan dari 3 sesi berbeda ke top-5 meski 1 sesi dominan",
+  "category": "multisession",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "proyekku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "s1_a",
+      "text": "Migrasi database proyekku ke Postgres memakai partisi harian.",
+      "keywords": ["migrasi", "database", "postgres"],
+      "entities": ["proyekku", "database"],
+      "tier": "business",
+      "session": "s1"
+    },
+    {
+      "op": "remember",
+      "key": "s1_b",
+      "text": "Migrasi database proyekku menjadwalkan backup otomatis setiap malam.",
+      "keywords": ["migrasi", "database", "backup", "otomatis"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "session": "s1"
+    },
+    {
+      "op": "remember",
+      "key": "s1_c",
+      "text": "Migrasi database proyekku menguji replikasi baca di zona barat.",
+      "keywords": ["migrasi", "database", "replikasi", "zona"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "session": "s1"
+    },
+    {
+      "op": "remember",
+      "key": "s1_d",
+      "text": "Migrasi database proyekku memantau latensi kueri setelah potong alih.",
+      "keywords": ["migrasi", "database", "latensi", "kueri"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "session": "s1"
+    },
+    {
+      "op": "remember",
+      "key": "s2_a",
+      "text": "Jadwal migrasi database proyekku disepakati berlangsung pada akhir pekan.",
+      "keywords": ["migrasi", "database", "jadwal"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "session": "s2"
+    },
+    {
+      "op": "remember",
+      "key": "s3_a",
+      "text": "Anggaran migrasi database proyekku disetujui Rp 12.000.000 per bulan.",
+      "keywords": ["migrasi", "anggaran", "proyekku"],
+      "entities": ["proyekku"],
+      "tier": "business",
+      "session": "s3"
+    },
+    {
+      "op": "recall",
+      "query": "migrasi database proyekku",
+      "limit": 5,
+      "expect_top5": ["s1_a", "s2_a", "s3_a"]
+    }
+  ]
+}

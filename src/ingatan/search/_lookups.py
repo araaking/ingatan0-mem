@@ -306,6 +306,79 @@ def _admit_superseded(
     return admitted, {old: ends[old] for old in admitted}
 
 
+def _neighbor_turn_rows(
+    ctx: Context,
+    hits: Sequence[FactHit],
+    pool: Mapping[str, _Candidate],
+    *,
+    seen: set[str],
+    validity_sql: str,
+    time_param: str,
+    limit: int,
+) -> list[tuple[sqlite3.Connection, sqlite3.Row]]:
+    """Fetch up to `limit` valid visible ±1 `source_seq` neighbor turns in the same session."""
+    if limit <= 0:
+        return []
+    found: list[tuple[sqlite3.Connection, sqlite3.Row]] = []
+    for hit in hits:
+        if len(found) >= limit:
+            break
+        cand = pool.get(hit.id)
+        if cand is None:
+            continue
+        keys = set(cand.row.keys())
+        if "source_session" not in keys or "source_seq" not in keys:
+            continue
+        raw_sess = cand.row["source_session"]
+        sess = str(raw_sess).strip() if raw_sess is not None else ""
+        seq_val = cand.row["source_seq"]
+        if not sess or seq_val is None:
+            continue
+        center = int(seq_val)
+        adj: list[tuple[int, int, int, sqlite3.Connection, sqlite3.Row]] = []
+        params = {
+            "sess": sess,
+            "prev_seq": center - 1,
+            "next_seq": center + 1,
+            "center": center,
+            "now": time_param,
+            **ctx.params,
+        }
+        for conn in ctx.connections():
+            try:
+                rows = conn.execute(
+                    "SELECT f.*, ABS(f.source_seq - :center) AS dist "
+                    "FROM facts f "
+                    "WHERE f.source_session = :sess "
+                    "AND f.source_seq IN (:prev_seq, :next_seq) "
+                    f"AND {validity_sql} AND {ctx.visible_sql(conn, alias='f')} "
+                    "ORDER BY dist ASC, f.source_seq ASC, f.seq ASC",
+                    params,
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return []
+            for row in rows:
+                adj.append(
+                    (
+                        int(row["dist"]),
+                        int(row["source_seq"]),
+                        int(row["seq"]),
+                        conn,
+                        row,
+                    )
+                )
+        adj.sort(key=lambda item: (item[0], item[1], item[2]))
+        for _, _, _, conn, row in adj:
+            fid = str(row["id"])
+            if fid in seen:
+                continue
+            seen.add(fid)
+            found.append((conn, row))
+            if len(found) >= limit:
+                break
+    return found
+
+
 def _related_hits(
     ctx: Context,
     hits: Sequence[FactHit],
@@ -316,8 +389,9 @@ def _related_hits(
     limit: int = MAX_RELATED,
     open_conflicts: set[str] | None = None,
     reference: datetime | None = None,
+    pool: Mapping[str, _Candidate] | None = None,
 ) -> list[FactHit]:
-    """Valid visible facts linked to the top `hits`, up to `MAX_HOPS` links away."""
+    """Valid visible facts linked to top `hits` via edges or ±1 same-session neighbor turns."""
     from ingatan.search.core import _hit
 
     if not hits or limit <= 0:
@@ -352,9 +426,24 @@ def _related_hits(
         frontier = reached
         if not frontier:
             break
-    if not collected:
+    tagged: list[tuple[sqlite3.Connection, sqlite3.Row, str | None]] = [
+        (conn, row, None) for conn, row in collected
+    ]
+    if ctx.scope.expand_neighbors and pool is not None and len(tagged) < limit:
+        turn_rows = _neighbor_turn_rows(
+            ctx,
+            hits,
+            pool,
+            seen=seen,
+            validity_sql=validity_sql,
+            time_param=time_param,
+            limit=limit - len(tagged),
+        )
+        for conn, row in turn_rows:
+            tagged.append((conn, row, "neighbor_in_session"))
+    if not tagged:
         return []
-    rel_ids = [str(row["id"]) for _, row in collected]
+    rel_ids = [str(row["id"]) for _, row, _ in tagged]
     rel_misleading: set[str] | None = None
     if as_of is None:
         rel_misleading = {
@@ -364,7 +453,7 @@ def _related_hits(
         }
     inferred_ids = [
         str(row["id"])
-        for _, row in collected
+        for _, row, _ in tagged
         if "basis" in set(row.keys()) and row["basis"] == "inferred"
     ]
     derived_by_id = _derived_source_ids_batch(ctx, inferred_ids) if inferred_ids else {}
@@ -376,8 +465,9 @@ def _related_hits(
             open_conflicts=open_conflicts,
             misleading_ids=rel_misleading,
             derived_by_id=derived_by_id,
+            relation=rel,
         )
-        for conn, row in collected
+        for conn, row, rel in tagged
     ]
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 
@@ -33,6 +34,11 @@ MIN_NOTES_FOR_TAIL_GATE = 4
 _NOTE_WEIGHTS = "4.0, 1.0"
 _NOTE_FTS_WEIGHTS = "4.0, 1.0, 0.5"
 _NOTE_TRI_WEIGHTS = "4.0, 1.0"
+_PART_SUFFIX_RE = re.compile(r"\s*\(part \d+/\d+\)$")
+
+
+def _base_heading(heading: str) -> str:
+    return _PART_SUFFIX_RE.sub("", heading).strip()
 
 
 @dataclass(frozen=True)
@@ -163,6 +169,7 @@ def _notes(
         NoteHit(id=i, path=rows[i]["path"], heading=rows[i]["heading"], text=rows[i]["text"])
         for i in best
     ]
+    companion_added = False
     if best and (len(best) < limit or (limit >= 2 and scores[best[-1]] < 0.55 * scores[best[0]])):
         top_id = best[0]
         best_set = set(best)
@@ -196,5 +203,40 @@ def _notes(
             if len(out) >= limit:
                 out = out[: limit - 1]
             out.append(companion)
+            companion_added = True
             break
+    if (
+        best
+        and not companion_added
+        and (len(out) < limit or (limit >= 2 and len(out[0].text) < 500))
+    ):
+        top_row = rows[best[0]]
+        if "chunk_ord" in set(top_row.keys()) and top_row["chunk_ord"] is not None:
+            top_ord = int(top_row["chunk_ord"])
+            top_path = str(top_row["path"])
+            top_base = _base_heading(str(top_row["heading"]))
+            out_ids = {n.id for n in out}
+            try:
+                sib_rows = conn.execute(
+                    "SELECT id, path, heading, text, chunk_ord FROM notes "
+                    "WHERE path = ? AND chunk_ord IN (?, ?) "
+                    "ORDER BY CASE WHEN chunk_ord > ? THEN 0 ELSE 1 END, id ASC",
+                    (top_path, top_ord + 1, top_ord - 1, top_ord),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                sib_rows = []
+            for srow in sib_rows:
+                nid = int(srow["id"])
+                if nid in out_ids or _base_heading(str(srow["heading"])) != top_base:
+                    continue
+                sibling = NoteHit(
+                    id=nid,
+                    path=srow["path"],
+                    heading=srow["heading"],
+                    text=srow["text"],
+                )
+                if len(out) >= limit:
+                    out = out[: limit - 1]
+                out.append(sibling)
+                break
     return out

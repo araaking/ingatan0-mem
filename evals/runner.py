@@ -163,6 +163,8 @@ class _Run:
             extra_kwargs["derived_from"] = [self.fact_id(k) for k in d["derived_from"]]
         if "slot" in d:
             extra_kwargs["slot"] = str(d["slot"])
+        if "session" in d:
+            extra_kwargs["source"] = {"session": str(d["session"])}
         result = self.driver.remember(
             actor,
             d["text"],

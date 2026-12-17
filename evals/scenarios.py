@@ -49,6 +49,7 @@ CATEGORIES = (
     "temporal",
     "literal",
     "dedupe",
+    "multisession",
 )
 SOURCES = ("pattern", "incident")
 NEEDS = ("keywords", "trigram", "embeddings")
@@ -97,6 +98,7 @@ _FIELDS: dict[str, tuple[set[str], set[str]]] = {
             "pinned",
             "derived_from",
             "slot",
+            "session",
             "expect_not_saved",
             "expect_unpinned",
             "expect_hint",
@@ -422,6 +424,10 @@ def _validate_step(
                     raise _fail(at, f"'derived_from' refers to unknown key '{dkey}'")
         if "slot" in body and (not isinstance(body["slot"], str) or not body["slot"].strip()):
             raise _fail(at, "'slot' must be a non-empty string")
+        if "session" in body and (
+            not isinstance(body["session"], str) or not body["session"].strip()
+        ):
+            raise _fail(at, "'session' must be a non-empty string")
         if "expect_unpinned" in body and not isinstance(body["expect_unpinned"], bool):
             raise _fail(at, "'expect_unpinned' must be true or false")
         if "expect_hint" in body and not isinstance(body["expect_hint"], str):
