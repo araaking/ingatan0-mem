@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -16,6 +17,7 @@ from ingatan.scope import Context
 from ingatan.search import embed, trust
 from ingatan.search._cache import (
     _generic_entities,
+    _json_dict,
     _json_list,
     _open_conflict_ids,
     _valid_fact_count,
@@ -633,6 +635,37 @@ def _open_conflict_pairs_for(ctx: Context, fact_ids: Sequence[str]) -> set[tuple
     return {(str(row["fact_a"]), str(row["fact_b"])) for row in rows}
 
 
+_ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _effective_stated_at(row: sqlite3.Row) -> str:
+    """Return the earlier of `valid_from` and a valid `source.date` (for out-of-order imports)."""
+    valid_from = str(row["valid_from"] or "")
+    raw_src = row["source"] if "source" in set(row.keys()) else None
+    source = _json_dict(raw_src) if raw_src else {}
+    raw_date = source.get("date")
+    if not isinstance(raw_date, str) or not raw_date.strip():
+        return valid_from
+    cleaned = raw_date.strip()
+    try:
+        if _ISO_DATE_ONLY_RE.match(cleaned):
+            timeutil.parse(cleaned)
+            if valid_from[:10] == cleaned:
+                return valid_from
+            norm_src = f"{cleaned}T00:00:00Z"
+        else:
+            norm_src = timeutil.normalize(cleaned)
+    except ValidationError:
+        return valid_from
+    if not valid_from:
+        return norm_src
+    try:
+        norm_vf = timeutil.normalize(valid_from)
+    except ValidationError:
+        return min(valid_from, norm_src)
+    return norm_src if norm_src < norm_vf else valid_from
+
+
 def _newer_of_a_pair_first(
     ctx: Context,
     ordered: list[str],
@@ -667,7 +700,7 @@ def _newer_of_a_pair_first(
             tr = trust.load_trust(cand.conn, agent, category)
             trust_cache[cache_key] = tr
         try:
-            written = timeutil.parse(str(row["valid_from"]))
+            written = timeutil.parse(_effective_stated_at(row))
             age_days = max(0.0, (ref - written).total_seconds() / 86400.0)
         except ValidationError:
             age_days = 0.0
@@ -679,7 +712,8 @@ def _newer_of_a_pair_first(
         if abs(crt_a - crt_b) >= trust.CRT_TAU:
             newer_older.append((a, b) if crt_a > crt_b else (b, a))
             continue
-        written_a, written_b = str(pool[a].row["valid_from"]), str(pool[b].row["valid_from"])
+        written_a = _effective_stated_at(pool[a].row)
+        written_b = _effective_stated_at(pool[b].row)
         if written_a != written_b:
             newer_older.append((a, b) if written_a > written_b else (b, a))
     order = list(ordered)

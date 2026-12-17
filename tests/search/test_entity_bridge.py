@@ -317,8 +317,8 @@ def test_bridge_as_of_respects_validity_sql(ctx: Context, frozen_clock: object) 
     timeutil.set_now(t2)
     future_hop2 = facts.remember(
         ctx,
-        "Migrasi klaster mendatang dijadwalkan Desember.",
-        keywords=["migrasi", "jadwal"],
+        "Konfigurasi port klaster edisi Desember adalah 9400.",
+        keywords=["konfigurasi", "port"],
         entities=["NebulaDB"],
         tier="business",
         kind="stable",

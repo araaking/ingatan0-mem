@@ -350,6 +350,15 @@ def _save_directive(scope: Scope, session_id: str, prompt: str) -> str | None:
         return _DIRECTIVE_SECRET_NOTE
     from ingatan import audit, facts  # lazy: only a directive needs them
 
+    text = directive.text
+    if directive.style == "remember":
+        from ingatan.db._dates import anchor_relative_dates
+
+        text = anchor_relative_dates(
+            text,
+            reference=timeutil.now(),
+            tz=timeutil.resolve_timezone(scope.timezone),
+        )
     if scope.require_approval or directive.tentative:
         embeddings = EmbeddingConfig(provider="none")
     else:
@@ -358,7 +367,7 @@ def _save_directive(scope: Scope, session_id: str, prompt: str) -> str | None:
     try:
         result = facts.remember(
             ctx,
-            directive.text,
+            text,
             tier="business",
             kind="stable",
             category="rule" if directive.style == "rule" else "fact",

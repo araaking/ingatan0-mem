@@ -42,6 +42,7 @@ from ingatan.search.embed import (
     unload_local_models,
 )
 from ingatan.search.entities import find_entity_drift_hints, normalize_entity
+from ingatan.search.router import QueryIntent, classify_query_intent
 
 __all__ = [
     "CATEGORIES",
@@ -49,6 +50,7 @@ __all__ = [
     "AssembledRecall",
     "FactHit",
     "NoteHit",
+    "QueryIntent",
     "RecallExplain",
     "RecallLedger",
     "RecallResult",
@@ -57,6 +59,7 @@ __all__ = [
     "add_alias",
     "assemble_recall",
     "brief_fact_ids",
+    "classify_query_intent",
     "clear_caches",
     "drop_connection_caches",
     "entity_counts",

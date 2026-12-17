@@ -51,6 +51,7 @@ from ingatan.search._lookups import (
     _date_window_matches,
     _derived_source_ids,
     _derived_source_ids_batch,
+    _event_dates_batch,
     _exec_touch_sql,
     _related_hits,
     _swap_superseded,
@@ -267,6 +268,7 @@ class FactHit:
     replaces: str | None = None
     abstract: str = ""
     relation: str | None = None
+    event_dates: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -375,6 +377,7 @@ def _hit(
     replaces: str | None = None,
     derived_by_id: Mapping[str, tuple[str, ...]] | None = None,
     relation: str | None = None,
+    event_dates: tuple[str, ...] = (),
 ) -> FactHit:
     row = cand.row
     source = _json_dict(row["source"])
@@ -418,6 +421,7 @@ def _hit(
         replaces=replaces,
         abstract=abstract,
         relation=relation,
+        event_dates=event_dates,
     )
 
 
@@ -1002,6 +1006,7 @@ def recall(
         if "basis" in set(pool[i].row.keys()) and pool[i].row["basis"] == "inferred"
     ]
     derived_by_id = _derived_source_ids_batch(ctx, inferred_ordered) if inferred_ordered else {}
+    event_dates_by_id = _event_dates_batch(ordered, pool) if ordered else {}
     hits = [
         _hit(
             ctx,
@@ -1011,6 +1016,7 @@ def recall(
             misleading_ids=misleading_ids,
             replaces=replaces.get(i),
             derived_by_id=derived_by_id,
+            event_dates=event_dates_by_id.get(i, ()),
         )
         for i in ordered
     ]

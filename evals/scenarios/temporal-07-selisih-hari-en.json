@@ -1,0 +1,33 @@
+{
+  "id": "temporal-07-selisih-hari-en",
+  "title": "English two-event timeline recalls both dated events for elapsed-days comparison",
+  "category": "temporal",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "start",
+      "text": "Started pottery class on 2026-05-02.",
+      "keywords": ["pottery", "class"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "finish",
+      "text": "Finished first ceramic vase on 2026-05-19.",
+      "keywords": ["ceramic", "vase"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "How many days between starting pottery class and finishing the ceramic vase?",
+      "limit": 5,
+      "expect_top5": ["start", "finish"]
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "id": "temporal-04-kemarin-anchor",
+  "title": "Kata 'kemarin' saat dicatat diekstrak ke fact_dates sebagai T-1 dan dapat dicari lewat tanggal tersebut",
+  "category": "temporal",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "deploy",
+      "text": "Kemarin Budi deploy skrip sync_report.py ke server staging.",
+      "keywords": ["deploy", "sync_report.py", "staging"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "other",
+      "text": "Hari ini tim staging memeriksa konfigurasi jaringan server.",
+      "keywords": ["staging", "server", "konfigurasi"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "deploy sync_report.py kemarin",
+      "limit": 5,
+      "expect_first": "deploy",
+      "expect_top5": ["deploy"]
+    },
+    {
+      "op": "recall",
+      "query": "deploy sync_report.py 2026-11-10",
+      "limit": 5,
+      "expect_first": "deploy",
+      "expect_top5": ["deploy"]
+    }
+  ]
+}

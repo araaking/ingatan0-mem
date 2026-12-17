@@ -1,0 +1,41 @@
+{
+  "id": "temporal-05-urutan-kronologis",
+  "title": "Pertanyaan urutan kronologis insiden server mengembalikan semua kejadian di top-5",
+  "category": "temporal",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "jan",
+      "text": "Insiden server API mengalami gangguan jaringan pada 2026-01-12.",
+      "keywords": ["insiden", "server", "api"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "feb",
+      "text": "Insiden server database kehabisan ruang disk pada 2026-02-18.",
+      "keywords": ["insiden", "server", "database"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "mar",
+      "text": "Insiden server worker mengalami kebocoran memori pada 2026-03-25.",
+      "keywords": ["insiden", "server", "worker"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "Apa urutan insiden server dari awal sampai akhir?",
+      "limit": 5,
+      "expect_top5": ["jan", "feb", "mar"]
+    }
+  ]
+}
