@@ -14,6 +14,7 @@ No VACUUM is needed: free pages are zeroed on the spot and nothing readable stay
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import time
@@ -118,6 +119,15 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
     if ctx.business not in dirty:
         dirty.append(ctx.business)
     _purge_all(dirty)
+    rules_files = (
+        list(ctx.scope.home.glob("*.AGENTS.md"))
+        if row["tier"] == "global"
+        else [ctx.scope.home / f"{ctx.scope.business}.AGENTS.md"]
+    )
+    rules_files.append(ctx.scope.home / "AGENTS.md")
+    for rules_file in rules_files:
+        with contextlib.suppress(OSError):
+            rules_file.unlink()
     return ForgetResult(same_text_facts=remaining, derived_facts=tuple(visible_derived))
 
 

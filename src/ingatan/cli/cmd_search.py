@@ -21,6 +21,13 @@ def _replaces_note(hit: FactHit) -> str:
     return f" (current version of {hit.replaces})" if hit.replaces else ""
 
 
+def _abstract_body_and_marker(hit: FactHit) -> tuple[str, str]:
+    full_flat = " ".join(hit.text.split())
+    body = " ".join(hit.abstract.split()) or full_flat[:140]
+    marker = "… [L0]" if len(full_flat) > len(body) else ""
+    return body, marker
+
+
 def _json_hit(
     hit: FactHit, explanations: dict[str, RecallExplain], *, explain: bool
 ) -> dict[str, Any]:
@@ -89,6 +96,13 @@ def recall_command(
     explain: Annotated[
         bool, typer.Option(help="Show each hit's per-signal score breakdown.")
     ] = False,
+    details: Annotated[
+        bool,
+        typer.Option(
+            "--details/--no-details",
+            help="Show full fact text (default) or L0 abstracts (--no-details).",
+        ),
+    ] = True,
     json_out: Annotated[bool, typer.Option("--json", help="Emit deterministic JSON.")] = False,
     touch: Annotated[
         bool,
@@ -159,6 +173,10 @@ def recall_command(
                     f"{_replaces_note(hit)}"
                 )
 
+            def _fmt_abstract(hit: search.FactHit) -> str:
+                body, marker = _abstract_body_and_marker(hit)
+                return f"[{hit.id}] {safe(body)}{marker} ({hit.status}){_replaces_note(hit)}"
+
             def _fmt_related(rel: search.FactHit) -> str:
                 return f"[{rel.id}] {safe(' '.join(rel.text.split()))} ({rel.status})"
 
@@ -174,14 +192,19 @@ def recall_command(
                 max_tokens=max_tokens,
                 format_full=_fmt_full,
                 format_compact=_fmt_compact,
+                format_abstract=_fmt_abstract,
                 format_related=_fmt_related,
                 format_note=_fmt_note,
+                as_abstract=not details,
             )
             for hit in plan.full:
                 typer.echo(_fmt_full(hit))
                 printed = True
             for hit in plan.compact:
                 typer.echo(_fmt_compact(hit))
+                printed = True
+            for hit in plan.abstract:
+                typer.echo(_fmt_abstract(hit))
                 printed = True
             if plan.id_only:
                 typer.echo(f"also matched: {', '.join(plan.id_only)}")
@@ -215,8 +238,13 @@ def recall_command(
             )
             printed = True
         for hit in result.facts:
+            if details:
+                rendered_body = safe(hit.text)
+            else:
+                body, marker = _abstract_body_and_marker(hit)
+                rendered_body = f"{safe(body)}{marker}"
             line = (
-                f"{hit.id}\tscore={hit.score:.4f}\t{hit.status}\t{safe(hit.text)}"
+                f"{hit.id}\tscore={hit.score:.4f}\t{hit.status}\t{rendered_body}"
                 f"{_replaces_note(hit)}"
             )
             if explain and hit.id in result.explanations:

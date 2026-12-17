@@ -10,6 +10,7 @@ import contextlib
 import json
 import re
 import sqlite3
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 
 from ingatan import episodes, proposals, timeutil
@@ -51,6 +52,7 @@ _EPISODE_INTRO = (
 )
 _SECTIONS = (("global", "## Global"), ("business", "## Business"), ("agent", "## Agent"))
 _WHITESPACE = re.compile(r"\s+")
+_PROFILE_ID_RE = re.compile(r"^- \[(f_[0-9a-f]{12})\]")
 
 
 def estimate_tokens(text: str) -> int:
@@ -132,7 +134,9 @@ def _item(row: sqlite3.Row, tags: list[str]) -> _Item:
     )
 
 
-def _facts(ctx: Context) -> tuple[list[_Item], dict[str, list[_Item]], int]:
+def _facts(
+    ctx: Context, *, exclude_ids: AbstractSet[str] = frozenset()
+) -> tuple[list[_Item], dict[str, list[_Item]], int]:
     """Valid, visible facts: (check-first items, items per tier, pins omitted past cap)."""
     now = timeutil.iso(timeutil.now())
     doubted = open_conflict_ids(ctx)
@@ -144,6 +148,8 @@ def _facts(ctx: Context) -> tuple[list[_Item], dict[str, list[_Item]], int]:
             {"now": now, **ctx.params},
         ).fetchall()
         for row in rows:
+            if str(row["id"]) in exclude_ids:
+                continue
             overdue = (
                 row["kind"] == "volatile"
                 and row["review_after"] is not None
@@ -183,16 +189,40 @@ def _facts(ctx: Context) -> tuple[list[_Item], dict[str, list[_Item]], int]:
     return check, tiers, omitted_pins
 
 
-def _profile_items(ctx: Context) -> list[_Item]:
-    """Top 5 non-doubted stable rules/preferences as clippable `_Item`s."""
+def _profile_items(ctx: Context) -> tuple[list[_Item], set[str]]:
+    """Top 5 non-doubted stable rules/preferences as clippable `_Item`s and their fact ids."""
     try:
         from ingatan.brief.rules_file import render_rules
 
         rule_lines = [ln for ln in render_rules(ctx).splitlines() if ln.startswith("- [")][:5]
     except sqlite3.Error:
-        return []
+        return [], set()
+    profile_ids: list[str] = []
+    for line in rule_lines:
+        match = _PROFILE_ID_RE.match(line)
+        if match is not None:
+            profile_ids.append(match.group(1))
+    rows_by_id: dict[str, sqlite3.Row] = {}
+    if profile_ids:
+        try:
+            ids_json = json.dumps(profile_ids)
+            for conn in ctx.connections():
+                for row in conn.execute(
+                    "SELECT * FROM facts WHERE id IN (SELECT value FROM json_each(:ids)) "
+                    f"AND {ctx.visible_sql(conn)}",
+                    {"ids": ids_json, **ctx.params},
+                ):
+                    rows_by_id.setdefault(str(row["id"]), row)
+        except sqlite3.Error:
+            rows_by_id = {}
     items: list[_Item] = []
     for idx, line in enumerate(rule_lines):
+        match = _PROFILE_ID_RE.match(line)
+        fid = match.group(1) if match is not None else ""
+        row = rows_by_id.get(fid)
+        if row is not None:
+            items.append(_item(row, []))
+            continue
         sep = line.find("] ")
         if sep == -1:
             prefix, body = "", line
@@ -207,7 +237,7 @@ def _profile_items(ctx: Context) -> list[_Item]:
                 suffix="",
             )
         )
-    return items
+    return items, set(profile_ids)
 
 
 def _core(
@@ -304,7 +334,7 @@ def _fit_core(
     # overdue `check first` items can never starve the rest of the brief. Measure against the
     # room remaining after `header` (and `profile`) so a long header never drops all check items.
     shown_check = list(check)
-    if has_normal and shown_check:
+    if (has_normal or shown_profile) and shown_check:
         if len(shown_check) > CHECK_FIRST_MAX_ITEMS:
             shown_check = shown_check[:CHECK_FIRST_MAX_ITEMS]
         overhead_len = len(_core(header, [], 0, empty_tiers, 0, shown_profile))
@@ -496,8 +526,8 @@ def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = Non
                 header += f"\n{due_status.brief_line()}"
     limit = _char_limit(effective_budget)
     # G12: stable profile — top stable rules rendered *after* `_DATA_WARNING` and budgeted.
-    profile = _profile_items(ctx)
-    check, tiers, omitted_pins = _facts(ctx)
+    profile, profile_ids = _profile_items(ctx)
+    check, tiers, omitted_pins = _facts(ctx, exclude_ids=profile_ids)
     text = _core(header, check, 0, tiers, omitted_pins, profile)
     if len(text) > limit:
         text = _fit_core(header, check, tiers, limit, omitted_pins, profile)

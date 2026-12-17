@@ -315,6 +315,19 @@ def _format_hit_compact(hit: search.FactHit) -> str:
     )
 
 
+def _format_hit_abstract(hit: search.FactHit) -> str:
+    role_tag = f" | {hit.category}" if hit.category != "fact" else ""
+    pin_tag = " | pinned" if hit.pinned else ""
+    changed_note = " (a fact this was derived from changed)" if hit.sources_changed else ""
+    full_flat = _flat(hit.text)
+    body = _flat(hit.abstract) or full_flat[:140]
+    ellipsis = "… [L0]" if len(full_flat) > len(body) else ""
+    return (
+        f"[{hit.id}] {body}{ellipsis} "
+        f"({hit.status}{changed_note}{role_tag}{pin_tag}){_replaces_note(hit)}"
+    )
+
+
 def _format_related(rel: search.FactHit) -> str:
     return f"[{rel.id}] {_flat(rel.text)} ({rel.status})"
 
@@ -363,6 +376,7 @@ def _render_recall(
     include_closed: bool,
     *,
     compact: bool = False,
+    details: bool = True,
     remote: bool = False,
     max_tokens: int | None = None,
     ledger: RecallLedger | None = None,
@@ -411,12 +425,14 @@ def _render_recall(
                 _format_hit_compact if compact else (lambda h: _format_hit_full(h, remote=remote))
             ),
             format_compact=_format_hit_compact,
+            format_abstract=_format_hit_abstract,
             format_related=_format_related,
             # Costed with the full per-note header: grouping can only make the notes shorter.
             format_note=lambda n: _format_note(n, remote=remote),
             overhead_chars=overhead,
             ledger=ledger,
             skip_served=skip_served,
+            as_abstract=not details,
         )
         lines.append(header)
         for hit in plan.full:
@@ -427,12 +443,14 @@ def _render_recall(
                 lines.append(_format_hit_full(hit, remote=remote))
         for hit in plan.compact:
             lines.append(_format_hit_compact(hit))
+        for hit in plan.abstract:
+            lines.append(_format_hit_abstract(hit))
         if plan.id_only:
             lines.append("")
             lines.append("also matched: " + ", ".join(plan.id_only))
         # G2: contested summary (from eling `[CONTESTED CLAIMS — VERIFY PROVENANCE]`).
         # Collected from the rendered hits so what the agent reads matches what is listed.
-        rendered_hits = [*plan.full, *plan.compact]
+        rendered_hits = [*plan.full, *plan.compact, *plan.abstract]
         contested = [h for h in rendered_hits if "possible conflict" in h.status]
         if contested:
             lines.append("")
@@ -451,7 +469,9 @@ def _render_recall(
         notes_out = list(plan.notes)
         if ledger is not None:
             for hit in (*plan.full, *plan.compact):
-                ledger.record(hit.id, fact_fingerprint(hit))
+                ledger.record(hit.id, fact_fingerprint(hit, detail="L2"))
+            for hit in plan.abstract:
+                ledger.record(hit.id, fact_fingerprint(hit, detail="L0"))
     if related_out:
         lines.append("")
         lines.append("Related facts (linked via edges):")
@@ -472,6 +492,7 @@ def _recall_text(
     include_closed: bool,
     *,
     compact: bool = False,
+    details: bool = True,
     remote: bool = False,
     max_tokens: int | None = None,
     ledger: RecallLedger | None = None,
@@ -482,6 +503,7 @@ def _recall_text(
         result,
         include_closed,
         compact=compact,
+        details=details,
         remote=remote,
         max_tokens=max_tokens,
         ledger=ledger,
@@ -799,8 +821,7 @@ def _exec_recall(
     remote: bool = False,
     ledger: RecallLedger | None = None,
 ) -> str:
-    compact = compact or not details
-    effective_notes = notes if notes is not None else (0 if compact else 2)
+    effective_notes = notes if notes is not None else (0 if (compact or not details) else 2)
     effective_budget = max_tokens if max_tokens is not None else ctx.scope.recall_token_budget
     # When token budgeting or session deduplication may suppress hits, defer touching so
     # `use_count` only increments for facts actually rendered.
@@ -824,6 +845,7 @@ def _exec_recall(
         result,
         include_closed,
         compact=compact,
+        details=details,
         remote=remote,
         max_tokens=effective_budget,
         ledger=ledger,

@@ -204,6 +204,7 @@ class Scope:
     inject_recall: bool = False
     directives: bool = True
     episodes: EpisodesConfig = EpisodesConfig()
+    sync_rules_file: bool = False
 
 
 def _warn(message: str) -> None:
@@ -413,6 +414,43 @@ def parse_episodes_config(
             )
             return EpisodesConfig(mcp_capture=False)
     return EpisodesConfig(mcp_capture=home_on)
+
+
+def _parse_sync_rules_file(
+    source: Mapping[str, str],
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> bool:
+    """Resolve `[brief] sync_rules_file`: `INGATAN_SYNC_RULES_FILE`, else home config.
+
+    Off by default. A project `.ingatan.toml` may disable it for that project, but cannot
+    enable it when `<INGATAN_HOME>/config.toml` leaves it off.
+    """
+    raw_env = (source.get("INGATAN_SYNC_RULES_FILE") or "").strip()
+    if raw_env:
+        return parse_bool(raw_env, label="INGATAN_SYNC_RULES_FILE")
+    home_sec = home_cfg.get("brief")
+    home_on = (
+        parse_bool(home_sec["sync_rules_file"], label=f"[brief] sync_rules_file in {home_origin}")
+        if isinstance(home_sec, dict) and "sync_rules_file" in home_sec
+        else False
+    )
+    proj_sec = project_cfg.get("brief")
+    if isinstance(proj_sec, dict) and "sync_rules_file" in proj_sec:
+        proj_on = parse_bool(
+            proj_sec["sync_rules_file"], label=f"[brief] sync_rules_file in {project_origin}"
+        )
+        if not proj_on:
+            return False
+        if not home_on:
+            _warn(
+                f"[brief] sync_rules_file = true in {project_origin} is ignored because "
+                f"{home_origin} does not enable it."
+            )
+            return False
+    return home_on
 
 
 def resolve_episodes_config(
@@ -1281,6 +1319,9 @@ def resolve_scope(
         inject_recall=_parse_inject_recall(source, config, project_origin, home_cfg, home_origin),
         directives=_parse_directives(source, config, project_origin, home_cfg, home_origin),
         episodes=parse_episodes_config(source, config, project_origin, home_cfg, home_origin),
+        sync_rules_file=_parse_sync_rules_file(
+            source, config, project_origin, home_cfg, home_origin
+        ),
     )
 
 

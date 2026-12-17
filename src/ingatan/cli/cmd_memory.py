@@ -228,6 +228,13 @@ def brief_command(
             help="Also offer pending captured turns in the brief (marks them offered).",
         ),
     ] = False,
+    sync_rules: Annotated[
+        bool,
+        typer.Option(
+            "--sync-rules",
+            help="Write the per-business standing-rules file (<business>.AGENTS.md).",
+        ),
+    ] = False,
     json_out: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
@@ -245,6 +252,10 @@ def brief_command(
                 dataclasses.replace(ctx.scope, token_budget=budget), ctx.business, ctx.glob
             )
         text = brief_store.build(view, offer_episodes=offer_episodes)
+        if (sync_rules or view.scope.sync_rules_file) and not view.scope.read_only:
+            from ingatan.brief.rules_file import sync_rules_file
+
+            sync_rules_file(view)
         used = brief_store.estimate_tokens(text)
         limit = view.scope.token_budget
         resolved_business = view.scope.business

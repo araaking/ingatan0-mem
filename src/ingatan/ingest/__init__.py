@@ -20,7 +20,7 @@ import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ingatan import audit, timeutil
 from ingatan.db import transaction
@@ -40,6 +40,7 @@ __all__ = [
     "forget_note",
     "ingest_path",
     "parse_note_id",
+    "resolve_note_links",
 ]
 
 
@@ -265,6 +266,13 @@ def ingest_path(
             ]
             for old_id in old_ids:
                 audit.scrub(ctx.business, f"n_{old_id}")
+            if old_ids:
+                marks = ",".join("?" for _ in old_ids)
+                with contextlib.suppress(sqlite3.OperationalError):
+                    ctx.business.execute(
+                        f"UPDATE note_links SET target_id = NULL WHERE target_id IN ({marks})",
+                        old_ids,
+                    )
             ctx.business.execute(
                 "DELETE FROM note_embeddings WHERE note_id IN "
                 "(SELECT id FROM notes WHERE path = ?)",
@@ -317,6 +325,8 @@ def ingest_path(
                 )
         created += len(chunks)
         replaced += removed
+    if written > 0 or replaced > 0:
+        resolve_note_links(ctx.business)
     if replaced:
         # Deleted note pages are zeroed by secure_delete; checkpoint so WAL
         # page images do not linger (same reason as forget's _purge).
@@ -328,6 +338,155 @@ def ingest_path(
     return IngestReport(
         files=files, created=created, replaced=replaced, skipped=skipped, not_read=not_read
     )
+
+
+# ---- wikilink resolution ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _NoteIndexEntry:
+    id: int
+    norm_path: str
+    norm_path_no_ext: str
+    filename: str
+    stem: str
+    full_heading: str
+    leaf_heading: str
+
+
+def _match_note_file(target_part: str, entries: list[_NoteIndexEntry]) -> list[_NoteIndexEntry]:
+    t = target_part.strip().replace("\\", "/").casefold()
+    if not t:
+        return []
+    exact = [e for e in entries if e.norm_path == t or e.norm_path_no_ext == t]
+    if exact:
+        return exact
+    t_rel = t.lstrip("/")
+    if "/" in t and t_rel:
+        suffix = "/" + t_rel
+        suffixed = [
+            e
+            for e in entries
+            if e.norm_path.endswith(suffix) or e.norm_path_no_ext.endswith(suffix)
+        ]
+        if suffixed:
+            return suffixed
+    by_filename = [e for e in entries if e.filename == t_rel]
+    if by_filename:
+        return by_filename
+    return [e for e in entries if e.stem == t_rel]
+
+
+def _resolve_one_wikilink(
+    source_note_id: int,
+    raw: str,
+    entries: list[_NoteIndexEntry],
+    by_id: dict[int, _NoteIndexEntry],
+) -> int | None:
+    base = raw.split("|", 1)[0].strip()
+    if not base:
+        return None
+    target_part, has_hash, heading_part = base.partition("#")
+    target_clean = target_part.strip()
+    heading_clean = heading_part.strip().casefold()
+
+    resolved_id: int | None = None
+    if target_clean and has_hash and heading_clean:
+        file_cands = _match_note_file(target_clean, entries)
+        if file_cands and len({e.norm_path for e in file_cands}) == 1:
+            heading_cands = [
+                e
+                for e in file_cands
+                if e.full_heading == heading_clean or e.leaf_heading == heading_clean
+            ]
+            if len(heading_cands) == 1:
+                resolved_id = heading_cands[0].id
+    elif target_clean:
+        file_cands = _match_note_file(target_clean, entries)
+        if file_cands:
+            if len({e.norm_path for e in file_cands}) == 1:
+                resolved_id = file_cands[0].id
+        else:
+            t_fold = target_clean.casefold()
+            heading_cands = [
+                e for e in entries if e.full_heading == t_fold or e.leaf_heading == t_fold
+            ]
+            if len(heading_cands) == 1:
+                resolved_id = heading_cands[0].id
+    elif has_hash and heading_clean:
+        src = by_id.get(source_note_id)
+        if src is not None:
+            same_file_cands = [
+                e
+                for e in entries
+                if e.norm_path == src.norm_path
+                and (e.full_heading == heading_clean or e.leaf_heading == heading_clean)
+            ]
+            if len(same_file_cands) == 1:
+                resolved_id = same_file_cands[0].id
+
+    return None if resolved_id == source_note_id else resolved_id
+
+
+def resolve_note_links(conn: sqlite3.Connection) -> int:
+    """Resolve unresolved or stale `note_links.target_id` pointers deterministically.
+
+    Returns the number of `note_links` rows resolved to a live note id. Ambiguous targets
+    remain `NULL`.
+    """
+    try:
+        pending = conn.execute(
+            "SELECT note_id, raw, target_id FROM note_links "
+            "WHERE target_id IS NULL OR target_id NOT IN (SELECT id FROM notes)"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return 0
+    if not pending:
+        return 0
+
+    note_rows = conn.execute("SELECT id, path, heading FROM notes ORDER BY id ASC").fetchall()
+    entries: list[_NoteIndexEntry] = []
+    by_id: dict[int, _NoteIndexEntry] = {}
+    for row in note_rows:
+        nid = int(row["id"])
+        raw_path = str(row["path"]).replace("\\", "/")
+        posix = PurePosixPath(raw_path)
+        norm_path = raw_path.casefold()
+        norm_path_no_ext = posix.with_suffix("").as_posix().casefold()
+        raw_heading = str(row["heading"])
+        full_heading = raw_heading.casefold()
+        leaf_heading = raw_heading.rsplit(" > ", 1)[-1].casefold()
+        entry = _NoteIndexEntry(
+            id=nid,
+            norm_path=norm_path,
+            norm_path_no_ext=norm_path_no_ext,
+            filename=posix.name.casefold(),
+            stem=posix.stem.casefold(),
+            full_heading=full_heading,
+            leaf_heading=leaf_heading,
+        )
+        entries.append(entry)
+        by_id[nid] = entry
+
+    updates: list[tuple[int | None, int, str]] = []
+    resolved = 0
+    for prow in pending:
+        src_id = int(prow["note_id"])
+        raw_link = str(prow["raw"])
+        old_target = int(prow["target_id"]) if prow["target_id"] is not None else None
+        new_target = _resolve_one_wikilink(src_id, raw_link, entries, by_id)
+        if new_target is not None:
+            resolved += 1
+        if new_target != old_target:
+            updates.append((new_target, src_id, raw_link))
+
+    if updates:
+        with transaction(conn):
+            conn.executemany(
+                "UPDATE note_links SET target_id = ? WHERE note_id = ? AND raw = ?",
+                updates,
+            )
+    return resolved
 
 
 # ---- forgetting a note ------------------------------------------------------------------
@@ -362,6 +521,10 @@ def forget_note(ctx: Context, note_id: int) -> Note:
         raise NotFoundError(f"No note n_{note_id}.")
     with transaction(ctx.business):
         audit.scrub(ctx.business, f"n_{note_id}")
+        with contextlib.suppress(sqlite3.OperationalError):
+            ctx.business.execute(
+                "UPDATE note_links SET target_id = NULL WHERE target_id = ?", (note_id,)
+            )
         ctx.business.execute("DELETE FROM note_embeddings WHERE note_id = ?", (note_id,))
         ctx.business.execute("DELETE FROM notes WHERE id = ?", (note_id,))
         audit.write(
