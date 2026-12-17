@@ -260,6 +260,7 @@ class FactHit:
     # Set when this hit stands in for a superseded fact that matched the query: the id of that
     # older fact. The hit itself is the live end of its `superseded_by` chain.
     replaces: str | None = None
+    abstract: str = ""
 
 
 @dataclass(frozen=True)
@@ -859,6 +860,12 @@ def _derived_source_ids(ctx: Context, fact_id: str) -> tuple[str, ...]:
     return _derived_source_ids_batch(ctx, [fact_id]).get(fact_id, ())
 
 
+def _derive_abstract(text: str) -> str:
+    """Heuristic L0 abstract (first sentence, <=140 chars), matching `facts.create`."""
+    flat = " ".join(text.split())
+    return flat.split(". ", 1)[0][:140] if flat else ""
+
+
 def _hit(
     ctx: Context,
     cand: _Candidate,
@@ -877,6 +884,8 @@ def _hit(
     basis = str(row["basis"]) if "basis" in keys and row["basis"] else "stated"
     sources_changed = bool("sources_changed_at" in keys and row["sources_changed_at"] is not None)
     slot = str(row["slot"]) if "slot" in keys and row["slot"] else None
+    raw_abstract = str(row["abstract"]) if "abstract" in keys and row["abstract"] else ""
+    abstract = raw_abstract if raw_abstract.strip() else _derive_abstract(str(row["text"]))
     if basis == "inferred":
         derived_from = (
             derived_by_id.get(str(row["id"]), ())
@@ -907,6 +916,7 @@ def _hit(
         sources_changed=sources_changed,
         slot=slot,
         replaces=replaces,
+        abstract=abstract,
     )
 
 
@@ -2510,10 +2520,45 @@ def _notes(
                 scores[nid] *= USER_CHUNK_BOOST
 
     best = sorted(kept_ids, key=lambda i: (-scores[i], i))[:limit]
-    return [
+    out = [
         NoteHit(id=i, path=rows[i]["path"], heading=rows[i]["heading"], text=rows[i]["text"])
         for i in best
     ]
+    if best and (len(best) < limit or (limit >= 2 and scores[best[-1]] < 0.55 * scores[best[0]])):
+        top_id = best[0]
+        best_set = set(best)
+        try:
+            link_rows = conn.execute(
+                "SELECT CASE WHEN note_id = ? THEN target_id ELSE note_id END AS neighbor_id "
+                "FROM note_links "
+                "WHERE (note_id = ? AND target_id IS NOT NULL) OR target_id = ? "
+                "ORDER BY CASE WHEN note_id = ? THEN 0 ELSE 1 END, neighbor_id ASC",
+                (top_id, top_id, top_id, top_id),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            link_rows = []
+        for lrow in link_rows:
+            nid = int(lrow["neighbor_id"])
+            if nid in best_set:
+                continue
+            nrow = rows.get(nid)
+            if nrow is None:
+                nrow = conn.execute(
+                    "SELECT id, path, heading, text FROM notes WHERE id = ?", (nid,)
+                ).fetchone()
+            if nrow is None:
+                continue
+            companion = NoteHit(
+                id=int(nrow["id"]),
+                path=nrow["path"],
+                heading=nrow["heading"],
+                text=nrow["text"],
+            )
+            if len(out) >= limit:
+                out = out[: limit - 1]
+            out.append(companion)
+            break
+    return out
 
 
 # `_generic_entities` counts every entity of every valid fact: a pass over the whole table

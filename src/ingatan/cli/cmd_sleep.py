@@ -19,6 +19,10 @@ def sleep_once(
     ctx = open_ctx(business, agent)
     try:
         report = run_once(ctx)
+        if report.acquired_lease and ctx.scope.sync_rules_file and not ctx.scope.read_only:
+            from ingatan.brief.rules_file import sync_rules_file
+
+            sync_rules_file(ctx)
     finally:
         ctx.close()
     if report.acquired_lease:

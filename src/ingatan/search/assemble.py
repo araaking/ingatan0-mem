@@ -110,10 +110,11 @@ def estimate_tokens(text: str) -> int:
     return -(-len(text) // CHARS_PER_TOKEN) if text else 0
 
 
-def fact_fingerprint(hit: FactHit) -> str:
-    """Short hash of a fact's content and status so any edit or status change invalidates cache."""
+def fact_fingerprint(hit: FactHit, *, detail: str = "L2") -> str:
+    """Short hash of a fact's content, status, and detail level."""
     raw = f"{hit.text}\x00{hit.status}\x00{hit.tier}\x00{hit.pinned}\x00{hit.sources_changed}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return f"{detail}:{digest}"
 
 
 def brief_fact_ids(brief_text: str) -> list[str]:
@@ -151,11 +152,20 @@ class RecallLedger:
         now = self._clock()
         with self._lock:
             self._prune_locked(now)
-            self._entries.pop(fact_id, None)
-            self._entries[fact_id] = (fingerprint, now)
+            existing = self._entries.pop(fact_id, None)
+            effective_fp = fingerprint
+            # Never downgrade an L2 entry to L0 for the same content/status digest.
+            if (
+                existing is not None
+                and fingerprint is not None
+                and fingerprint.startswith("L0:")
+                and existing[0] == "L2:" + fingerprint[3:]
+            ):
+                effective_fp = existing[0]
+            self._entries[fact_id] = (effective_fp, now)
 
     def was_shown(self, fact_id: str, fingerprint: str) -> bool:
-        """True if `fact_id` was shown recently with the same `fingerprint`."""
+        """True if `fact_id` was shown recently with the same (or higher-detail) `fingerprint`."""
         now = self._clock()
         with self._lock:
             self._prune_locked(now)
@@ -164,8 +174,15 @@ class RecallLedger:
                 return False
             saved_fp, _ = item
             # A brief-recorded id has `saved_fp is None` unless fingerprinted; exact match
-            # ensures a changed fact is always shown again.
-            return saved_fp == fingerprint
+            # ensures a changed fact is always shown again. An L2 entry also satisfies L0
+            # requests for the same content/status digest, while L0 does not satisfy L2.
+            if saved_fp == fingerprint:
+                return True
+            return (
+                saved_fp is not None
+                and fingerprint.startswith("L0:")
+                and saved_fp == "L2:" + fingerprint[3:]
+            )
 
     def clear(self) -> None:
         with self._lock:
@@ -188,11 +205,14 @@ class AssembledRecall:
     skipped_served: tuple[str, ...]
     related: tuple[FactHit, ...]
     notes: tuple[NoteHit, ...]
+    abstract: tuple[FactHit, ...] = ()
 
     @property
     def rendered_ids(self) -> tuple[str, ...]:
-        """Ids of facts actually rendered (full or compact): only these count as used."""
-        return tuple([h.id for h in self.full] + [h.id for h in self.compact])
+        """Ids of facts actually rendered (full, compact, or abstract): only these count as used."""
+        return tuple(
+            [h.id for h in self.full] + [h.id for h in self.compact] + [h.id for h in self.abstract]
+        )
 
 
 def assemble_recall(
@@ -203,20 +223,28 @@ def assemble_recall(
     format_compact: Callable[[FactHit], str],
     format_related: Callable[[FactHit], str],
     format_note: Callable[[NoteHit], str],
+    format_abstract: Callable[[FactHit], str] | None = None,
+    as_abstract: bool = False,
     overhead_chars: int = 0,
     ledger: RecallLedger | None = None,
     skip_served: bool = False,
 ) -> AssembledRecall:
-    """Place hits in rank order: full -> compact -> id-only, never cutting a fact mid-line.
+    """Place hits in rank order: full -> compact -> abstract -> id-only, never cutting mid-line.
 
-    When `skip_served=True` and `ledger` is given, facts already shown in this session with
-    unchanged content/status move into `skipped_served`. Notes and related facts receive
-    bounded shares of `max_tokens`.
+    When `as_abstract=True`, hits start at the abstract (L0) tier and degrade to `id_only` if
+    over budget. When `skip_served=True` and `ledger` is given, facts already shown in this
+    session at the requested (or higher) detail level with unchanged content/status move into
+    `skipped_served`. Notes and related facts receive bounded shares of `max_tokens`.
     """
+    req_detail = "L0" if as_abstract else "L2"
     candidates: list[FactHit] = []
     skipped_served: list[str] = []
     for hit in result.facts:
-        if skip_served and ledger is not None and ledger.was_shown(hit.id, fact_fingerprint(hit)):
+        if (
+            skip_served
+            and ledger is not None
+            and ledger.was_shown(hit.id, fact_fingerprint(hit, detail=req_detail))
+        ):
             skipped_served.append(hit.id)
         else:
             candidates.append(hit)
@@ -228,12 +256,13 @@ def assemble_recall(
 
     if max_tokens is None:
         return AssembledRecall(
-            full=tuple(candidates),
+            full=() if as_abstract else tuple(candidates),
             compact=(),
             id_only=dup_ids,
             skipped_served=tuple(skipped_served),
             related=tuple(result.related),
             notes=tuple(result.notes),
+            abstract=tuple(candidates) if as_abstract else (),
         )
 
     budget_chars = max(0, max_tokens * CHARS_PER_TOKEN)
@@ -277,17 +306,16 @@ def assemble_recall(
 
     full_hits: list[FactHit] = []
     compact_hits: list[FactHit] = []
+    abstract_hits: list[FactHit] = []
     id_only: list[str] = []
     used = 0
-    # Once we fall back from full to compact (or compact to id_only), preserve strict rank
+    # Once we fall back from full -> compact -> abstract -> id_only, preserve strict rank
     # order by never jumping back up to a more verbose tier for a lower-ranked hit.
-    level = 0  # 0 = full, 1 = compact, 2 = id_only
+    level = 2 if as_abstract else 0  # 0 = full, 1 = compact, 2 = abstract, 3 = id_only
 
-    # Reserve a small allowance for the "also matched: ..." line if any hit spills over.
     for hit in candidates:
         if level == 0:
             full_str = format_full(hit)
-            # Reserve ~18 chars per remaining id in case later hits spill to id_only.
             full_cost = len(full_str) + 2
             if used + full_cost <= facts_budget:
                 full_hits.append(hit)
@@ -304,9 +332,22 @@ def assemble_recall(
                 continue
             level = 2
 
-        # Level 2: id-only line ("also matched: f_a, f_b").
+        if level == 2:
+            abs_fmt = format_abstract or (format_compact if as_abstract else None)
+            if abs_fmt is not None:
+                abs_str = abs_fmt(hit)
+                abs_cost = len(abs_str) + 1
+                if used + abs_cost <= facts_budget:
+                    abstract_hits.append(hit)
+                    used += abs_cost
+                    continue
+            level = 3
+
+        # Level 3: id-only line ("also matched: f_a, f_b").
         id_cost = len(hit.id) + (len("\nalso matched: ") if not id_only else 2)
-        if used + id_cost <= facts_budget or (not full_hits and not compact_hits and not id_only):
+        if used + id_cost <= facts_budget or (
+            not full_hits and not compact_hits and not abstract_hits and not id_only
+        ):
             id_only.append(hit.id)
             used += id_cost
 
@@ -316,7 +357,7 @@ def assemble_recall(
         for dup_id in dup_ids:
             dup_cost = len(dup_id) + (len("\nalso matched: ") if not id_only else 2)
             if used + dup_cost <= facts_budget or (
-                not full_hits and not compact_hits and not id_only
+                not full_hits and not compact_hits and not abstract_hits and not id_only
             ):
                 id_only.append(dup_id)
                 used += dup_cost
@@ -330,4 +371,5 @@ def assemble_recall(
         skipped_served=tuple(skipped_served),
         related=tuple(kept_related),
         notes=tuple(kept_notes),
+        abstract=tuple(abstract_hits),
     )

@@ -254,7 +254,7 @@ def test_brief_caps_check_first_backlog_so_pinned_and_core_facts_survive(
     assert pinned.fact_id and pinned.fact_id in text
     assert "## Check first" in text
     assert "more fact(s) to check" in text
-    assert "## Business" in text
+    assert "## Stable profile" in text
 
 
 def test_brief_caps_check_first_item_count_on_large_budget(

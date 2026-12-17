@@ -25,8 +25,8 @@ HEADER = "# Ingatan standing rules (generated — do not edit by hand)\n"
 
 
 def rules_path(ctx: Context) -> Path:
-    """Default location: `<INGATAN_HOME>/AGENTS.md`."""
-    return ctx.scope.home / "AGENTS.md"
+    """Per-business standing-rules file: `<INGATAN_HOME>/<business>.AGENTS.md`."""
+    return ctx.scope.home / f"{ctx.scope.business}.AGENTS.md"
 
 
 def render_rules(ctx: Context) -> str:
