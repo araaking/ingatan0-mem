@@ -139,11 +139,29 @@ _NON_PROPER_WORDS: frozenset[str] = frozenset(
         "hello",
         "hey",
         "hi",
+        "bye",
+        "goodbye",
+        "wow",
+        "woah",
+        "whoa",
+        "wah",
+        "congrats",
+        "congratulations",
+        "anytime",
+        "awesome",
+        "cool",
+        "nice",
+        "great",
+        "good",
         "selamat",
         "pagi",
         "siang",
         "sore",
         "malam",
+        "morning",
+        "afternoon",
+        "evening",
+        "night",
         "terima",
         "kasih",
         "thanks",
@@ -166,6 +184,74 @@ _NON_PROPER_WORDS: frozenset[str] = frozenset(
         "false",
         "none",
         "null",
+        # Discourse openers & temporal modifiers
+        "sure",
+        "right",
+        "well",
+        "actually",
+        "anyway",
+        "honestly",
+        "really",
+        "definitely",
+        "probably",
+        "maybe",
+        "last",
+        "next",
+        "this",
+        "that",
+        "these",
+        "those",
+        "just",
+        "still",
+        "already",
+        "wait",
+        "look",
+        "here",
+        "there",
+        "also",
+        "meanwhile",
+        "however",
+        "since",
+        "until",
+        "after",
+        "before",
+        "during",
+        "about",
+        "around",
+        "lusa",
+        "tadi",
+        "nanti",
+        "baru",
+        "masih",
+        "sudah",
+        "belum",
+    }
+)
+
+_VOCATIVE_OPENERS: frozenset[str] = frozenset(
+    {
+        "bye",
+        "goodbye",
+        "wow",
+        "woah",
+        "whoa",
+        "wah",
+        "hi",
+        "hey",
+        "hello",
+        "halo",
+        "hai",
+        "congrats",
+        "congratulations",
+        "thanks",
+        "thank",
+        "sorry",
+        "maaf",
+        "please",
+        "mohon",
+        "tolong",
+        "selamat",
+        "good",
     }
 )
 
@@ -252,6 +338,25 @@ def _is_sentence_start(text: str, pos: int) -> bool:
     return False
 
 
+def _follows_sentence_start_vocative(text: str, pos: int) -> bool:
+    """True if `pos` immediately follows a sentence-start vocative/greeting word."""
+    idx = pos - 1
+    if idx < 0 or text[idx] not in " \t":
+        return False
+    while idx >= 0 and text[idx] in " \t":
+        idx -= 1
+    if idx < 0:
+        return False
+    end = idx + 1
+    while idx >= 0 and text[idx].isalpha():
+        idx -= 1
+    start = idx + 1
+    if start >= end:
+        return False
+    prev_word = text[start:end]
+    return _is_sentence_start(text, start) and prev_word.casefold() in _VOCATIVE_OPENERS
+
+
 def _is_non_entity_word(word: str) -> bool:
     low = word.rstrip(".").casefold()
     return low in STOPWORDS or low in _NON_PROPER_WORDS
@@ -259,12 +364,11 @@ def _is_non_entity_word(word: str) -> bool:
 
 def _trim_phrase_boilerplate(phrase: str, at_start: bool) -> str | None:
     """Drop leading/trailing non-entity words from a Title-Case phrase when needed."""
+    del at_start
     parts = phrase.split()
-    while parts and (
-        parts[0].casefold() in _CONNECTORS or (at_start and _is_non_entity_word(parts[0]))
-    ):
+    while parts and (parts[0].casefold() in _CONNECTORS or _is_non_entity_word(parts[0])):
         parts.pop(0)
-    while parts and parts[-1].casefold() in _CONNECTORS:
+    while parts and (parts[-1].casefold() in _CONNECTORS or _is_non_entity_word(parts[-1])):
         parts.pop()
     if len(parts) < 2:
         return None
@@ -295,7 +399,18 @@ def _is_technical_identifier(tok: str) -> bool:
             # Filter Indonesian reduplications (tiba-tiba, sehari-hari, berkali-kali).
             if a == b or a.endswith(b) or b.endswith(a):
                 return False
-        return any(len(p) >= 2 and any(c.isalpha() and c.isascii() for c in p) for p in parts)
+        if not any(len(p) >= 2 and any(c.isalpha() and c.isascii() for c in p) for p in parts):
+            return False
+        has_digit = any(ch.isdigit() and ch.isascii() for ch in tok)
+        has_upper = any("A" <= ch <= "Z" for ch in tok)
+        if has_digit or has_upper:
+            return True
+        if len(parts) >= 3:
+            lowered = [p.casefold() for p in parts]
+            if lowered[0] == lowered[-1]:
+                return False
+            return not any(p in STOPWORDS or p in _NON_PROPER_WORDS for p in lowered)
+        return False
     return False
 
 
@@ -347,6 +462,8 @@ def auto_extract_entities(text: str, *, max_entities: int = MAX_AUTO_ENTITIES) -
     for m in _PROPER_SINGLE_RE.finditer(cleaned):
         tok = m.group(0)
         if _is_sentence_start(cleaned, m.start()):
+            continue
+        if _follows_sentence_start_vocative(cleaned, m.start()):
             continue
         cf = tok.casefold()
         if cf in phrase_subwords or _is_non_entity_word(tok):

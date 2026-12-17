@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,9 @@ from ingatan.scope import Context, EmbeddingConfig, Scope, open_context, resolve
 from ingatan.search import embed as embed_store
 from ingatan.search.lexical import _Candidate
 from ingatan.search.mmr import (
+    MMR_CROSS_SESSION_JACC_FLOOR,
     MMR_LAMBDA,
+    MMR_MAX_RERANK,
     SMART_SEED_FLOOR_RATIO,
     SMART_SEED_HIGH_RATIO,
     apply_long_identifier_eligibility,
@@ -244,3 +247,104 @@ def test_scope_parses_and_clamps_recall_mmr_lambda_and_expand_neighbors(
     scope_low = resolve_scope(proj, env={"INGATAN_HOME": str(ingatan_home)})
     assert scope_low.mmr_lambda == 0.0
     assert scope_low.expand_neighbors is True
+
+
+def test_mmr_protects_cross_session_topic_overlap_and_diversifies_near_duplicates(
+    ctx: Context,
+) -> None:
+    assert MMR_CROSS_SESSION_JACC_FLOOR == 0.45
+
+    # 1) Cross-session moderate overlap (~0.30 Jaccard < 0.45) does NOT penalize f_topic.
+    f1 = facts.remember(
+        ctx,
+        "alpha beta gamma delta epsilon zeta eta theta iota",
+        tier="business",
+        source={"session": "s1"},
+        check_conflicts=False,
+    ).fact_id
+    # Shares 4/13 tokens with f1 -> Jaccard ~ 0.308 (< 0.45).
+    f_topic = facts.remember(
+        ctx,
+        "alpha beta gamma delta kappa lambda mu nu xi",
+        tier="business",
+        source={"session": "s2"},
+        check_conflicts=False,
+    ).fact_id
+    # Completely disjoint fact in s3, slightly lower base score than f_topic.
+    f_other = facts.remember(
+        ctx,
+        "omicron pi rho sigma tau upsilon phi chi psi",
+        tier="business",
+        source={"session": "s3"},
+        check_conflicts=False,
+    ).fact_id
+    # Near-duplicate cross-session fact (8/10 shared -> Jaccard = 0.80 >= 0.70).
+    f_dup = facts.remember(
+        ctx,
+        "alpha beta gamma delta epsilon zeta eta theta omega",
+        tier="business",
+        source={"session": "s4"},
+        check_conflicts=False,
+    ).fact_id
+    assert f1 and f_topic and f_other and f_dup
+
+    rows = {
+        r["id"]: _Candidate(r, ctx.business)
+        for r in ctx.business.execute("SELECT * FROM facts").fetchall()
+    }
+
+    # With moderate cross-session overlap protected, f_topic stays ahead of f_other.
+    picked_topic = select_mmr(
+        [f1, f_topic, f_other],
+        rows,
+        {f1: 1.0, f_topic: 0.90, f_other: 0.87},
+        limit=3,
+        mmr_lambda=MMR_LAMBDA,
+    )
+    assert picked_topic == [f1, f_topic, f_other]
+
+    # Near-duplicate cross-session fact (jacc >= 0.70) IS penalized below f_other.
+    picked_dup = select_mmr(
+        [f1, f_dup, f_other],
+        rows,
+        {f1: 1.0, f_dup: 0.90, f_other: 0.87},
+        limit=3,
+        mmr_lambda=MMR_LAMBDA,
+    )
+    assert picked_dup == [f1, f_other, f_dup]
+
+
+def test_mmr_limit_50_preserves_tail_order_and_is_fast(ctx: Context) -> None:
+    padding = " ".join(f"padword{i}" for i in range(600))
+    assert len(padding) > 5000
+
+    fids: list[str] = []
+    scores: dict[str, float] = {}
+    for idx in range(50):
+        # First 20 alternate sessions with distinct vocab; all 50 are > 5,000 chars.
+        text = f"topic{idx} unique{idx} session{idx % 5} {padding}"
+        fid = facts.remember(
+            ctx,
+            text,
+            tier="business",
+            source={"session": f"sess-{idx % 5}"},
+            check_conflicts=False,
+        ).fact_id
+        assert fid
+        fids.append(fid)
+        scores[fid] = 1.0 - idx * 0.01
+
+    rows = {
+        r["id"]: _Candidate(r, ctx.business)
+        for r in ctx.business.execute("SELECT * FROM facts").fetchall()
+    }
+
+    t0 = time.perf_counter()
+    picked = select_mmr(fids, rows, scores, limit=50, mmr_lambda=MMR_LAMBDA)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    assert len(picked) == 50
+    head_set = set(picked[:MMR_MAX_RERANK])
+    expected_tail = [fid for fid in fids if fid not in head_set]
+    assert picked[MMR_MAX_RERANK:] == expected_tail
+    assert elapsed_ms < 50.0, f"select_mmr took {elapsed_ms:.2f} ms (expected < 50 ms)"
