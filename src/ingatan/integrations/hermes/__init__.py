@@ -717,9 +717,7 @@ class IngatanProvider(_Base):
                 .replace("\r", " ")
                 .replace("\n", " ")
             )
-            append_capped_log(
-                home / ERROR_LOG_NAME, f"{timeutil.iso(timeutil.now())}\t{message}\n"
-            )
+            append_capped_log(home / ERROR_LOG_NAME, f"{timeutil.iso(timeutil.now())}\t{message}\n")
         except Exception:
             pass
 

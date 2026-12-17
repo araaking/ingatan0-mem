@@ -30,7 +30,7 @@ def first_row(stem: str) -> list[str]:
 
 def test_result_files_are_present() -> None:
     assert len(RETRIEVAL) == 8
-    assert len(QA) == 9
+    assert len(QA) == 13
 
 
 @pytest.mark.parametrize("path", RETRIEVAL, ids=lambda p: p.stem)
@@ -76,7 +76,7 @@ def readme_halves() -> dict[str, str]:
 @pytest.mark.parametrize("half", ["id", "en"])
 def test_readme_table_figures_are_in_results(half: str) -> None:
     table_lines = [line for line in readme_halves()[half].splitlines() if line.startswith("|")]
-    figures = re.findall(r"\d+[.,]\d+%?", "\n".join(table_lines))
-    assert len(figures) == 12  # 8 retrieval figures and 4 accuracy figures
+    figures = re.findall(r"(?<![A-Za-z0-9-])\d+[.,]\d+%?", "\n".join(table_lines))
+    assert len(figures) == 16  # 8 retrieval figures and 8 accuracy figures
     for figure in figures:
         assert figure.replace(",", ".") in RESULTS_TEXT

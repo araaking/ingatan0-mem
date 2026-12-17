@@ -63,9 +63,7 @@ def export_facts(
         if wanted_categories is not None:
             clauses.append("coalesce(category, 'fact') IN (SELECT value FROM json_each(:cats))")
             params["cats"] = json.dumps(sorted(wanted_categories))
-        rows = conn.execute(
-            f"SELECT * FROM facts WHERE {' AND '.join(clauses)}", params
-        ).fetchall()
+        rows = conn.execute(f"SELECT * FROM facts WHERE {' AND '.join(clauses)}", params).fetchall()
         visible_rows.extend(rows)
 
     # Preload edges in one query (`edges` always live in the business file, including for

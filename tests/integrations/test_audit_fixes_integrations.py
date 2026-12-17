@@ -141,7 +141,12 @@ def test_global_hooks_migration_note_ignores_other_async_hooks(tmp_path: Path) -
     settings.parent.mkdir(parents=True)
     ss_handler = {"type": "command", "command": "ingatan", "args": ["hook", "session-start"]}
     up_handler = {"type": "command", "command": "ingatan", "args": ["hook", "user-prompt"]}
-    stop_handler = {"type": "command", "command": "ingatan", "args": ["hook", "stop"], "async": True}
+    stop_handler = {
+        "type": "command",
+        "command": "ingatan",
+        "args": ["hook", "stop"],
+        "async": True,
+    }
     settings.write_text(
         json.dumps(
             {

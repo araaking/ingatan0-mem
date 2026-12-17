@@ -55,24 +55,12 @@ def test_inline_backtick_span_at_line_start_does_not_lock_fence_state() -> None:
 
 
 def test_apply_frontmatter_heading_does_not_duplicate_matching_h1() -> None:
-    raw = (
-        "---\n"
-        "name: Aturan Deploy\n"
-        "---\n\n"
-        "# Aturan Deploy\n\n"
-        "Selalu jalankan tes sebelum rilis.\n"
-    )
+    raw = "---\nname: Aturan Deploy\n---\n\n# Aturan Deploy\n\nSelalu jalankan tes sebelum rilis.\n"
     out = apply_frontmatter_heading(raw, "deploy.md")
     assert out.count("# Aturan Deploy") == 1
     assert out.startswith("# Aturan Deploy\n")
 
-    raw_diff = (
-        "---\n"
-        "name: Aturan Deploy\n"
-        "---\n\n"
-        "# Judul Berbeda\n\n"
-        "Isi catatan.\n"
-    )
+    raw_diff = "---\nname: Aturan Deploy\n---\n\n# Judul Berbeda\n\nIsi catatan.\n"
     out_diff = apply_frontmatter_heading(raw_diff, "deploy.md")
     assert out_diff.startswith("# Aturan Deploy\n\n# Judul Berbeda")
 

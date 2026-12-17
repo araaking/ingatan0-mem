@@ -21,7 +21,7 @@ from ingatan.db import transaction
 from ingatan.errors import ValidationError
 from ingatan.redact import MARKER, redact
 from ingatan.scope import Context
-from ingatan.search import embed, stem_id
+from ingatan.search import embed, stem_en, stem_id
 from ingatan.search.aliases import expand_query_with_aliases
 from ingatan.search.dates import (
     DateWindow,
@@ -143,6 +143,10 @@ SEMANTIC_PRF_WEIGHT = 0.45
 # Date window signal weight in RRF: orders facts overlapping a parsed date phrase ahead of
 # out-of-window word matches without hiding out-of-window matches.
 DATE_WEIGHT = 1.0
+# Half-strength date signal for soft query date phrases (not strict `between`) when a fact
+# sits within ±2 days of the window (e.g. a May 2 session mentioning "yesterday" = May 1).
+NEAR_DATE_WEIGHT = 0.55
+NEAR_DATE_DAYS = 2.0
 # Soft temporal alignment boost (weekday, window proximity, earliness/recency cue).
 TEMPORAL_SOFT_WEIGHT = 0.25 / (RRF_K + 1)
 # Identifier split (G1): camelCase / snake / kebab pieces of query tokens as a
@@ -412,19 +416,26 @@ def _qualifier_phrases(query: str) -> list[str]:
     pairs come from the query text in order, so a repeated word is not lost. The word before
     must be a real word: not a stopword or connective, and not itself one character.
     """
-    words = _WORD.findall(unicodedata.normalize("NFC", query))
+    norm = unicodedata.normalize("NFC", query)
+    matches = list(_WORD.finditer(norm))
     found: list[str] = []
-    for before, word in pairwise(words):
+    for prev_m, cur_m in pairwise(matches):
+        before = prev_m.group(0)
+        word = cur_m.group(0)
         head = before.casefold()
-        if (
-            len(word) == 1
-            and len(before) > 1
-            and head not in STOPWORDS
-            and head not in _CONNECTIVE_WORDS
-        ):
-            phrase = f"{before} {word}"
-            if phrase not in found:
-                found.append(phrase)
+        if len(word) != 1 or len(before) <= 1 or head in STOPWORDS or head in _CONNECTIVE_WORDS:
+            continue
+        # Skip apostrophe possessives/contractions (`Melanie's`, `don't`, `I'm`) and the
+        # English first-person pronoun `I` (`amount I paid`), while keeping qualifiers like
+        # `toko a`, `toko b`, `gudang 2`.
+        between = norm[prev_m.end() : cur_m.start()]
+        if "'" in between or "\u2019" in between:
+            continue
+        if word == "I":
+            continue
+        phrase = f"{before} {word}"
+        if phrase not in found:
+            found.append(phrase)
     return found[:MAX_QUERY_TOKENS]
 
 
@@ -501,11 +512,25 @@ def _fact_dates_for_pool(pool: Mapping[str, _Candidate]) -> dict[str, list[tuple
 
 
 def _expansions(tokens: Sequence[str]) -> list[str]:
-    """Extra query terms: roots of the tokens, never a token itself, capped in number."""
+    """Extra query terms: Indonesian + English morphological roots/siblings, capped in number."""
     have = {t.casefold() for t in tokens}
     extra: list[str] = []
     for token in tokens:
-        for root in stem_id.candidates(token):
+        for root in (*stem_id.candidates(token), *stem_en.candidates(token)):
+            if root not in have:
+                have.add(root)
+                extra.append(root)
+                if len(extra) >= MAX_EXPANDED_TOKENS:
+                    return extra
+    return extra
+
+
+def _tri_expansions(tokens: Sequence[str]) -> list[str]:
+    """Longer (`>= 4` chars) roots for trigram expansion, avoiding short-token trigram noise."""
+    have = {t.casefold() for t in tokens}
+    extra: list[str] = []
+    for token in tokens:
+        for root in (*stem_id.candidates(token), *stem_en.tri_candidates(token)):
             if root not in have:
                 have.add(root)
                 extra.append(root)
@@ -796,9 +821,7 @@ def _competition_ranks(values: Mapping[str, float]) -> dict[str, int]:
     return ranks
 
 
-def _derived_source_ids_batch(
-    ctx: Context, fact_ids: Sequence[str]
-) -> dict[str, tuple[str, ...]]:
+def _derived_source_ids_batch(ctx: Context, fact_ids: Sequence[str]) -> dict[str, tuple[str, ...]]:
     """Batch-load visible `derived_from` source ids for all `fact_ids` in 1+N_db queries."""
     ids = list(dict.fromkeys(fact_ids))
     if not ids:
@@ -1065,9 +1088,7 @@ def _open_conflict_ids(ctx: Context) -> set[str]:
     if pairs is None:
         pairs = tuple(
             (str(row["fact_a"]), str(row["fact_b"]))
-            for row in biz.execute(
-                "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL"
-            )
+            for row in biz.execute("SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL")
         )
         with _cache_lock:
             _open_conflicts_pairs_cache[id(biz)] = (biz, marker, pairs)
@@ -1122,8 +1143,8 @@ def _term_coverage(
             exact_hits += 1
             matched.add(idx)
             continue
-        for root in stem_id.candidates(low):
-            if root in words or (len(root) >= MIN_TRIGRAM_LENGTH and root in blob):
+        for root in (*stem_id.candidates(low), *stem_en.candidates(low)):
+            if root in words or (len(root) >= 4 and root in blob):
                 root_hits += 1
                 matched.add(idx)
                 break
@@ -1253,7 +1274,7 @@ def _related_hits(
     inferred_ids = [
         str(row["id"])
         for _, row in collected
-        if "basis" in row.keys() and row["basis"] == "inferred"
+        if "basis" in set(row.keys()) and row["basis"] == "inferred"
     ]
     derived_by_id = _derived_source_ids_batch(ctx, inferred_ids) if inferred_ids else {}
     return [
@@ -1591,7 +1612,12 @@ def recall(
     follow_superseded = resolved_as_of is None and not include_closed and between_window is None
     superseded_in_play = follow_superseded and _has_superseded(ctx)
 
-    non_stop_tokens = [t for t in raw_tokens if t.casefold() not in STOPWORDS]
+    has_multi_content = any(len(t) > 1 and t.casefold() not in STOPWORDS for t in raw_tokens)
+    non_stop_tokens = [
+        t
+        for t in raw_tokens
+        if t.casefold() not in STOPWORDS and (not has_multi_content or t.casefold() != "a")
+    ]
     tokens = non_stop_tokens or raw_tokens
     non_noise = [t for t in tokens if t.casefold() not in CONFLICT_NOISE_WORDS]
     trigram_tokens = [t for t in tokens if len(t) >= MIN_TRIGRAM_LENGTH]
@@ -1699,12 +1725,13 @@ def recall(
     alias_word_bm = lexical("alias_word", "facts_fts", alias_terms)
     alias_tri_bm = lexical("alias_tri", "facts_tri", alias_tri)
 
-    # Roots of the query words, against both indexes, as separate and weaker signals.
+    # Roots & morphological siblings of the query words, against both indexes, as weaker signals.
     extra = _expansions(tokens)
+    extra_tri = _tri_expansions(tokens)
     # A hit through a root is judged by the tail gate like a literal one-word hit, so it too
     # records its share of the best hit of its index (otherwise it would need two matched terms).
     exp_word_bm = lexical("exp_word", "facts_fts", extra, lexical_strength)
-    exp_tri_bm = lexical("exp_tri", "facts_tri", extra, lexical_strength)
+    exp_tri_bm = lexical("exp_tri", "facts_tri", extra_tri, lexical_strength)
 
     # Optional semantic embedding signal (pluggable, fails gracefully to empty).
     query_vec: list[float] | None = None
@@ -1717,18 +1744,16 @@ def recall(
         )
         if query_vec:
             if superseded_in_play:
-                sem_scores, sem_rows, dead_scores, dead_sem_rows = (
-                    embed.semantic_fact_scores_split(
-                        ctx,
-                        sem_query,
-                        live_sql=validity_sql,
-                        superseded_sql=_only_superseded_sql("f"),
-                        time_param=time_param,
-                        query_vec=query_vec,
-                        category=category,
-                        window=between_window,
-                        superseded_top_k=SUPERSEDED_CANDIDATES_PER_SIGNAL,
-                    )
+                sem_scores, sem_rows, dead_scores, dead_sem_rows = embed.semantic_fact_scores_split(
+                    ctx,
+                    sem_query,
+                    live_sql=validity_sql,
+                    superseded_sql=_only_superseded_sql("f"),
+                    time_param=time_param,
+                    query_vec=query_vec,
+                    category=category,
+                    window=between_window,
+                    superseded_top_k=SUPERSEDED_CANDIDATES_PER_SIGNAL,
                 )
                 for fid, (conn, row) in sem_rows.items():
                     pool.setdefault(fid, _Candidate(row, conn))
@@ -1847,6 +1872,37 @@ def recall(
             scores[fact_id] += delta
             _record(fact_id, "date", rank, date_scores[fact_id], DATE_WEIGHT, delta)
 
+    # Soft ±2-day proximity signal for query date phrases (never applied to strict `between`).
+    near_date_scores: dict[str, float] = {}
+    if window is not None and between_window is None and pool:
+        w_s = timeutil.parse(window.start)
+        w_e = timeutil.parse(window.end)
+        for fid, cand in pool.items():
+            if fid in date_scores:
+                continue
+            vf = cand.row["valid_from"]
+            if not vf:
+                continue
+            try:
+                dt = timeutil.parse(str(vf))
+            except ValidationError:
+                continue
+            if dt < w_s:
+                gap_days = (w_s - dt).total_seconds() / 86400.0
+            elif dt > w_e:
+                gap_days = (dt - w_e).total_seconds() / 86400.0
+            else:
+                gap_days = 0.0
+            if gap_days <= NEAR_DATE_DAYS:
+                near_date_scores[fid] = 1.0 / (1.0 + gap_days)
+        if near_date_scores:
+            for fact_id, rank in _competition_ranks(near_date_scores).items():
+                delta = NEAR_DATE_WEIGHT / (RRF_K + rank)
+                scores[fact_id] += delta
+                _record(
+                    fact_id, "near_date", rank, near_date_scores[fact_id], NEAR_DATE_WEIGHT, delta
+                )
+
     # A signal adds nothing for a fact it did not match, so a specific entity match lifts a
     # fact above an otherwise equal one. Scope/generic entities (business name, agent name,
     # or entities appearing in >= 35% of facts) are excluded so old facts carrying the business
@@ -1891,8 +1947,10 @@ def recall(
         term_weights: dict[int, float] = {}
         for idx, tok in enumerate(target_terms):
             df = sum(1 for m in matched_indices_by_fact.values() if idx in m)
-            idf = math.log(1.0 + (n_docs + 0.5) / (df + 0.5))
-            p_mult = PROPER_NOUN_WEIGHT if _is_proper_noun_token(tok, idx) else 1.0
+            idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+            p_mult = (
+                PROPER_NOUN_WEIGHT if _is_proper_noun_token(tok, idx) and df * 2 < n_docs else 1.0
+            )
             term_weights[idx] = idf * p_mult
         total_term_weight = sum(term_weights.values())
         if total_term_weight > 0.0:
@@ -1995,7 +2053,7 @@ def recall(
                     or fid in sem_scores
                     or fid in alias_word_bm
                     or fid in alias_tri_bm
-                    or (window is not None and fid in date_scores)
+                    or (window is not None and (fid in date_scores or fid in near_date_scores))
                     or lexical_strength.get(fid, 0.0) >= LEXICAL_TAIL_RATIO
                 )
             }
@@ -2083,9 +2141,7 @@ def recall(
             if role_boosts is not None:
                 role_boosts[fact_id] = ROLE_BOOST
         evidence = (
-            str(eff_row["evidence"])
-            if "evidence" in keys and eff_row["evidence"]
-            else "unverified"
+            str(eff_row["evidence"]) if "evidence" in keys and eff_row["evidence"] else "unverified"
         )
         if evidence in ("user_confirmed", "tool_verified"):
             scores[fact_id] += VERIFIED_BOOST
@@ -2198,7 +2254,7 @@ def recall(
     inferred_ordered = [
         i
         for i in ordered
-        if "basis" in pool[i].row.keys() and pool[i].row["basis"] == "inferred"
+        if "basis" in set(pool[i].row.keys()) and pool[i].row["basis"] == "inferred"
     ]
     derived_by_id = _derived_source_ids_batch(ctx, inferred_ordered) if inferred_ordered else {}
     hits = [

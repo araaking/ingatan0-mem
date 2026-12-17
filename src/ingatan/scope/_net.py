@@ -159,12 +159,15 @@ def _shut(sock: socket.socket) -> None:
         sock.shutdown(socket.SHUT_RDWR)
 
 
+_DEFAULT_TIMEOUT: Any = getattr(socket, "_GLOBAL_DEFAULT_TIMEOUT", None)
+
+
 def _watched(base: type[http.client.HTTPConnection], deadline: Deadline) -> Any:
     """`base` with its socket handed to `deadline` before TCP connect and TLS handshake."""
 
     def _create_watched_connection(
         address: tuple[str, int],
-        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,  # pyright: ignore[reportPrivateUsage]
+        timeout: Any = _DEFAULT_TIMEOUT,
         source_address: tuple[str, int] | None = None,
     ) -> socket.socket:
         rem = deadline.remaining()

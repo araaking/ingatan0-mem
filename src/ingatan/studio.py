@@ -59,7 +59,7 @@ def studio_html(ctx: Context) -> str:
     business = html.escape(ctx.scope.business, quote=True)
     agent = html.escape(ctx.scope.agent, quote=True)
     return (
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         "<title>Ingatan Studio</title></head><body>"
         f"<h1>Ingatan: {business} / {agent}</h1>{body}"
         "</body></html>"

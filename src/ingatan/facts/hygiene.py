@@ -8,9 +8,9 @@ forgotten from a different business than the one that linked or paired it (see
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import timedelta
-import json
 
 from ingatan import timeutil
 from ingatan.db import transaction
@@ -121,9 +121,7 @@ def inspect_hygiene(ctx: Context) -> HygieneReport:
     open_conflicts = ctx.business.execute(
         "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL"
     ).fetchall()
-    conflict_ids = {
-        str(fid) for row in open_conflicts for fid in (row["fact_a"], row["fact_b"])
-    }
+    conflict_ids = {str(fid) for row in open_conflicts for fid in (row["fact_a"], row["fact_b"])}
     closed_by_id = _closed_map(ctx, conflict_ids)
     stale = 0
     for row in open_conflicts:

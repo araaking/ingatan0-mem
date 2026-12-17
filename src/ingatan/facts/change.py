@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 import re
 import sqlite3
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -367,8 +367,10 @@ def _queue_change(
     """FR-59: a business or global fact is never closed by an agent, only by approval."""
     old_id = str(old["id"])
     after: dict[str, Any]
-    lock_business = new_fact is not None and new_fact[0] is ctx.business and conn is not ctx.business
-    with (transaction(ctx.business) if lock_business else nullcontext()), transaction(conn):
+    lock_business = (
+        new_fact is not None and new_fact[0] is ctx.business and conn is not ctx.business
+    )
+    with transaction(ctx.business) if lock_business else nullcontext(), transaction(conn):
         # Everything is checked under the write lock, so two agents cannot both queue a
         # change for the same fact, and a private source fact cannot be forgotten mid-queue.
         old = reload_open(conn, old_id)
@@ -529,7 +531,9 @@ def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = Fals
         new_review = row["review_after"]
         new_mark = None
         row_keys = set(row.keys())
-        old_sources_changed = row["sources_changed_at"] if "sources_changed_at" in row_keys else None
+        old_sources_changed = (
+            row["sources_changed_at"] if "sources_changed_at" in row_keys else None
+        )
         old_evidence = str(row["evidence"]) if "evidence" in row_keys and row["evidence"] else None
         new_sources_changed = old_sources_changed if settle_only else None
         if settle_only:

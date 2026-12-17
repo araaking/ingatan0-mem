@@ -40,6 +40,15 @@ def ingatan_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
+@pytest.fixture(autouse=True)
+def _reset_clock() -> Iterator[None]:
+    """Never leak a frozen clock across tests (especially under parallel xdist workers)."""
+    try:
+        yield
+    finally:
+        timeutil.set_now(None)
+
+
 @pytest.fixture
 def make_ctx(ingatan_home: Path) -> Iterator[MakeContext]:
     """Open a context in the shared test home for any agent and business.

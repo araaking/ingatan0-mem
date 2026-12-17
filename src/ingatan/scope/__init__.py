@@ -1006,9 +1006,7 @@ def parse_embeddings(
             raise ConfigError(f"[embeddings] {key} must be a cosine similarity between -1 and 1.")
         return float(raw_val)
 
-    threads = pick_int(
-        "threads", "INGATAN_EMBED_THREADS", 2, minimum=1, maximum=MAX_EMBED_THREADS
-    )
+    threads = pick_int("threads", "INGATAN_EMBED_THREADS", 2, minimum=1, maximum=MAX_EMBED_THREADS)
     idle_unload = pick_int("idle_unload_seconds", "INGATAN_EMBED_IDLE_UNLOAD", 300, minimum=0)
     model_dir = pick_trusted("model_dir", "INGATAN_MODEL_DIR")
     project_dir = proj_map.get("model_dir")

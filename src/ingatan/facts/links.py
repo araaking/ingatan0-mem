@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 import sqlite3
+from contextlib import nullcontext
 from typing import Any
 
 from ingatan import audit
@@ -98,7 +98,7 @@ def link_facts(
 
     needs_glob = src[0] is ctx.glob or dst[0] is ctx.glob
     now = now_iso()
-    with transaction(ctx.business), (transaction(ctx.glob) if needs_glob else nullcontext()):
+    with transaction(ctx.business), transaction(ctx.glob) if needs_glob else nullcontext():
         # Re-validate existence, visibility, openness, and acyclicity under the write lock.
         src = find_fact(ctx, src_id)
         if src is None:
@@ -171,7 +171,7 @@ def unlink_facts(
     if dst is None:
         raise NotFoundError(f"No fact {dst_id}.")
     needs_glob = src[0] is ctx.glob or dst[0] is ctx.glob
-    with transaction(ctx.business), (transaction(ctx.glob) if needs_glob else nullcontext()):
+    with transaction(ctx.business), transaction(ctx.glob) if needs_glob else nullcontext():
         src = find_fact(ctx, src_id)
         if src is None:
             raise NotFoundError(f"No fact {src_id}.")
@@ -249,7 +249,9 @@ def pinned_in_tier(ctx: Context, tier: str) -> list[sqlite3.Row]:
     facts with `valid_from` in the future.
     """
     conn = ctx.conn_for_tier(tier)
-    open_sql = "((valid_to IS NULL OR valid_to > :now) AND superseded_by IS NULL AND retracted_at IS NULL)"
+    open_sql = (
+        "((valid_to IS NULL OR valid_to > :now) AND superseded_by IS NULL AND retracted_at IS NULL)"
+    )
     where = f"{open_sql} AND pinned = 1 AND tier = :tier AND {ctx.visible_sql(conn)}"
     if tier == "agent":
         where += " AND agent = :agent"

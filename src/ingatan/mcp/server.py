@@ -60,7 +60,7 @@ T = TypeVar("T")
 
 SERVER_NAME = "ingatan"
 NOTE_EXCERPT_CHARS = 400
-HISTORY_CHANGE_CHARS = 500
+HISTORY_CHANGE_CHARS = 700
 # `history` of an entity shows this many entries, the newest ones: an entity can be on
 # hundreds of facts, and every entry is up to HISTORY_CHANGE_CHARS long.
 HISTORY_MAX_ENTRIES = 50

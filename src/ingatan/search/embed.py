@@ -1049,44 +1049,31 @@ def semantic_fact_scores_split(
         live_chunk: list[tuple[str, bytes]] = []
         dead_chunk: list[tuple[str, bytes]] = []
 
-        def flush_live() -> None:
-            nonlocal best_live
-            if not live_chunk:
-                return
-            found = score_blobs(
-                vec, live_chunk, dims, min_similarity=floor, top_k=MAX_SEMANTIC_CANDIDATES
-            )
-            if found:
-                best_live = sorted([*best_live, *found], key=lambda p: p[1], reverse=True)[
-                    :MAX_SEMANTIC_CANDIDATES
-                ]
-            live_chunk.clear()
-
-        def flush_dead() -> None:
-            nonlocal best_dead
-            if not dead_chunk:
-                return
-            found = score_blobs(
-                vec, dead_chunk, dims, min_similarity=floor, top_k=superseded_top_k
-            )
-            if found:
-                best_dead = sorted([*best_dead, *found], key=lambda p: p[1], reverse=True)[
-                    :superseded_top_k
-                ]
-            dead_chunk.clear()
+        def flush(
+            chunk: list[tuple[str, bytes]],
+            best: list[tuple[str, float]],
+            top_k: int,
+        ) -> list[tuple[str, float]]:
+            if not chunk:
+                return best
+            found = score_blobs(vec, chunk, dims, min_similarity=floor, top_k=top_k)
+            chunk.clear()
+            if not found:
+                return best
+            return sorted([*best, *found], key=lambda p: p[1], reverse=True)[:top_k]
 
         for row in conn.execute(sql, params):
             item = (str(row["fact_id"]), row["vec"])
             if int(row["is_live"]):
                 live_chunk.append(item)
                 if len(live_chunk) >= SCAN_CHUNK_ROWS:
-                    flush_live()
+                    best_live = flush(live_chunk, best_live, MAX_SEMANTIC_CANDIDATES)
             else:
                 dead_chunk.append(item)
                 if len(dead_chunk) >= SCAN_CHUNK_ROWS:
-                    flush_dead()
-        flush_live()
-        flush_dead()
+                    best_dead = flush(dead_chunk, best_dead, superseded_top_k)
+        best_live = flush(live_chunk, best_live, MAX_SEMANTIC_CANDIDATES)
+        best_dead = flush(dead_chunk, best_dead, superseded_top_k)
         _hydrate_matched(conn, best_live, live_scores, live_rows)
         _hydrate_matched(conn, best_dead, dead_scores, dead_rows)
 

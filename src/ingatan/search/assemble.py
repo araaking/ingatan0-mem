@@ -306,9 +306,7 @@ def assemble_recall(
 
         # Level 2: id-only line ("also matched: f_a, f_b").
         id_cost = len(hit.id) + (len("\nalso matched: ") if not id_only else 2)
-        if used + id_cost <= facts_budget or (
-            not full_hits and not compact_hits and not id_only
-        ):
+        if used + id_cost <= facts_budget or (not full_hits and not compact_hits and not id_only):
             id_only.append(hit.id)
             used += id_cost
 

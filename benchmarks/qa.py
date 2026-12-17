@@ -503,11 +503,11 @@ def _write_manifest(options: QAOptions, started: str) -> None:
         outcomes[row["outcome"]] = outcomes.get(row["outcome"], 0) + 1
 
     def describe(spec: ModelSpec) -> dict[str, Any]:
-        anthropic = spec.provider == "anthropic"
+        has_effort = spec.provider == "anthropic" or llm.sends_reasoning_effort(spec)
         return {
             "provider": spec.provider,
             "model": spec.model,
-            "effort": spec.effort if anthropic else None,
+            "effort": spec.effort if has_effort else None,
             "api_base_host": llm.api_base_host(spec),
             "key_env": spec.key_env or None,  # a variable NAME, never a key
         }

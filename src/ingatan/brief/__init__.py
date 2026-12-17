@@ -294,7 +294,10 @@ def _fit_core(
     avail_after_header = max(0, limit - base_header_len)
     if shown_profile and (has_normal or check):
         profile_limit = base_header_len + int(avail_after_header * 0.35)
-        while shown_profile and len(_core(header, [], 0, empty_tiers, 0, shown_profile)) > profile_limit:
+        while (
+            shown_profile
+            and len(_core(header, [], 0, empty_tiers, 0, shown_profile)) > profile_limit
+        ):
             shown_profile.pop()
 
     # Reserve room for normal facts (pinned rules, global, business, agent) so a backlog of

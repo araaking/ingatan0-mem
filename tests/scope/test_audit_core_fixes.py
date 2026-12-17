@@ -69,7 +69,7 @@ def test_deadline_rejects_non_finite_and_aborts_stalled_connect_or_handshake() -
     try:
         with Deadline(0.15) as deadline:
             opener = build_opener(deadline, skip_proxy=True)
-            with pytest.raises(Exception):
+            with pytest.raises((TimeoutError, OSError)):
                 opener.open(f"https://127.0.0.1:{port}/", timeout=5.0)
         elapsed = time.monotonic() - started
         assert elapsed < 1.0
@@ -85,7 +85,9 @@ def test_invalid_business_or_agent_not_persisted_to_projects_json(tmp_path: Path
     home.mkdir()
     proj = tmp_path / "repo"
     proj.mkdir()
-    (proj / ".ingatan.toml").write_text('business = "../evil"\nagent = "asisten"\n', encoding="utf-8")
+    (proj / ".ingatan.toml").write_text(
+        'business = "../evil"\nagent = "asisten"\n', encoding="utf-8"
+    )
     with pytest.raises(ConfigError, match="Invalid business name"):
         resolve_scope(proj, env={"INGATAN_HOME": str(home)})
     assert not (home / "projects.json").exists()

@@ -238,9 +238,7 @@ def test_shared_embed_coalesces_concurrent_spawns(
     def fake_spawn(idle: int) -> None:
         spawns.append(idle)
         time.sleep(0.15)
-        t = threading.Thread(
-            target=shared.serve, kwargs={"idle_unload_seconds": 0}, daemon=True
-        )
+        t = threading.Thread(target=shared.serve, kwargs={"idle_unload_seconds": 0}, daemon=True)
         t.start()
         started.append(t)
 
@@ -293,9 +291,7 @@ def test_shared_request_rejects_zero_or_bool_dims(
         {"ok": True, "dims": True, "count": 1},
         {"ok": True, "dims": 2, "count": True},
     ):
-        monkeypatch.setattr(
-            shared, "_call", lambda *_a, _h=bad_header, **_k: (_h, b"")
-        )
+        monkeypatch.setattr(shared, "_call", lambda *_a, _h=bad_header, **_k: (_h, b""))
         with pytest.raises(shared.Unavailable, match="wrong shape"):
             shared.request(["hello"], model_name="", model_dir="", threads=2, timeout=2.0)
 
