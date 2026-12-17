@@ -8,7 +8,7 @@
   "context_mode": "ingatan",
   "contexts_file": {
     "name": "locomo-session.jsonl",
-    "sha256": "02c800de2801e74f541a98d7decdcaa0711ec89be42215f21880c7458d9bb329"
+    "sha256": "90f7b6b798d6346573e4c80be6d478b3d7f61faa4c75fbce8d8a49add2346a66"
   },
   "max_context_chars": 24000,
   "answerer": {
@@ -30,21 +30,21 @@
   "workers": 8,
   "questions": 1986,
   "outcomes": {
-    "CORRECT": 1662,
-    "WRONG": 324,
+    "CORRECT": 1668,
+    "WRONG": 318,
     "REFUSED": 0,
     "TRUNCATED": 0,
     "ERROR": 0
   },
   "context_oversize_first_facts": 0,
   "tokens": {
-    "answerer_in": 10106047,
-    "answerer_out": 661420,
-    "judge_in": 940575,
-    "judge_out": 783395
+    "answerer_in": 10114157,
+    "answerer_out": 659514,
+    "judge_in": 940474,
+    "judge_out": 771466
   },
-  "ingatan_version": "0.3.0",
-  "git_commit": "2ec27a48d6260aac4b89478c6d0452eb716712a3",
-  "started": "2026-12-17T07:01:52Z",
-  "ended": "2026-12-17T07:16:20Z"
+  "ingatan_version": "0.4.0",
+  "git_commit": "fc5fec89e61c1939f53b19563d6df8110055b394",
+  "started": "2026-12-17T23:17:10Z",
+  "ended": "2026-12-17T23:32:52Z"
 }
