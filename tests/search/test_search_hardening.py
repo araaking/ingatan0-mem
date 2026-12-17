@@ -253,7 +253,9 @@ def test_the_semantic_scan_never_holds_the_whole_vector_table(
         for n in range(count):
             fact_id = insert_fact(ctx.business, id=f"f_scan{n:08d}", text=f"fakta {n}")
             ctx.business.execute(
-                "INSERT INTO fact_embeddings VALUES (?, 'stand-in', ?, ?, 't')",
+                "INSERT INTO fact_embeddings "
+                "(fact_id, chunk_idx, model, dims, scale, vec, content_hash, updated_at) "
+                "VALUES (?, 0, 'stand-in', ?, NULL, ?, NULL, 't')",
                 (fact_id, dims, blob),
             )
     query = [1.0] + [0.0] * (dims - 1)

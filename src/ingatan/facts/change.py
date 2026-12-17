@@ -166,18 +166,33 @@ def _promote_and_supersede(
 
     embeddings_on = embed_store.is_enabled(ctx.scope.embeddings)
     deferred = embeddings_on and ctx.scope.embeddings.defer
-    vec: list[float] | None = None
+    vecs: list[list[float]] = []
     if embeddings_on:
-        emb_row = ctx.business.execute(
-            "SELECT model, dims, vec FROM fact_embeddings WHERE fact_id = ?",
-            (source_row["id"],),
-        ).fetchone()
-        if emb_row is not None and emb_row["model"] == embed_store.effective_model(
-            ctx.scope.embeddings
-        ):
-            vec = embed_store.unpack_vector(bytes(emb_row["vec"]), int(emb_row["dims"]))
-        elif not deferred:
-            vec = embed_store.embed_text(ctx.scope.embeddings, text, is_query=False)
+        active_model = embed_store.effective_model(ctx.scope.embeddings)
+        try:
+            emb_rows = ctx.business.execute(
+                "SELECT dims, scale, vec FROM fact_embeddings "
+                "WHERE fact_id = ? AND model = ? ORDER BY chunk_idx ASC",
+                (source_row["id"], active_model),
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if "scale" not in msg and "chunk_idx" not in msg:
+                raise
+            emb_rows = ctx.business.execute(
+                "SELECT dims, NULL AS scale, vec FROM fact_embeddings "
+                "WHERE fact_id = ? AND model = ?",
+                (source_row["id"], active_model),
+            ).fetchall()
+        for emb_row in emb_rows:
+            scale_val = float(emb_row["scale"]) if emb_row["scale"] is not None else None
+            unpacked = embed_store.unpack_vector_any(
+                bytes(emb_row["vec"]), int(emb_row["dims"]), scale_val
+            )
+            if unpacked:
+                vecs.append(unpacked)
+        if not vecs and not deferred:
+            vecs = embed_store.embed_fact_chunks(ctx.scope.embeddings, text)
 
     fields: dict[str, Any] = {
         "text": text,
@@ -249,9 +264,9 @@ def _promote_and_supersede(
                 "VALUES (?, ?, 'derived_from', ?)",
                 (promoted_id, dst_id, now),
             )
-        if vec:
+        if vecs:
             embed_store.store_fact_embedding(
-                old_conn, promoted_id, text, ctx.scope.embeddings, vector=vec
+                old_conn, promoted_id, text, ctx.scope.embeddings, vectors=vecs
             )
         elif embeddings_on:
             backfill.enqueue(old_conn, promoted_id, check_conflicts=False)
@@ -285,7 +300,7 @@ def _promote_and_supersede(
             },
             after=after_entry,
         )
-    if embeddings_on and not vec:
+    if embeddings_on and not vecs:
         backfill.notify(ctx.scope)
     derived_ids = derived.visible
     derived_note = (

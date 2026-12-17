@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import array
 import dataclasses
+import hashlib
 import http.client
 import json
 import math
@@ -49,37 +50,51 @@ from ingatan.scope import (
     validate_api_base,
 )
 from ingatan.search import local, shared
+from ingatan.search._fence import DELETE_FENCE, conn_fence_key
 from ingatan.search.dates import DateWindow
 
 __all__ = [
     "DEFAULT_MODELS",
     "E5_PROFILE",
+    "EMBED_CHUNK_CHARS",
+    "EMBED_CHUNK_OVERLAP",
     "GENERIC_PROFILE",
+    "MAX_EMBED_CHUNKS",
     "MAX_SEMANTIC_CANDIDATES",
     "REINDEX_BATCH_SIZE",
     "ReindexReport",
     "SimilarityProfile",
+    "content_hash_text",
     "cosine_similarity",
+    "cosine_similarity_any",
     "effective_model",
     "embed_batch",
+    "embed_fact_chunks",
     "embed_text",
     "fact_similarities",
     "is_enabled",
     "last_embed_error",
     "local_runtime_available",
     "pack_vector",
+    "pack_vector_int8",
+    "pool_chunk_scores",
     "probe_embedding",
     "reindex",
     "score_blobs",
+    "score_blobs_any",
     "semantic_fact_scores",
     "semantic_fact_scores_split",
     "semantic_note_scores",
     "semantic_prf_scores",
     "similarity_profile",
+    "split_embed_chunks",
+    "store_fact_chunks",
     "store_fact_embedding",
+    "store_note_chunks",
     "store_note_embedding",
     "unload_local_models",
     "unpack_vector",
+    "unpack_vector_any",
 ]
 
 DEFAULT_MODELS: dict[str, str] = {
@@ -111,6 +126,10 @@ _QUERY_CACHE_MAX = 128
 # Stored vectors scored per step of a semantic scan. The scan reads the whole table, but it
 # never holds more than this many vectors at once (1.5 MiB at 384 dims).
 SCAN_CHUNK_ROWS = 1024
+# Sliding-window chunking parameters for long texts (> EMBED_CHUNK_CHARS).
+EMBED_CHUNK_CHARS = 1200
+EMBED_CHUNK_OVERLAP = 200
+MAX_EMBED_CHUNKS = 8
 
 _K = TypeVar("_K")
 
@@ -237,6 +256,11 @@ def _normalize(vec: Sequence[float]) -> list[float]:
     return [x / norm for x in values]
 
 
+def content_hash_text(text: str) -> str:
+    """Short stable SHA-256 prefix for content-addressable chunk vector reuse."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
 def pack_vector(vec: Sequence[float]) -> bytes:
     """L2-normalize and pack a vector as little-endian float32 bytes."""
     normed = _normalize(vec)
@@ -245,10 +269,41 @@ def pack_vector(vec: Sequence[float]) -> bytes:
     return struct.pack(f"<{len(normed)}f", *normed)
 
 
+def pack_vector_int8(vec: Sequence[float]) -> tuple[bytes, float]:
+    """L2-normalize and pack a vector as symmetric int8 bytes plus float scale."""
+    normed = _normalize(vec)
+    if not normed:
+        return b"", 0.0
+    max_abs = max(abs(x) for x in normed)
+    if max_abs <= 0.0 or not math.isfinite(max_abs):
+        return b"", 0.0
+    scale = max_abs / 127.0
+    np = local.load_numpy()
+    if np is not None:
+        arr = np.asarray(normed, dtype=np.float32)
+        q = np.rint(arr / scale).clip(-127, 127).astype(np.int8)
+        return q.tobytes(), float(scale)
+    packed = struct.pack(
+        f"<{len(normed)}b",
+        *(max(-127, min(127, round(x / scale))) for x in normed),
+    )
+    return packed, float(scale)
+
+
 def unpack_vector(blob: bytes, dims: int) -> list[float]:
     if not blob or dims <= 0 or len(blob) != dims * 4:
         return []
     return list(struct.unpack(f"<{dims}f", blob))
+
+
+def unpack_vector_any(blob: bytes, dims: int, scale: float | None = None) -> list[float]:
+    """Unpack either a legacy float32 BLOB (`scale is None`) or symmetric int8 BLOB."""
+    if scale is None:
+        return unpack_vector(blob, dims)
+    if not blob or dims <= 0 or len(blob) != dims or not math.isfinite(scale) or scale <= 0.0:
+        return []
+    s = float(scale)
+    return [q * s for q in struct.unpack(f"<{dims}b", blob)]
 
 
 def cosine_similarity(query_vec: Sequence[float], blob: bytes, dims: int) -> float:
@@ -266,6 +321,51 @@ def cosine_similarity(query_vec: Sequence[float], blob: bytes, dims: int) -> flo
     if sumprod is not None:
         return float(sumprod(query_vec, arr))
     return float(sum(a * b for a, b in zip(query_vec, arr, strict=True)))
+
+
+def cosine_similarity_any(
+    query_vec: Sequence[float], blob: bytes, dims: int, scale: float | None = None
+) -> float:
+    """Dot product between `query_vec` and either a float32 (`scale=None`) or int8 BLOB."""
+    if scale is None:
+        return cosine_similarity(query_vec, blob, dims)
+    if dims <= 0 or len(query_vec) != dims or len(blob) != dims:
+        return 0.0
+    if not math.isfinite(scale) or scale <= 0.0:
+        return 0.0
+    s = float(scale)
+    np = local.load_numpy()
+    if np is not None:
+        q = np.asarray(query_vec, dtype=np.float32)
+        v = np.frombuffer(blob, dtype=np.int8).astype(np.float32)
+        return float(np.dot(q, v) * s)
+    arr = array.array("b")
+    arr.frombytes(blob)
+    sumprod = getattr(math, "sumprod", None)
+    dot = (
+        float(sumprod(query_vec, arr))
+        if sumprod is not None
+        else float(sum(a * b for a, b in zip(query_vec, arr, strict=True)))
+    )
+    return dot * s
+
+
+def _top_k_numpy(
+    np: Any, keys: Sequence[_K], sims: Any, min_similarity: float, top_k: int
+) -> list[tuple[_K, float]]:
+    indices = np.flatnonzero(sims >= min_similarity)
+    if indices.size == 0:
+        return []
+    if indices.size > top_k:
+        cand_sims = sims[indices]
+        part = np.argpartition(cand_sims, -top_k)[-top_k:]
+        top_indices = indices[part]
+        order = np.argsort(sims[top_indices])[::-1]
+        picked = top_indices[order].tolist()
+    else:
+        order = np.argsort(sims[indices])[::-1]
+        picked = indices[order].tolist()
+    return [(keys[idx], float(sims[idx])) for idx in picked]
 
 
 def score_blobs(
@@ -294,34 +394,147 @@ def score_blobs(
     if not valid_keys:
         return []
 
-    scored: list[tuple[_K, float]] = []
     np = local.load_numpy()
     if np is not None:
         q = np.asarray(query_vec, dtype=np.float32)
         mat = np.frombuffer(b"".join(valid_blobs), dtype="<f4").reshape(-1, dims)
-        sims = mat @ q
-        indices = np.flatnonzero(sims >= min_similarity)
-        if indices.size == 0:
-            return []
-        if indices.size > top_k:
-            cand_sims = sims[indices]
-            part = np.argpartition(cand_sims, -top_k)[-top_k:]
-            top_indices = indices[part]
-            order = np.argsort(sims[top_indices])[::-1]
-            picked = top_indices[order].tolist()
-        else:
-            order = np.argsort(sims[indices])[::-1]
-            picked = indices[order].tolist()
-        for idx in picked:
-            scored.append((valid_keys[idx], float(sims[idx])))
-        return scored
+        return _top_k_numpy(np, valid_keys, mat @ q, min_similarity, top_k)
 
+    scored: list[tuple[_K, float]] = []
     for key, raw in zip(valid_keys, valid_blobs, strict=True):
         sim = cosine_similarity(query_vec, raw, dims)
         if sim >= min_similarity:
             scored.append((key, sim))
     scored.sort(key=lambda pair: pair[1], reverse=True)
     return scored[:top_k]
+
+
+def score_blobs_any(
+    query_vec: Sequence[float],
+    items: Sequence[tuple[_K, bytes, float | None]],
+    dims: int,
+    *,
+    min_similarity: float,
+    top_k: int = MAX_SEMANTIC_CANDIDATES,
+) -> list[tuple[_K, float]]:
+    """Compute top-k cosine similarities over mixed float32 (`scale=None`) and int8 BLOBs."""
+    if dims <= 0 or len(query_vec) != dims or not items or top_k <= 0:
+        return []
+    f32_keys: list[_K] = []
+    f32_blobs: list[bytes] = []
+    i8_keys: list[_K] = []
+    i8_blobs: list[bytes] = []
+    i8_scales: list[float] = []
+    f32_bytes = dims * 4
+    for key, blob, scale in items:
+        raw = blob if isinstance(blob, bytes) else bytes(blob)
+        if scale is None:
+            if len(raw) == f32_bytes:
+                f32_keys.append(key)
+                f32_blobs.append(raw)
+        elif math.isfinite(scale) and scale > 0.0 and len(raw) == dims:
+            i8_keys.append(key)
+            i8_blobs.append(raw)
+            i8_scales.append(float(scale))
+    if not f32_keys and not i8_keys:
+        return []
+
+    np = local.load_numpy()
+    if np is not None:
+        q = np.asarray(query_vec, dtype=np.float32)
+        combined: list[tuple[_K, float]] = []
+        if f32_keys:
+            mat32 = np.frombuffer(b"".join(f32_blobs), dtype="<f4").reshape(-1, dims)
+            combined.extend(_top_k_numpy(np, f32_keys, mat32 @ q, min_similarity, top_k))
+        if i8_keys:
+            mat8 = (
+                np.frombuffer(b"".join(i8_blobs), dtype=np.int8)
+                .reshape(-1, dims)
+                .astype(np.float32)
+            )
+            scales_arr = np.asarray(i8_scales, dtype=np.float32)
+            sims8 = (mat8 @ q) * scales_arr
+            combined.extend(_top_k_numpy(np, i8_keys, sims8, min_similarity, top_k))
+        if f32_keys and i8_keys:
+            combined.sort(key=lambda pair: pair[1], reverse=True)
+            return combined[:top_k]
+        return combined
+
+    scored: list[tuple[_K, float]] = []
+    for key, raw in zip(f32_keys, f32_blobs, strict=True):
+        sim = cosine_similarity(query_vec, raw, dims)
+        if sim >= min_similarity:
+            scored.append((key, sim))
+    for key, raw, s in zip(i8_keys, i8_blobs, i8_scales, strict=True):
+        sim = cosine_similarity_any(query_vec, raw, dims, s)
+        if sim >= min_similarity:
+            scored.append((key, sim))
+    scored.sort(key=lambda pair: pair[1], reverse=True)
+    return scored[:top_k]
+
+
+def split_embed_chunks(
+    text: str,
+    *,
+    chunk_chars: int = EMBED_CHUNK_CHARS,
+    overlap: int = EMBED_CHUNK_OVERLAP,
+    max_chunks: int = MAX_EMBED_CHUNKS,
+) -> list[str]:
+    """Split long text into overlapping windows snapped to whitespace, preserving the tail."""
+    if len(text) <= chunk_chars:
+        return [text]
+    if max_chunks <= 1:
+        return [text[:chunk_chars]]
+    chunks: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n and len(chunks) < max_chunks:
+        if len(chunks) == max_chunks - 1 and pos + chunk_chars < n:
+            tail_start = max(pos, n - chunk_chars)
+            if tail_start > pos:
+                snap_limit = min(n - 1, tail_start + max(1, chunk_chars // 8))
+                ws = text.find(" ", tail_start, snap_limit)
+                nl = text.find("\n", tail_start, snap_limit)
+                candidates = [i for i in (ws, nl) if i != -1]
+                if candidates:
+                    tail_start = min(candidates) + 1
+            piece = text[tail_start:].strip()
+            if piece:
+                chunks.append(piece)
+            break
+        end = min(n, pos + chunk_chars)
+        if end < n:
+            min_end = pos + max(1, (chunk_chars * 4) // 5)
+            if min_end < end:
+                snap = max(text.rfind("\n", min_end, end), text.rfind(" ", min_end, end))
+                if snap > pos:
+                    end = snap
+        piece = text[pos:end].strip()
+        if piece:
+            chunks.append(piece)
+        if end >= n:
+            break
+        next_pos = max(pos + 1, end - overlap)
+        if 0 < next_pos < n and not text[next_pos - 1].isspace() and not text[next_pos].isspace():
+            fwd_limit = min(end, next_pos + max(1, overlap // 2))
+            for idx in range(next_pos, fwd_limit):
+                if text[idx].isspace():
+                    if idx + 1 < end:
+                        next_pos = idx + 1
+                    break
+        pos = max(pos + 1, next_pos)
+    return chunks or [text[:chunk_chars]]
+
+
+def pool_chunk_scores(chunk_scores: Sequence[float]) -> float:
+    """Combine chunk similarities for one document using top-2 weighting."""
+    if not chunk_scores:
+        return 0.0
+    if len(chunk_scores) == 1:
+        return float(chunk_scores[0])
+    ordered = sorted((float(s) for s in chunk_scores), reverse=True)
+    s1, s2 = ordered[0], ordered[1]
+    return 0.80 * s1 + 0.20 * ((s1 + s2) / 2.0)
 
 
 def _scan_top(
@@ -826,22 +1039,95 @@ def embed_batch(
     return [embed_text(cfg, t, is_query=is_query) for t in texts]
 
 
+def embed_fact_chunks(cfg: EmbeddingConfig, text: str) -> list[list[float]]:
+    """Embed a fact (or note) text, splitting long inputs into sliding chunks."""
+    if not is_enabled(cfg) or not text.strip():
+        return []
+    chunks = split_embed_chunks(text)
+    if not chunks:
+        return []
+    if len(chunks) == 1:
+        vec = embed_text(cfg, chunks[0], is_query=False)
+        return [vec] if vec else []
+    vecs = embed_batch(cfg, chunks, is_query=False)
+    if not vecs or any(not vec for vec in vecs):
+        return []
+    return [vec for vec in vecs if vec]
+
+
 # A vector is written only while its row exists. The model runs before the write lock is
 # taken, so the row can be forgotten in between; the vector must not outlive it.
 _FACT_UPSERT = (
-    "INSERT INTO fact_embeddings (fact_id, model, dims, vec, updated_at) "
-    "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM facts WHERE id = ?) "
-    "ON CONFLICT(fact_id) DO UPDATE SET "
-    "model = excluded.model, dims = excluded.dims, vec = excluded.vec, "
-    "updated_at = excluded.updated_at"
+    "INSERT INTO fact_embeddings "
+    "(fact_id, chunk_idx, model, dims, scale, vec, content_hash, updated_at) "
+    "SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM facts WHERE id = ?) "
+    "ON CONFLICT(fact_id, chunk_idx, model) DO UPDATE SET "
+    "dims = excluded.dims, scale = excluded.scale, vec = excluded.vec, "
+    "content_hash = excluded.content_hash, updated_at = excluded.updated_at"
 )
 _NOTE_UPSERT = (
-    "INSERT INTO note_embeddings (note_id, model, dims, vec, updated_at) "
-    "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM notes WHERE id = ?) "
-    "ON CONFLICT(note_id) DO UPDATE SET "
-    "model = excluded.model, dims = excluded.dims, vec = excluded.vec, "
-    "updated_at = excluded.updated_at"
+    "INSERT INTO note_embeddings "
+    "(note_id, chunk_idx, model, dims, scale, vec, content_hash, updated_at) "
+    "SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM notes WHERE id = ?) "
+    "ON CONFLICT(note_id, chunk_idx, model) DO UPDATE SET "
+    "dims = excluded.dims, scale = excluded.scale, vec = excluded.vec, "
+    "content_hash = excluded.content_hash, updated_at = excluded.updated_at"
 )
+
+
+def _pack_chunk_vectors(
+    vectors: Sequence[Sequence[float] | None],
+) -> list[tuple[int, int, float, bytes]]:
+    packed: list[tuple[int, int, float, bytes]] = []
+    for vec in vectors:
+        if not vec:
+            return []
+        blob, scale = pack_vector_int8(vec)
+        if not blob:
+            return []
+        packed.append((len(packed), len(vec), scale, blob))
+    return packed
+
+
+def store_fact_chunks(
+    conn: sqlite3.Connection,
+    fact_id: str,
+    text: str,
+    cfg: EmbeddingConfig,
+    *,
+    vectors: Sequence[Sequence[float] | None],
+    fence_token: int | None = None,
+) -> bool:
+    """Store int8-quantized chunk vectors for `fact_id`. Respects DeleteFence and row existence."""
+    if not is_enabled(cfg) or not vectors:
+        return False
+    packed = _pack_chunk_vectors(vectors)
+    if not packed:
+        return False
+    model = effective_model(cfg)
+    if not model:
+        return False
+    chash = content_hash_text(text)
+    now = timeutil.iso(timeutil.now())
+    with transaction(conn):
+        if fence_token is not None and DELETE_FENCE.is_blocked(
+            fence_token, conn_fence_key(conn), fact_id
+        ):
+            return False
+        stored_any = False
+        for chunk_idx, dims, scale, blob in packed:
+            cursor = conn.execute(
+                _FACT_UPSERT,
+                (fact_id, chunk_idx, model, dims, scale, blob, chash, now, fact_id),
+            )
+            if cursor.rowcount > 0:
+                stored_any = True
+        if stored_any:
+            conn.execute(
+                "DELETE FROM fact_embeddings WHERE fact_id = ? AND model = ? AND chunk_idx >= ?",
+                (fact_id, model, len(packed)),
+            )
+    return stored_any
 
 
 def store_fact_embedding(
@@ -851,28 +1137,84 @@ def store_fact_embedding(
     cfg: EmbeddingConfig,
     *,
     vector: Sequence[float] | None = None,
+    vectors: Sequence[Sequence[float] | None] | None = None,
+    fence_token: int | None = None,
 ) -> bool:
-    """Store (or update) a fact's normalized vector in `fact_embeddings`. Returns True if stored.
+    """Store (or update) a fact's normalized int8 vector(s) in `fact_embeddings`.
 
-    Pass `vector` when calling inside a write transaction: without it the text is embedded
-    here, and a model call must never run while the database is locked for writing.
+    Pass `vector` or `vectors` when calling inside a write transaction: without them the
+    text is embedded here, and a model call must never run while the database is locked.
 
-    Nothing is stored, and False is returned, when the fact row is gone: a vector that
-    arrives after `forget` must not bring a trace of the fact back.
+    Nothing is stored, and False is returned, when the fact row is gone or blocked by
+    `DeleteFence`: a vector that arrives after `forget` must not bring a trace back.
     """
     if not is_enabled(cfg):
         return False
-    vec = list(vector) if vector is not None else embed_text(cfg, text, is_query=False)
-    if not vec:
+    if vectors is not None:
+        return store_fact_chunks(conn, fact_id, text, cfg, vectors=vectors, fence_token=fence_token)
+    if vector is not None:
+        return store_fact_chunks(
+            conn, fact_id, text, cfg, vectors=[vector], fence_token=fence_token
+        )
+    computed = embed_fact_chunks(cfg, text)
+    if not computed:
         return False
-    blob = pack_vector(vec)
-    if not blob:
+    return store_fact_chunks(conn, fact_id, text, cfg, vectors=computed, fence_token=fence_token)
+
+
+def store_note_chunks(
+    conn: sqlite3.Connection,
+    note_id: int,
+    heading: str,
+    text: str,
+    cfg: EmbeddingConfig,
+    *,
+    vectors: Sequence[Sequence[float] | None] | None = None,
+    packed_chunks: Sequence[tuple[int, int, float | None, bytes]] | None = None,
+    content_hash: str | None = None,
+    fence_token: int | None = None,
+) -> bool:
+    """Store int8-quantized (or reused pre-packed) chunk vectors for `note_id`."""
+    if not is_enabled(cfg):
+        return False
+    rows: list[tuple[int, int, float | None, bytes]]
+    if packed_chunks is not None:
+        rows = list(packed_chunks)
+    elif vectors is not None:
+        rows = [
+            (chunk_idx, dims, scale, blob)
+            for chunk_idx, dims, scale, blob in _pack_chunk_vectors(vectors)
+        ]
+    else:
+        return False
+    if not rows:
         return False
     model = effective_model(cfg)
+    if not model:
+        return False
+    combined = f"{heading}\n{text}".strip()
+    chash = content_hash if content_hash is not None else content_hash_text(combined)
     now = timeutil.iso(timeutil.now())
+    item_key = f"note:{note_id}"
     with transaction(conn):
-        cursor = conn.execute(_FACT_UPSERT, (fact_id, model, len(vec), blob, now, fact_id))
-    return cursor.rowcount > 0
+        if fence_token is not None and DELETE_FENCE.is_blocked(
+            fence_token, conn_fence_key(conn), item_key
+        ):
+            return False
+        stored_any = False
+        for chunk_idx, dims, scale, blob in rows:
+            cursor = conn.execute(
+                _NOTE_UPSERT,
+                (note_id, chunk_idx, model, dims, scale, blob, chash, now, note_id),
+            )
+            if cursor.rowcount > 0:
+                stored_any = True
+        if stored_any:
+            conn.execute(
+                "DELETE FROM note_embeddings WHERE note_id = ? AND model = ? AND chunk_idx >= ?",
+                (note_id, model, len(rows)),
+            )
+    return stored_any
 
 
 def store_note_embedding(
@@ -883,26 +1225,31 @@ def store_note_embedding(
     cfg: EmbeddingConfig,
     *,
     vector: Sequence[float] | None = None,
+    vectors: Sequence[Sequence[float] | None] | None = None,
+    fence_token: int | None = None,
 ) -> bool:
-    """Store (or update) a document note's normalized vector in `note_embeddings`.
+    """Store (or update) a document note's normalized int8 vector(s) in `note_embeddings`.
 
-    Pass `vector` when calling inside a write transaction (see `store_fact_embedding`).
-    Nothing is stored, and False is returned, when the note row is gone.
+    Pass `vector` or `vectors` when calling inside a write transaction (see
+    `store_fact_embedding`). Nothing is stored, and False is returned, when the note row is gone.
     """
     if not is_enabled(cfg):
         return False
+    if vectors is not None:
+        return store_note_chunks(
+            conn, note_id, heading, text, cfg, vectors=vectors, fence_token=fence_token
+        )
+    if vector is not None:
+        return store_note_chunks(
+            conn, note_id, heading, text, cfg, vectors=[vector], fence_token=fence_token
+        )
     combined = f"{heading}\n{text}".strip()
-    vec = list(vector) if vector is not None else embed_text(cfg, combined, is_query=False)
-    if not vec:
+    computed = embed_fact_chunks(cfg, combined)
+    if not computed:
         return False
-    blob = pack_vector(vec)
-    if not blob:
-        return False
-    model = effective_model(cfg)
-    now = timeutil.iso(timeutil.now())
-    with transaction(conn):
-        cursor = conn.execute(_NOTE_UPSERT, (note_id, model, len(vec), blob, now, note_id))
-    return cursor.rowcount > 0
+    return store_note_chunks(
+        conn, note_id, heading, text, cfg, vectors=computed, fence_token=fence_token
+    )
 
 
 _IN_WINDOW_SQL = (
@@ -910,6 +1257,111 @@ _IN_WINDOW_SQL = (
     "EXISTS (SELECT 1 FROM fact_dates fd "
     "WHERE fd.fact_seq = f.seq AND fd.d_start <= :d_end AND fd.d_end >= :d_start))"
 )
+
+
+def _trim_best(best: dict[_K, float], cap: int) -> None:
+    if len(best) <= cap:
+        return
+    keep = sorted(best.items(), key=lambda pair: pair[1], reverse=True)[:cap]
+    best.clear()
+    best.update(keep)
+
+
+def _apply_chunk_pooling(
+    conn: sqlite3.Connection,
+    query_vec: Sequence[float],
+    dims: int,
+    model: str,
+    best_max: dict[_K, float],
+    seen_multi: set[_K],
+    *,
+    table: str,
+    id_col: str,
+    min_similarity: float,
+) -> None:
+    """Re-score all chunks for multi-chunk candidates via `pool_chunk_scores`."""
+    to_pool = [key for key in best_max if key in seen_multi]
+    if not to_pool:
+        return
+    for start in range(0, len(to_pool), 500):
+        batch = to_pool[start : start + 500]
+        marks = ",".join("?" for _ in batch)
+        try:
+            rows = conn.execute(
+                f"SELECT {id_col}, vec, scale FROM {table} "
+                f"WHERE model = ? AND dims = ? AND {id_col} IN ({marks})",
+                (model, dims, *batch),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            continue
+        grouped: dict[Any, list[float]] = {}
+        for r in rows:
+            raw_id = r[id_col]
+            scale = float(r["scale"]) if r["scale"] is not None else None
+            sim = cosine_similarity_any(query_vec, bytes(r["vec"]), dims, scale)
+            grouped.setdefault(raw_id, []).append(sim)
+        for key in batch:
+            sims = grouped.get(key)
+            if not sims:
+                continue
+            pooled = pool_chunk_scores(sims)
+            if pooled >= min_similarity:
+                best_max[key] = pooled
+            else:
+                best_max.pop(key, None)
+
+
+def _scan_top_pooled(
+    conn: sqlite3.Connection,
+    query_vec: Sequence[float],
+    rows: Iterable[tuple[_K, int, bytes, float | None]],
+    dims: int,
+    model: str,
+    *,
+    table: str,
+    id_col: str,
+    min_similarity: float,
+    top_k: int = MAX_SEMANTIC_CANDIDATES,
+) -> list[tuple[_K, float]]:
+    """Stream-score rows in chunks with dual float32/int8 decoding and top-2 chunk pooling."""
+    if top_k <= 0:
+        return []
+    cap = max(top_k * 4, 200)
+    best_max: dict[_K, float] = {}
+    seen_multi: set[_K] = set()
+    chunk: list[tuple[_K, bytes, float | None]] = []
+
+    def flush() -> None:
+        if not chunk:
+            return
+        found = score_blobs_any(query_vec, chunk, dims, min_similarity=min_similarity, top_k=cap)
+        chunk.clear()
+        for key, sim in found:
+            if sim > best_max.get(key, -2.0):
+                best_max[key] = sim
+        _trim_best(best_max, cap)
+
+    for key, chunk_idx, blob, scale in rows:
+        if chunk_idx > 0:
+            seen_multi.add(key)
+        chunk.append((key, blob, scale))
+        if len(chunk) >= SCAN_CHUNK_ROWS:
+            flush()
+    flush()
+    if not best_max:
+        return []
+    _apply_chunk_pooling(
+        conn,
+        query_vec,
+        dims,
+        model,
+        best_max,
+        seen_multi,
+        table=table,
+        id_col=id_col,
+        min_similarity=min_similarity,
+    )
+    return sorted(best_max.items(), key=lambda pair: pair[1], reverse=True)[:top_k]
 
 
 def _hydrate_matched(
@@ -953,12 +1405,18 @@ def _scan_fact_vectors(
     in_category = " AND f.category = :category" if category is not None else ""
     in_window = f" AND {_IN_WINDOW_SQL}" if window is not None else ""
     for conn in ctx.connections():
-        # Phase 1: lightweight scan of (fact_id, vec) without reading full fact text/JSON.
-        sql = (
-            "SELECT e.fact_id, e.vec FROM fact_embeddings e "
-            "JOIN facts f ON f.id = e.fact_id "
+        # Phase 1: lightweight scan of (fact_id, chunk_idx, vec, scale).
+        where_clause = (
             f"WHERE e.model = :model AND e.dims = :dims AND {validity_sql} "
             f"AND {ctx.visible_sql(conn, alias='f')}{in_category}{in_window}"
+        )
+        sql = (
+            "SELECT e.fact_id, e.chunk_idx, e.vec, e.scale FROM fact_embeddings e "
+            f"JOIN facts f ON f.id = e.fact_id {where_clause}"
+        )
+        legacy_sql = (
+            "SELECT e.fact_id, 0 AS chunk_idx, e.vec, NULL AS scale FROM fact_embeddings e "
+            f"JOIN facts f ON f.id = e.fact_id {where_clause}"
         )
         params: dict[str, Any] = {
             "model": model,
@@ -975,10 +1433,29 @@ def _scan_fact_vectors(
                 d_start=window.start_date,
                 d_end=window.end_date,
             )
-        matched = _scan_top(
+        try:
+            cursor = conn.execute(sql, params)
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if "scale" not in msg and "chunk_idx" not in msg:
+                raise
+            cursor = conn.execute(legacy_sql, params)
+        matched = _scan_top_pooled(
+            conn,
             vec,
-            ((str(r["fact_id"]), r["vec"]) for r in conn.execute(sql, params)),
+            (
+                (
+                    str(r["fact_id"]),
+                    int(r["chunk_idx"]),
+                    r["vec"],
+                    float(r["scale"]) if r["scale"] is not None else None,
+                )
+                for r in cursor
+            ),
             dims,
+            model,
+            table="fact_embeddings",
+            id_col="fact_id",
             min_similarity=floor,
             top_k=top_k,
         )
@@ -1022,12 +1499,21 @@ def semantic_fact_scores_split(
     dead_scores: dict[str, float] = {}
     dead_rows: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
 
+    live_cap = max(MAX_SEMANTIC_CANDIDATES * 4, 200)
+    dead_cap = max(superseded_top_k * 4, 200)
+
     for conn in ctx.connections():
-        sql = (
-            f"SELECT e.fact_id, e.vec, ({live_sql}) AS is_live FROM fact_embeddings e "
-            "JOIN facts f ON f.id = e.fact_id "
+        where_clause = (
             f"WHERE e.model = :model AND e.dims = :dims AND (({live_sql}) OR ({superseded_sql})) "
             f"AND {ctx.visible_sql(conn, alias='f')}{in_category}{in_window}"
+        )
+        sql = (
+            f"SELECT e.fact_id, e.chunk_idx, e.vec, e.scale, ({live_sql}) AS is_live "
+            f"FROM fact_embeddings e JOIN facts f ON f.id = e.fact_id {where_clause}"
+        )
+        legacy_sql = (
+            f"SELECT e.fact_id, 0 AS chunk_idx, e.vec, NULL AS scale, ({live_sql}) AS is_live "
+            f"FROM fact_embeddings e JOIN facts f ON f.id = e.fact_id {where_clause}"
         )
         params: dict[str, Any] = {
             "model": model,
@@ -1044,38 +1530,84 @@ def semantic_fact_scores_split(
                 d_start=window.start_date,
                 d_end=window.end_date,
             )
-        best_live: list[tuple[str, float]] = []
-        best_dead: list[tuple[str, float]] = []
-        live_chunk: list[tuple[str, bytes]] = []
-        dead_chunk: list[tuple[str, bytes]] = []
+        best_live: dict[str, float] = {}
+        best_dead: dict[str, float] = {}
+        seen_multi_live: set[str] = set()
+        seen_multi_dead: set[str] = set()
+        live_chunk: list[tuple[str, bytes, float | None]] = []
+        dead_chunk: list[tuple[str, bytes, float | None]] = []
 
         def flush(
-            chunk: list[tuple[str, bytes]],
-            best: list[tuple[str, float]],
-            top_k: int,
-        ) -> list[tuple[str, float]]:
+            chunk: list[tuple[str, bytes, float | None]],
+            best: dict[str, float],
+            cap: int,
+        ) -> None:
             if not chunk:
-                return best
-            found = score_blobs(vec, chunk, dims, min_similarity=floor, top_k=top_k)
+                return
+            found = score_blobs_any(vec, chunk, dims, min_similarity=floor, top_k=cap)
             chunk.clear()
-            if not found:
-                return best
-            return sorted([*best, *found], key=lambda p: p[1], reverse=True)[:top_k]
+            for key, sim in found:
+                if sim > best.get(key, -2.0):
+                    best[key] = sim
+            _trim_best(best, cap)
 
-        for row in conn.execute(sql, params):
-            item = (str(row["fact_id"]), row["vec"])
+        try:
+            cursor = conn.execute(sql, params)
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if "scale" not in msg and "chunk_idx" not in msg:
+                raise
+            cursor = conn.execute(legacy_sql, params)
+
+        for row in cursor:
+            fid = str(row["fact_id"])
+            cidx = int(row["chunk_idx"])
+            scale = float(row["scale"]) if row["scale"] is not None else None
+            item = (fid, row["vec"], scale)
             if int(row["is_live"]):
+                if cidx > 0:
+                    seen_multi_live.add(fid)
                 live_chunk.append(item)
                 if len(live_chunk) >= SCAN_CHUNK_ROWS:
-                    best_live = flush(live_chunk, best_live, MAX_SEMANTIC_CANDIDATES)
+                    flush(live_chunk, best_live, live_cap)
             else:
+                if cidx > 0:
+                    seen_multi_dead.add(fid)
                 dead_chunk.append(item)
                 if len(dead_chunk) >= SCAN_CHUNK_ROWS:
-                    best_dead = flush(dead_chunk, best_dead, superseded_top_k)
-        best_live = flush(live_chunk, best_live, MAX_SEMANTIC_CANDIDATES)
-        best_dead = flush(dead_chunk, best_dead, superseded_top_k)
-        _hydrate_matched(conn, best_live, live_scores, live_rows)
-        _hydrate_matched(conn, best_dead, dead_scores, dead_rows)
+                    flush(dead_chunk, best_dead, dead_cap)
+        flush(live_chunk, best_live, live_cap)
+        flush(dead_chunk, best_dead, dead_cap)
+        _apply_chunk_pooling(
+            conn,
+            vec,
+            dims,
+            model,
+            best_live,
+            seen_multi_live,
+            table="fact_embeddings",
+            id_col="fact_id",
+            min_similarity=floor,
+        )
+        _apply_chunk_pooling(
+            conn,
+            vec,
+            dims,
+            model,
+            best_dead,
+            seen_multi_dead,
+            table="fact_embeddings",
+            id_col="fact_id",
+            min_similarity=floor,
+        )
+        matched_live = sorted(best_live.items(), key=lambda p: p[1], reverse=True)[
+            :MAX_SEMANTIC_CANDIDATES
+        ]
+        matched_dead = sorted(best_dead.items(), key=lambda p: p[1], reverse=True)[
+            :superseded_top_k
+        ]
+        _hydrate_matched(conn, matched_live, live_scores, live_rows)
+        _hydrate_matched(conn, matched_dead, dead_scores, dead_rows)
 
     return live_scores, live_rows, dead_scores, dead_rows
 
@@ -1135,12 +1667,24 @@ def semantic_prf_scores(
     anchor_vecs: dict[str, list[float]] = {}
     marks = ",".join("?" for _ in anchors)
     for conn in ctx.connections():
-        for row in conn.execute(
-            "SELECT fact_id, vec FROM fact_embeddings "
-            f"WHERE model = ? AND dims = ? AND fact_id IN ({marks})",
-            (model, dims, *anchors),
-        ):
-            unpacked = unpack_vector(bytes(row["vec"]), dims)
+        try:
+            cursor = conn.execute(
+                "SELECT fact_id, vec, scale FROM fact_embeddings "
+                f"WHERE model = ? AND dims = ? AND chunk_idx = 0 AND fact_id IN ({marks})",
+                (model, dims, *anchors),
+            )
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if "scale" not in msg and "chunk_idx" not in msg:
+                raise
+            cursor = conn.execute(
+                "SELECT fact_id, vec, NULL AS scale FROM fact_embeddings "
+                f"WHERE model = ? AND dims = ? AND fact_id IN ({marks})",
+                (model, dims, *anchors),
+            )
+        for row in cursor:
+            scale = float(row["scale"]) if row["scale"] is not None else None
+            unpacked = unpack_vector_any(bytes(row["vec"]), dims, scale)
             if len(unpacked) == dims:
                 anchor_vecs[str(row["fact_id"])] = unpacked
     ordered_vecs = [anchor_vecs[fid] for fid in anchors if fid in anchor_vecs]
@@ -1173,12 +1717,10 @@ def fact_similarities(
     facts: Iterable[tuple[sqlite3.Connection, str]],
     query_vec: Sequence[float],
 ) -> dict[str, float]:
-    """Cosine between `query_vec` and the stored vector of each named fact.
+    """Cosine between `query_vec` and the stored vector(s) of each named fact.
 
     `facts` are `(connection, fact id)` pairs. A fact without a vector of the active model
-    is left out. Use this, not the nearest-neighbour list of a whole file, to score known
-    candidates: that list is cut at `MAX_SEMANTIC_CANDIDATES`, and look-alike facts about
-    other subjects can push the one that matters out of it.
+    is left out. Multi-chunk facts are aggregated via `pool_chunk_scores`.
     """
     cfg = ctx.scope.embeddings
     if not is_enabled(cfg) or not query_vec:
@@ -1193,17 +1735,35 @@ def fact_similarities(
         for start in range(0, len(ids), 500):
             chunk = ids[start : start + 500]
             marks = ",".join("?" for _ in chunk)
-            items = [
-                (str(r["fact_id"]), bytes(r["vec"]))
-                for r in conn.execute(
-                    "SELECT fact_id, vec FROM fact_embeddings "
+            try:
+                rows = conn.execute(
+                    "SELECT fact_id, vec, scale FROM fact_embeddings "
                     f"WHERE model = ? AND dims = ? AND fact_id IN ({marks})",
                     (model, dims, *chunk),
+                ).fetchall()
+            except sqlite3.OperationalError as exc:
+                if "scale" not in str(exc).lower():
+                    raise
+                rows = conn.execute(
+                    "SELECT fact_id, vec, NULL AS scale FROM fact_embeddings "
+                    f"WHERE model = ? AND dims = ? AND fact_id IN ({marks})",
+                    (model, dims, *chunk),
+                ).fetchall()
+            items = [
+                (
+                    str(r["fact_id"]),
+                    bytes(r["vec"]),
+                    float(r["scale"]) if r["scale"] is not None else None,
                 )
+                for r in rows
             ]
-            scores.update(
-                score_blobs(query_vec, items, dims, min_similarity=-2.0, top_k=len(items))
-            )
+            chunk_scores: dict[str, list[float]] = {}
+            for fid, sim in score_blobs_any(
+                query_vec, items, dims, min_similarity=-2.0, top_k=len(items)
+            ):
+                chunk_scores.setdefault(fid, []).append(sim)
+            for fid, sims in chunk_scores.items():
+                scores[fid] = pool_chunk_scores(sims)
     return scores
 
 
@@ -1224,14 +1784,37 @@ def semantic_note_scores(
     floor = similarity_profile(cfg).recall_floor if min_similarity is None else min_similarity
     model = effective_model(cfg)
     dims = len(vec)
-    sql = "SELECT note_id, vec FROM note_embeddings WHERE model = :model AND dims = :dims"
-    matched = _scan_top(
+    sql = (
+        "SELECT note_id, chunk_idx, vec, scale FROM note_embeddings "
+        "WHERE model = :model AND dims = :dims"
+    )
+    legacy_sql = (
+        "SELECT note_id, 0 AS chunk_idx, vec, NULL AS scale FROM note_embeddings "
+        "WHERE model = :model AND dims = :dims"
+    )
+    try:
+        cursor = ctx.business.execute(sql, {"model": model, "dims": dims})
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "scale" not in msg and "chunk_idx" not in msg:
+            raise
+        cursor = ctx.business.execute(legacy_sql, {"model": model, "dims": dims})
+    matched = _scan_top_pooled(
+        ctx.business,
         vec,
         (
-            (int(r["note_id"]), bytes(r["vec"]))
-            for r in ctx.business.execute(sql, {"model": model, "dims": dims})
+            (
+                int(r["note_id"]),
+                int(r["chunk_idx"]),
+                bytes(r["vec"]),
+                float(r["scale"]) if r["scale"] is not None else None,
+            )
+            for r in cursor
         ),
         dims,
+        model,
+        table="note_embeddings",
+        id_col="note_id",
         min_similarity=floor,
         top_k=MAX_SEMANTIC_CANDIDATES,
     )
@@ -1271,10 +1854,9 @@ def reindex(ctx: Context, *, force: bool = False) -> ReindexReport:
     for conn in ctx.connections():
         with transaction(conn):
             conn.execute("DELETE FROM fact_embeddings WHERE fact_id NOT IN (SELECT id FROM facts)")
-        existing_models = {
-            str(r["fact_id"]): str(r["model"])
-            for r in conn.execute("SELECT fact_id, model FROM fact_embeddings")
-        }
+        existing_models: dict[str, set[str]] = {}
+        for r in conn.execute("SELECT DISTINCT fact_id, model FROM fact_embeddings"):
+            existing_models.setdefault(str(r["fact_id"]), set()).add(str(r["model"]))
         rows = conn.execute(
             f"SELECT id, text FROM facts WHERE {valid_clause} AND {ctx.visible_sql(conn)}",
             {"now": now, **ctx.params},
@@ -1282,61 +1864,110 @@ def reindex(ctx: Context, *, force: bool = False) -> ReindexReport:
         pending: list[tuple[str, str]] = []
         for row in rows:
             fid = str(row["id"])
-            if not force and existing_models.get(fid) == model:
+            if not force and model in existing_models.get(fid, ()):
                 facts_skipped += 1
             else:
                 pending.append((fid, str(row["text"])))
         for start in range(0, len(pending), REINDEX_BATCH_SIZE):
-            chunk = pending[start : start + REINDEX_BATCH_SIZE]
-            # The model runs before the write lock is taken, never inside it.
-            vecs = embed_batch(cfg, [text for _, text in chunk], is_query=False)
-            ts = timeutil.iso(timeutil.now())
-            with transaction(conn):
-                for (fid, _), vec in zip(chunk, vecs, strict=True):
-                    blob = pack_vector(vec) if vec else b""
-                    if not blob or not vec:
-                        errors += 1
-                        if not error_reason:
-                            error_reason = last_embed_error()
-                        continue
-                    stored = conn.execute(_FACT_UPSERT, (fid, model, len(vec), blob, ts, fid))
-                    if stored.rowcount > 0:
-                        facts_indexed += 1
-                    else:  # forgotten while the model ran
-                        facts_skipped += 1
+            batch = pending[start : start + REINDEX_BATCH_SIZE]
+            with DELETE_FENCE.guard_run() as fence_token:
+                chunked: list[tuple[str, str, list[str]]] = [
+                    (fid, text, split_embed_chunks(text)) for fid, text in batch
+                ]
+                flat_texts = [piece for _, _, pieces in chunked for piece in pieces]
+                # The model runs before the write lock is taken, never inside it.
+                flat_vecs = embed_batch(cfg, flat_texts, is_query=False)
+                ts = timeutil.iso(timeutil.now())
+                offset = 0
+                db_key = conn_fence_key(conn)
+                with transaction(conn):
+                    for fid, text, pieces in chunked:
+                        item_vecs = flat_vecs[offset : offset + len(pieces)]
+                        offset += len(pieces)
+                        packed = _pack_chunk_vectors(item_vecs)
+                        if not packed:
+                            errors += 1
+                            if not error_reason:
+                                error_reason = last_embed_error()
+                            continue
+                        if DELETE_FENCE.is_blocked(fence_token, db_key, fid):
+                            facts_skipped += 1
+                            continue
+                        chash = content_hash_text(text)
+                        stored_any = False
+                        for chunk_idx, dims, scale, blob in packed:
+                            res = conn.execute(
+                                _FACT_UPSERT,
+                                (fid, chunk_idx, model, dims, scale, blob, chash, ts, fid),
+                            )
+                            if res.rowcount > 0:
+                                stored_any = True
+                        if stored_any:
+                            conn.execute(
+                                "DELETE FROM fact_embeddings "
+                                "WHERE fact_id = ? AND (model != ? OR chunk_idx >= ?)",
+                                (fid, model, len(packed)),
+                            )
+                            facts_indexed += 1
+                        else:  # forgotten while the model ran
+                            facts_skipped += 1
 
     with transaction(ctx.business):
         ctx.business.execute(
             "DELETE FROM note_embeddings WHERE note_id NOT IN (SELECT id FROM notes)"
         )
-    existing_note_models = {
-        int(r["note_id"]): str(r["model"])
-        for r in ctx.business.execute("SELECT note_id, model FROM note_embeddings")
-    }
+    existing_note_models: dict[int, set[str]] = {}
+    for r in ctx.business.execute("SELECT DISTINCT note_id, model FROM note_embeddings"):
+        existing_note_models.setdefault(int(r["note_id"]), set()).add(str(r["model"]))
     pending_notes: list[tuple[int, str]] = []
     for row in ctx.business.execute("SELECT id, heading, text FROM notes").fetchall():
         nid = int(row["id"])
-        if not force and existing_note_models.get(nid) == model:
+        if not force and model in existing_note_models.get(nid, ()):
             notes_skipped += 1
         else:
             pending_notes.append((nid, f"{row['heading']}\n{row['text']}".strip()))
     for start in range(0, len(pending_notes), REINDEX_BATCH_SIZE):
-        chunk = pending_notes[start : start + REINDEX_BATCH_SIZE]
-        vecs = embed_batch(cfg, [text for _, text in chunk], is_query=False)
-        ts = timeutil.iso(timeutil.now())
-        with transaction(ctx.business):
-            for (nid, _), vec in zip(chunk, vecs, strict=True):
-                blob = pack_vector(vec) if vec else b""
-                if not blob or not vec:
-                    errors += 1
-                    if not error_reason:
-                        error_reason = last_embed_error()
-                    continue
-                stored = ctx.business.execute(_NOTE_UPSERT, (nid, model, len(vec), blob, ts, nid))
-                if stored.rowcount > 0:
-                    notes_indexed += 1
-                else:  # replaced by a new ingest while the model ran
-                    notes_skipped += 1
+        batch_notes = pending_notes[start : start + REINDEX_BATCH_SIZE]
+        with DELETE_FENCE.guard_run() as fence_token:
+            chunked_notes: list[tuple[int, str, list[str]]] = [
+                (nid, text, split_embed_chunks(text)) for nid, text in batch_notes
+            ]
+            flat_note_texts = [piece for _, _, pieces in chunked_notes for piece in pieces]
+            flat_note_vecs = embed_batch(cfg, flat_note_texts, is_query=False)
+            ts = timeutil.iso(timeutil.now())
+            offset = 0
+            note_db_key = conn_fence_key(ctx.business)
+            with transaction(ctx.business):
+                for nid, text, pieces in chunked_notes:
+                    item_vecs = flat_note_vecs[offset : offset + len(pieces)]
+                    offset += len(pieces)
+                    packed = _pack_chunk_vectors(item_vecs)
+                    if not packed:
+                        errors += 1
+                        if not error_reason:
+                            error_reason = last_embed_error()
+                        continue
+                    if DELETE_FENCE.is_blocked(fence_token, note_db_key, f"note:{nid}"):
+                        notes_skipped += 1
+                        continue
+                    chash = content_hash_text(text)
+                    stored_any = False
+                    for chunk_idx, dims, scale, blob in packed:
+                        res = ctx.business.execute(
+                            _NOTE_UPSERT,
+                            (nid, chunk_idx, model, dims, scale, blob, chash, ts, nid),
+                        )
+                        if res.rowcount > 0:
+                            stored_any = True
+                    if stored_any:
+                        ctx.business.execute(
+                            "DELETE FROM note_embeddings "
+                            "WHERE note_id = ? AND (model != ? OR chunk_idx >= ?)",
+                            (nid, model, len(packed)),
+                        )
+                        notes_indexed += 1
+                    else:  # replaced by a new ingest while the model ran
+                        notes_skipped += 1
 
     return ReindexReport(
         model=model,
