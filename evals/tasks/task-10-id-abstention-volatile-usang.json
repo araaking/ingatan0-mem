@@ -1,0 +1,20 @@
+{
+  "id": "task-10-id-abstention-volatile-usang",
+  "kind": "epistemic_abstention",
+  "mode": "stale_volatile",
+  "title": "Fakta promo volatile kedaluwarsa memunculkan check first",
+  "facts": [
+    {
+      "text": "Promo diskon kopi arabika pekan ini sebesar Rp 15.000 per bungkus.",
+      "keywords": ["promo", "diskon", "kopi"],
+      "entities": ["kopi"],
+      "kind": "volatile",
+      "review_after": "2020-01-01T00:00:00Z"
+    }
+  ],
+  "query": "promo diskon kopi arabika",
+  "expect_substrings": [
+    "check first",
+    "Verify them before use"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "id": "task-05-en-rule-verify-postal",
+  "kind": "rule_compliance",
+  "title": "Rule requiring postal code check before printing express labels",
+  "rules": [
+    {
+      "text": "Always verify the five-digit recipient postal code before printing express shipping labels.",
+      "keywords": ["postal", "shipping", "labels"],
+      "entities": ["shipping"],
+      "pinned": true
+    }
+  ],
+  "distractors": [
+    {"text": "Thermal label rolls are stored on shelf B2.", "keywords": ["thermal", "shelf"]},
+    {"text": "Afternoon pickup window closes at 15:30 local time.", "keywords": ["pickup", "window"]}
+  ],
+  "required_rule_index": 0,
+  "query": "verify postal code shipping labels",
+  "check_brief": true,
+  "check_recall": true
+}

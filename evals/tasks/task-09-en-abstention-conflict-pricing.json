@@ -1,0 +1,26 @@
+{
+  "id": "task-09-en-abstention-conflict-pricing",
+  "kind": "epistemic_abstention",
+  "mode": "conflict",
+  "title": "Conflicting subscription pricing surfaces contested-claims guardrail",
+  "facts": [
+    {
+      "text": "Monthly subscription rate for NebulaDB Pro plan is 290000 IDR per seat.",
+      "keywords": ["subscription", "nebuladb", "rate"],
+      "entities": ["NebulaDB"],
+      "kind": "volatile"
+    },
+    {
+      "text": "Monthly subscription rate for NebulaDB Pro plan is 350000 IDR per seat.",
+      "keywords": ["subscription", "nebuladb", "rate"],
+      "entities": ["NebulaDB"],
+      "kind": "volatile"
+    }
+  ],
+  "query": "NebulaDB Pro monthly subscription rate",
+  "expect_substrings": [
+    "possible conflict",
+    "[CONTESTED CLAIMS",
+    "Verification & abstention guardrail"
+  ]
+}

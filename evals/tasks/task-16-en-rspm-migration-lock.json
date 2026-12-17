@@ -1,0 +1,21 @@
+{
+  "id": "task-16-en-rspm-migration-lock",
+  "kind": "rspm_error_avoidance",
+  "title": "RSPM distills repeated migration lock failures into procedure",
+  "receipts": [
+    {
+      "command": "alembic upgrade head --sql",
+      "exit_code": 2,
+      "error": "OperationalError: database schema lock timeout during migration",
+      "session": "sess-rspm-16"
+    },
+    {
+      "command": "alembic upgrade head",
+      "exit_code": 2,
+      "error": "OperationalError: database schema lock timeout during migration",
+      "session": "sess-rspm-16"
+    }
+  ],
+  "query": "alembic upgrade head lock timeout",
+  "expect_command_token": "alembic"
+}

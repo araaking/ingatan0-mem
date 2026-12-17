@@ -1,0 +1,21 @@
+{
+  "id": "task-13-id-rspm-pytest-auth",
+  "kind": "rspm_error_avoidance",
+  "title": "RSPM mendistilasi kegagalan berulang test_orders.py menjadi prosedur",
+  "receipts": [
+    {
+      "command": "pytest tests/api/test_orders.py",
+      "exit_code": 1,
+      "error": "AssertionError: expected status 200 got 401 token expired",
+      "session": "sess-rspm-13"
+    },
+    {
+      "command": "pytest tests/api/test_orders.py -k auth",
+      "exit_code": 1,
+      "error": "AssertionError: expected status 200 got 401 token expired",
+      "session": "sess-rspm-13"
+    }
+  ],
+  "query": "pytest test_orders.py 401",
+  "expect_command_token": "test_orders.py"
+}

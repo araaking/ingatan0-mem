@@ -1,0 +1,21 @@
+{
+  "id": "task-15-en-rspm-ruff-lint",
+  "kind": "rspm_error_avoidance",
+  "title": "RSPM distills repeated ruff check failures on proyekku into procedure",
+  "receipts": [
+    {
+      "command": "ruff check src/proyekku",
+      "exit_code": 1,
+      "error": "F401 unused import os in src/proyekku/worker.py",
+      "session": "sess-rspm-15"
+    },
+    {
+      "command": "ruff check src/proyekku/worker.py",
+      "exit_code": 1,
+      "error": "F401 unused import os in src/proyekku/worker.py",
+      "session": "sess-rspm-15"
+    }
+  ],
+  "query": "ruff check proyekku F401",
+  "expect_command_token": "proyekku"
+}

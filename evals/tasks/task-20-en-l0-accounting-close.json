@@ -1,0 +1,15 @@
+{
+  "id": "task-20-en-l0-accounting-close",
+  "kind": "token_budget_drilldown",
+  "title": "L0 recall saves >= 30% tokens on monthly accounting close procedure",
+  "facts": [
+    {
+      "text": "Monthly accounting close for tokoku executes on the 28th at 17:00 UTC across all ledgers. Finance staff reconcile supplier invoices, customer refund receipts, courier settlement statements, and bank transfers before exporting the final summary.",
+      "keywords": ["accounting", "close", "tokoku"],
+      "entities": ["tokoku"]
+    }
+  ],
+  "target_index": 0,
+  "query": "monthly accounting close tokoku",
+  "min_saving_pct": 30.0
+}

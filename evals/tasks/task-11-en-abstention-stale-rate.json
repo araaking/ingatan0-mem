@@ -1,0 +1,20 @@
+{
+  "id": "task-11-en-abstention-stale-rate",
+  "kind": "epistemic_abstention",
+  "mode": "stale_volatile",
+  "title": "Stale volatile courier fee surfaces check first guardrail",
+  "facts": [
+    {
+      "text": "Express courier surcharge to Bandung is 12000 IDR per parcel.",
+      "keywords": ["courier", "surcharge", "bandung"],
+      "entities": ["Bandung"],
+      "kind": "volatile",
+      "review_after": "2020-02-01T00:00:00Z"
+    }
+  ],
+  "query": "express courier surcharge Bandung",
+  "expect_substrings": [
+    "check first",
+    "Verify them before use"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "task-19-en-l0-espresso-calibration",
+  "kind": "token_budget_drilldown",
+  "title": "L0 recall saves >= 30% tokens on detailed espresso calibration notes",
+  "facts": [
+    {
+      "text": "Morning espresso machine calibration begins at 07:15 UTC before the counter opens. Baristas verify boiler temperature at ninety-three degrees Celsius, confirm nine bars of pump pressure, weigh eighteen grams of dry dose, and record extraction yield in the shift sheet.",
+      "keywords": ["espresso", "calibration", "boiler"],
+      "entities": ["espresso"]
+    }
+  ],
+  "target_index": 0,
+  "query": "morning espresso machine calibration",
+  "min_saving_pct": 30.0
+}
