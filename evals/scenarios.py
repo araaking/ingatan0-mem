@@ -99,6 +99,7 @@ _FIELDS: dict[str, tuple[set[str], set[str]]] = {
             "derived_from",
             "slot",
             "session",
+            "valid_from",
             "expect_not_saved",
             "expect_unpinned",
             "expect_hint",
@@ -428,6 +429,10 @@ def _validate_step(
             not isinstance(body["session"], str) or not body["session"].strip()
         ):
             raise _fail(at, "'session' must be a non-empty string")
+        if "valid_from" in body and (
+            not isinstance(body["valid_from"], str) or not body["valid_from"].strip()
+        ):
+            raise _fail(at, "'valid_from' must be a non-empty date/ISO string")
         if "expect_unpinned" in body and not isinstance(body["expect_unpinned"], bool):
             raise _fail(at, "'expect_unpinned' must be true or false")
         if "expect_hint" in body and not isinstance(body["expect_hint"], str):

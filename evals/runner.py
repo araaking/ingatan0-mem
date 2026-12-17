@@ -165,6 +165,8 @@ class _Run:
             extra_kwargs["slot"] = str(d["slot"])
         if "session" in d:
             extra_kwargs["source"] = {"session": str(d["session"])}
+        if "valid_from" in d:
+            extra_kwargs["valid_from"] = str(d["valid_from"])
         result = self.driver.remember(
             actor,
             d["text"],

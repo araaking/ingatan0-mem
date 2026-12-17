@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
 
 from ingatan import audit, facts, search
-from ingatan.search import RecallLedger, assemble_recall, fact_fingerprint
+from ingatan.search import RecallLedger, assemble_recall, classify_query_intent, fact_fingerprint
 
 NOTE_EXCERPT_CHARS = 400
 HISTORY_CHANGE_CHARS = 700
@@ -69,10 +70,14 @@ def _format_hit_full(hit: search.FactHit, *, remote: bool) -> str:
     slot_tag = f" | slot: {hit.slot}" if hit.slot else ""
     derived_note = f" | inferred from {', '.join(hit.derived_from)}" if hit.derived_from else ""
     changed_note = " (a fact this was derived from changed)" if hit.sources_changed else ""
+    if hit.event_dates and any(d[:10] != hit.date for d in hit.event_dates):
+        date_meta = f"event_date: {', '.join(hit.event_dates)} | recorded: {hit.date}"
+    else:
+        date_meta = f"date: {hit.date}"
     return (
         f"[{hit.id}] {_flat(hit.text)}{_replaces_note(hit)}\n"
         f"  status: {hit.status}{changed_note} | tier: {hit.tier}{role_tag}{pin_tag}{slot_tag}"
-        f"{derived_note} | date: {hit.date} | source: {_source_text(hit.source, remote)}"
+        f"{derived_note} | {date_meta} | source: {_source_text(hit.source, remote)}"
     )
 
 
@@ -80,9 +85,22 @@ def _format_hit_compact(hit: search.FactHit) -> str:
     role_tag = f" | {hit.category}" if hit.category != "fact" else ""
     pin_tag = " | pinned" if hit.pinned else ""
     changed_note = " (a fact this was derived from changed)" if hit.sources_changed else ""
+    event_tag = (
+        f" | event_date: {hit.event_dates[0]}"
+        if hit.event_dates and any(d[:10] != hit.date for d in hit.event_dates)
+        else ""
+    )
     return (
         f"[{hit.id}] {_flat(hit.text)} "
-        f"({hit.status}{changed_note}{role_tag}{pin_tag}){_replaces_note(hit)}"
+        f"({hit.status}{changed_note}{role_tag}{pin_tag}{event_tag}){_replaces_note(hit)}"
+    )
+
+
+def _hit_chronological_key(hit: search.FactHit) -> tuple[str, str, str]:
+    return (
+        hit.event_dates[0][:10] if hit.event_dates else (hit.date or "9999-99-99"),
+        hit.date or "9999-99-99",
+        hit.id,
     )
 
 
@@ -162,7 +180,19 @@ def _render_recall(
         related_out = result.related
         notes_out = result.notes
     else:
-        header = f'{len(result.facts)} fact(s) for "{query}":'
+        intent = classify_query_intent(query)
+        render_result = result
+        if intent == "temporal_sequence" and len(result.facts) >= 2:
+            header = (
+                f'{len(result.facts)} fact(s) for "{query}" '
+                "(ordered chronologically for timeline accuracy):"
+            )
+            render_result = replace(
+                result,
+                facts=sorted(result.facts, key=_hit_chronological_key),
+            )
+        else:
+            header = f'{len(result.facts)} fact(s) for "{query}":'
         footer_parts: list[str] = []
         statuses = " ".join(hit.status for hit in result.facts)
         if "check first" in statuses:
@@ -190,7 +220,7 @@ def _render_recall(
         )
         overhead = len(header) + sum(len(p) + 2 for p in footer_parts) + 4
         plan = assemble_recall(
-            result,
+            render_result,
             max_tokens=max_tokens,
             format_full=(
                 _format_hit_compact if compact else (lambda h: _format_hit_full(h, remote=remote))

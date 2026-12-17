@@ -1,0 +1,34 @@
+{
+  "id": "temporal-06-rencana-masa-depan",
+  "title": "Rencana masa depan dengan valid_from masa depan dinormalisasi agar langsung bisa diingat hari ini",
+  "category": "temporal",
+  "source": "pattern",
+  "actors": {
+    "a": { "business": "tokoku", "agent": "claude-a" }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "plan",
+      "text": "Mulai bulan depan tarif ekspedisi naik menjadi Rp 20.000 per kg.",
+      "keywords": ["tarif", "ekspedisi", "ongkir"],
+      "valid_from": "2026-12-01",
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "tarif ekspedisi",
+      "limit": 5,
+      "expect_first": "plan",
+      "expect_top5": ["plan"]
+    },
+    {
+      "op": "recall",
+      "query": "tarif ekspedisi",
+      "between": ["2026-12-01", "2026-12-31"],
+      "limit": 5,
+      "expect_top5": ["plan"]
+    }
+  ]
+}

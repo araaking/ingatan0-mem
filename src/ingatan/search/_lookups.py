@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -102,14 +103,55 @@ def _fact_dates_for_pool(pool: Mapping[str, _Candidate]) -> dict[str, list[tuple
         for start in range(0, len(seqs), 250):
             chunk = seqs[start : start + 250]
             marks = ",".join("?" for _ in chunk)
+            with contextlib.suppress(sqlite3.OperationalError):
+                rows = conn.execute(
+                    f"SELECT fact_seq, d_start, d_end FROM fact_dates WHERE fact_seq IN ({marks})",
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    fid = seq_to_fid.get(int(row["fact_seq"]))
+                    if fid is not None:
+                        out.setdefault(fid, []).append((str(row["d_start"]), str(row["d_end"])))
+    return out
+
+
+def _event_dates_batch(
+    ordered: Sequence[str], pool: Mapping[str, _Candidate]
+) -> dict[str, tuple[str, ...]]:
+    """Batch-load formatted `fact_dates` spans for the final top-`limit` fact ids."""
+    if not ordered:
+        return {}
+    by_conn: dict[int, tuple[sqlite3.Connection, list[tuple[str, int]]]] = {}
+    for fid in ordered:
+        cand = pool.get(fid)
+        if cand is None:
+            continue
+        seq = cand.row["seq"] if "seq" in set(cand.row.keys()) else None
+        if seq is not None:
+            by_conn.setdefault(id(cand.conn), (cand.conn, []))[1].append((fid, int(seq)))
+    out: dict[str, tuple[str, ...]] = {}
+    for conn, items in by_conn.values():
+        seq_to_fid = {seq: fid for fid, seq in items}
+        seqs = list(seq_to_fid)
+        marks = ",".join("?" for _ in seqs)
+        with contextlib.suppress(sqlite3.OperationalError):
             rows = conn.execute(
-                f"SELECT fact_seq, d_start, d_end FROM fact_dates WHERE fact_seq IN ({marks})",
-                chunk,
+                f"SELECT fact_seq, d_start, d_end FROM fact_dates "
+                f"WHERE fact_seq IN ({marks}) ORDER BY d_start ASC, d_end ASC",
+                seqs,
             ).fetchall()
+            grouped: dict[str, list[str]] = {}
             for row in rows:
                 fid = seq_to_fid.get(int(row["fact_seq"]))
-                if fid is not None:
-                    out.setdefault(fid, []).append((str(row["d_start"]), str(row["d_end"])))
+                if fid is None:
+                    continue
+                d_start, d_end = str(row["d_start"]), str(row["d_end"])
+                span = d_start if d_start == d_end else f"{d_start}..{d_end}"
+                bucket = grouped.setdefault(fid, [])
+                if span not in bucket:
+                    bucket.append(span)
+            for fid, spans in grouped.items():
+                out[fid] = tuple(spans)
     return out
 
 

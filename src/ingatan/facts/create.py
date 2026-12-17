@@ -14,7 +14,7 @@ from typing import Any
 
 from ingatan import audit, timeutil
 from ingatan.db import fact_text_key, normalize_fact_text, transaction
-from ingatan.db._dates import extract_fact_dates
+from ingatan.db._dates import extract_fact_dates, normalize_future_temporal_bounds
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts import backfill
 from ingatan.facts._util import (
@@ -859,6 +859,10 @@ def _prepare(
     resolved_kind = kind or "volatile"
     explicit_review = timeutil.normalize(review_after) if review_after else None
     resolved_valid_from = timeutil.normalize(valid_from) if valid_from else None
+    if resolved_valid_from is not None:
+        resolved_valid_from = normalize_future_temporal_bounds(
+            clean_text, valid_from=resolved_valid_from, reference=timeutil.now()
+        )
     interval = _review_interval(resolved_kind, explicit_review, review_interval_days)
     _check_episode(ctx, episode)
     resolved_source = _source(ctx, source, episode)

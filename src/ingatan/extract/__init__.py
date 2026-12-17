@@ -32,11 +32,13 @@ import re
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 
 from ingatan import episodes, facts, search, timeutil
 from ingatan.db import fact_text_key, transaction
+from ingatan.db._dates import anchor_relative_dates
 from ingatan.errors import IngatanError
 from ingatan.extract import admission, llm, prompt
 from ingatan.redact import redact
@@ -267,6 +269,7 @@ class _Reading:
     episode: int | None
     mark_read: Callable[[], None]
     mark_failed: Callable[[], None]
+    occurred_at: datetime | None = None
 
 
 def _episode_readings(
@@ -309,6 +312,11 @@ def _episode_readings(
             def failed(episode_id: int = episode.id) -> None:
                 episodes.count_failure(ctx, episode_id)
 
+            occurred_at: datetime | None = None
+            if episode.created_at:
+                with contextlib.suppress(IngatanError, ValueError):
+                    occurred_at = timeutil.parse(episode.created_at)
+
             readings.append(
                 _Reading(
                     # Redacted once more: an episode written by an older version or another
@@ -323,6 +331,7 @@ def _episode_readings(
                     episode=episode.id,
                     mark_read=mark,
                     mark_failed=failed,
+                    occurred_at=occurred_at,
                 )
             )
             if len(readings) >= limit:
@@ -466,6 +475,13 @@ def _process_extracted_item(
     if not numbers(clean) <= stated:
         state.rejected += 1  # a value the text does not contain was made up
         return False
+    anchored = anchor_relative_dates(
+        clean,
+        reference=reading.occurred_at,
+        tz=timeutil.resolve_timezone(ctx.scope.timezone),
+    )
+    if len(anchored) <= MAX_FACT_CHARS:
+        clean = anchored
     key = fact_text_key(clean)
     if key in state.seen or _is_stored(ctx, key):
         state.known += 1

@@ -75,7 +75,7 @@ def test_near_date_soft_boost_does_not_leak_into_strict_between(
     with open_context(scope) as ctx:
         r_near = facts.remember(
             ctx,
-            "Budi watched a documentary yesterday evening.",
+            "Budi watched a documentary at the cinema.",
             tier="business",
             kind="stable",
             valid_from="2026-05-02T10:00:00Z",
