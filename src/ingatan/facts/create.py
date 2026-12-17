@@ -738,7 +738,7 @@ def _resolve_links(
             if found is None:
                 label = "source" if relation == "derived_from" else "related"
                 raise NotFoundError(f"No {label} fact {tid}.")
-            if is_closed(found[1]):
+            if relation != "derived_from" and is_closed(found[1]):
                 raise ValidationError(f"Fact {tid} is closed and cannot be linked.")
             links.append((tid, relation))
     return links

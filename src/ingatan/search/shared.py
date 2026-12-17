@@ -230,10 +230,8 @@ def _state_dir_lock(folder: Path) -> Iterator[None]:
         yield
         return
     try:
-        try:
+        with contextlib.suppress(OSError):
             _fcntl.flock(dir_fd, _fcntl.LOCK_EX)
-        except OSError:
-            pass
         yield
     finally:
         with contextlib.suppress(OSError):

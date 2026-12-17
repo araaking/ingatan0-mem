@@ -12,7 +12,8 @@ disagree.
 
 ## What was run
 
-All runs: 2026-12-06, Windows 11, Python 3.14.3, Ingatan source at git commit `3ce5aa0`.
+- **2026-12-06** (Windows 11, Python 3.14.3, Ingatan source at git commit `3ce5aa0`): the local-embedding (`-e5`) retrieval runs, `longmemeval-s-turn-rerun`, and the nine Claude question-answering runs.
+- **2026-12-17** (Linux, Python 3.13.5, word-index retrieval tuning on top of `2ec27a4`): the four word-index retrieval runs (`longmemeval-s-turn`, `longmemeval-s-session`, `locomo-turn`, `locomo-session`) and the four `muse-ember-1.1` question-answering runs.
 
 | dataset | data file | sha256 | questions |
 |---|---|---|---|
@@ -30,11 +31,14 @@ score is whether the gold evidence sessions come back. No LLM is involved anywhe
 - Facts carry no keywords and no entities. Ingatan is a fact store that an agent normally feeds with
   short curated facts; this is the floor without curation.
 
-**Question answering** (`results/qa/`). A Claude model answers from the retrieved context and a
-second Claude model judges the answer against the gold answer.
+**Question answering** (`results/qa/`). A model answers from the retrieved context and a judge
+model grades the answer against the gold answer.
 
-- The answerer is `claude-haiku-5-5` or `claude-sonnet-5-5`; the judge is `claude-sonnet-5-5` in every run.
-  Effort is medium for both. No fallback model is ever used.
+- **Claude runs (2026-12-06)**: answerer `claude-haiku-5-5` or `claude-sonnet-5-5`, judge `claude-sonnet-5-5`,
+  effort medium for both.
+- **Muse Ember runs (2026-12-17)**: answerer `muse-ember-1.1` (`effort=low`) and judge `muse-ember-1.1`
+  (`effort=medium`) via `api.meta.ai` (OpenAI-compatible endpoint) on the 2026-12-17 word-index retrieval contexts.
+- No fallback model is ever used.
 - Context: `none` (no context), `ingatan` (the word-index retrieval of the files above, no embedding
   model, whole facts packed up to 24,000 characters), or `oracle` (the full text of the gold evidence
   sessions, the ceiling for the same answerer).
@@ -52,12 +56,12 @@ Answerable questions only. Gold sessions are those the benchmark marks as eviden
 
 | file | n | recall_any@5 | recall_all@5 | coverage@5 | ndcg@5 | recall_any@10 | mrr | unit | embedding model |
 |---|---|---|---|---|---|---|---|---|---|
-| `longmemeval-s-turn` | 470 | 0.953 | 0.830 | 0.901 | 0.859 | 0.977 | 0.882 | turn | none |
+| `longmemeval-s-turn` | 470 | 0.962 | 0.832 | 0.907 | 0.882 | 0.985 | 0.911 | turn | none |
 | `longmemeval-s-turn-rerun` | 470 | 0.955 | 0.830 | 0.901 | 0.859 | 0.977 | 0.882 | turn | none |
-| `longmemeval-s-session` | 470 | 0.949 | 0.819 | 0.893 | 0.854 | 0.979 | 0.882 | session | none |
+| `longmemeval-s-session` | 470 | 0.966 | 0.855 | 0.922 | 0.896 | 0.989 | 0.921 | session | none |
 | `longmemeval-s-turn-e5` | 470 | 0.981 | 0.874 | 0.937 | 0.917 | 0.989 | 0.940 | turn | xenova/multilingual-e5-small |
-| `locomo-turn` | 1536 | 0.876 | 0.765 | 0.817 | 0.727 | 0.938 | 0.735 | turn | none |
-| `locomo-session` | 1536 | 0.893 | 0.779 | 0.834 | 0.753 | 0.950 | 0.765 | session | none |
+| `locomo-turn` | 1536 | 0.895 | 0.781 | 0.835 | 0.766 | 0.951 | 0.781 | turn | none |
+| `locomo-session` | 1536 | 0.920 | 0.804 | 0.859 | 0.791 | 0.964 | 0.805 | session | none |
 | `locomo-turn-e5` | 1536 | 0.890 | 0.777 | 0.831 | 0.743 | 0.947 | 0.750 | turn | xenova/multilingual-e5-small |
 | `locomo-session-e5` | 1536 | 0.870 | 0.755 | 0.810 | 0.714 | 0.945 | 0.724 | session | xenova/multilingual-e5-small |
 
@@ -71,41 +75,46 @@ LongMemEval-S
 
 | file | knowledge-update (72) | multi-session (121) | single-session-assistant (56) | single-session-preference (30) | single-session-user (64) | temporal-reasoning (127) |
 |---|---|---|---|---|---|---|
-| `longmemeval-s-turn` | 1.000 / 0.986 | 0.967 / 0.653 | 1.000 / 1.000 | 0.700 / 0.700 | 1.000 / 1.000 | 0.929 / 0.780 |
+| `longmemeval-s-turn` | 1.000 / 0.986 | 0.967 / 0.678 | 1.000 / 1.000 | 0.767 / 0.767 | 0.984 / 0.984 | 0.953 / 0.756 |
 | `longmemeval-s-turn-rerun` | 1.000 / 0.986 | 0.975 / 0.653 | 1.000 / 1.000 | 0.700 / 0.700 | 1.000 / 1.000 | 0.929 / 0.780 |
-| `longmemeval-s-session` | 1.000 / 0.986 | 0.967 / 0.653 | 1.000 / 1.000 | 0.667 / 0.667 | 0.984 / 0.984 | 0.929 / 0.756 |
+| `longmemeval-s-session` | 1.000 / 0.986 | 0.967 / 0.736 | 1.000 / 1.000 | 0.800 / 0.800 | 0.984 / 0.984 | 0.961 / 0.780 |
 | `longmemeval-s-turn-e5` | 1.000 / 0.986 | 0.983 / 0.736 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 0.945 / 0.795 |
 
 LoCoMo
 
 | file | multi-hop (282) | open-domain (92) | single-hop (841) | temporal (321) |
 |---|---|---|---|---|
-| `locomo-turn` | 0.762 / 0.270 | 0.674 / 0.467 | 0.935 / 0.935 | 0.879 / 0.841 |
-| `locomo-session` | 0.787 / 0.280 | 0.685 / 0.457 | 0.950 / 0.950 | 0.897 / 0.863 |
+| `locomo-turn` | 0.816 / 0.298 | 0.674 / 0.467 | 0.946 / 0.946 | 0.894 / 0.860 |
+| `locomo-session` | 0.862 / 0.337 | 0.696 / 0.489 | 0.964 / 0.964 | 0.919 / 0.885 |
 | `locomo-turn-e5` | 0.791 / 0.284 | 0.674 / 0.457 | 0.938 / 0.938 | 0.913 / 0.879 |
 | `locomo-session-e5` | 0.791 / 0.280 | 0.685 / 0.446 | 0.911 / 0.911 | 0.885 / 0.854 |
 
-Without the model, the weak LongMemEval-S type is single-session-preference (0.700 at 5 for the turn
-unit); the model lifts it to 1.000. Multi-session questions need every gold session, so
-`recall_all@5` is lowest there (0.653 without the model, 0.736 with it). On LoCoMo, multi-hop has
-the lowest `recall_all@5` (0.270 to 0.284).
+Without the model, the weak LongMemEval-S type is single-session-preference (0.767 at 5 for the turn
+unit, 0.800 for the session unit); the 2026-12-06 local-model run lifts it to 1.000. Multi-session
+questions need every gold session, so `recall_all@5` is lowest there (0.678 turn / 0.736 session
+without the model, 0.736 with the 2026-12-06 local-model run). On LoCoMo, multi-hop has the lowest
+`recall_all@5` (0.298 for turn and 0.337 for session on the 2026-12-17 word index).
 
 ### Reproducibility
 
-`longmemeval-s-turn` and `longmemeval-s-turn-rerun` are two runs of the same code on the same
-data. Their rankings differ for 4 of 500 questions, and one question (multi-session) changes its
-`recall_any@5` outcome: 0.953 against 0.955. The cause has not been traced; a tie-break between
-equally scored facts is suspected. Results are stable to about one question in 500, not
-bit-identical. A difference of that size between two runs means nothing.
+`longmemeval-s-turn-rerun` is from the 2026-12-06 baseline (`3ce5aa0`), where two runs of the same
+code on the same data differed on 4 of 500 questions (`recall_any@5` 0.953 against 0.955). That
+tie-break variance on equal scores was later fixed by deterministic ordering (narrowest scope, then
+latest write). Results across small edits remain stable to around one question in 500.
 
 ### What the embedding model does to retrieval
 
-- With the model, LongMemEval-S turn-unit `recall_any@5` goes from 0.953 to 0.981 and
+The `-e5` runs were recorded on the 2026-12-06 baseline (`3ce5aa0`) before the 2026-12-17 word-index
+tuning:
+
+- Against that baseline, LongMemEval-S turn-unit `recall_any@5` went from 0.953 to 0.981 and
   `recall_all@5` from 0.830 to 0.874.
-- On LoCoMo the turn unit goes from 0.876 to 0.890 and `recall_all@5` from 0.765 to 0.777.
-- On LoCoMo the session unit gets worse with the model: `recall_any@5` 0.893 to 0.870 (`recall_all@5`
-  0.779 to 0.755). The likely reason is that the small model reads only the first part of a long
-  chunk. That is a guess; it was not tested.
+- Against that baseline on LoCoMo, the turn unit went from 0.876 to 0.890 (`recall_all@5` 0.765 to
+  0.777); the 2026-12-17 word-index tuning now reaches 0.895 / 0.781 (turn) and 0.920 / 0.804
+  (session) with no embedding model.
+- On LoCoMo the session unit got worse with the small embedding model: `recall_any@5` 0.893 to 0.870
+  (`recall_all@5` 0.779 to 0.755 on the 2026-12-06 baseline). The likely reason is that the small
+  model reads only the first part of a long chunk. That is a guess; it was not tested.
 
 The model is optional; the word index alone is the default and needs no download.
 
@@ -122,6 +131,8 @@ LoCoMo (1,540 answerable, 446 adversarial)
 | `locomo-session-haiku` | ingatan, session | claude-haiku-5-5 | claude-sonnet-5-5 | 1250/1540 | 81.2% | 410/446 |
 | `locomo-session-sonnet` | ingatan, session | claude-sonnet-5-5 | claude-sonnet-5-5 | 1268/1540 | 82.3% | 407/446 |
 | `locomo-oracle-haiku` | oracle | claude-haiku-5-5 | claude-sonnet-5-5 | 1356/1540 | 88.1% | 414/446 |
+| `locomo-session-muse-ember` | ingatan, session | muse-ember-1.1 | muse-ember-1.1 | 1324/1540 | 86.0% | 338/446 |
+| `locomo-oracle-muse-ember` | oracle | muse-ember-1.1 | muse-ember-1.1 | 1400/1540 | 90.9% | 360/446 |
 
 LongMemEval-S (470 answerable, 30 abstention)
 
@@ -131,6 +142,8 @@ LongMemEval-S (470 answerable, 30 abstention)
 | `longmemeval-s-session-haiku` | ingatan, session | claude-haiku-5-5 | claude-sonnet-5-5 | 333/470 | 70.9% | 29/30 |
 | `longmemeval-s-session-sonnet` | ingatan, session | claude-sonnet-5-5 | claude-sonnet-5-5 | 339/470 | 72.1% | 28/30 |
 | `longmemeval-s-oracle-haiku` | oracle | claude-haiku-5-5 | claude-sonnet-5-5 | 446/470 | 94.9% | 29/30 |
+| `longmemeval-s-turn-muse-ember` | ingatan, turn | muse-ember-1.1 | muse-ember-1.1 | 382/470 | 81.3% | 27/30 |
+| `longmemeval-s-oracle-muse-ember` | oracle | muse-ember-1.1 | muse-ember-1.1 | 449/470 | 95.5% | 27/30 |
 
 Per type, `correct/questions (accuracy)`.
 
@@ -142,6 +155,8 @@ LoCoMo
 | `locomo-session-haiku` | 152/282 (53.9%) | 59/96 (61.5%) | 770/841 (91.6%) | 269/321 (83.8%) |
 | `locomo-session-sonnet` | 162/282 (57.4%) | 64/96 (66.7%) | 778/841 (92.5%) | 264/321 (82.2%) |
 | `locomo-oracle-haiku` | 227/282 (80.5%) | 56/96 (58.3%) | 787/841 (93.6%) | 286/321 (89.1%) |
+| `locomo-session-muse-ember` | 205/282 (72.7%) | 57/96 (59.4%) | 783/841 (93.1%) | 279/321 (86.9%) |
+| `locomo-oracle-muse-ember` | 249/282 (88.3%) | 66/96 (68.8%) | 793/841 (94.3%) | 292/321 (91.0%) |
 
 LongMemEval-S
 
@@ -151,6 +166,8 @@ LongMemEval-S
 | `longmemeval-s-session-haiku` | 67/72 (93.1%) | 56/121 (46.3%) | 55/56 (98.2%) | 14/30 (46.7%) | 63/64 (98.4%) | 78/127 (61.4%) |
 | `longmemeval-s-session-sonnet` | 69/72 (95.8%) | 59/121 (48.8%) | 54/56 (96.4%) | 14/30 (46.7%) | 63/64 (98.4%) | 80/127 (63.0%) |
 | `longmemeval-s-oracle-haiku` | 72/72 (100.0%) | 106/121 (87.6%) | 56/56 (100.0%) | 25/30 (83.3%) | 63/64 (98.4%) | 124/127 (97.6%) |
+| `longmemeval-s-turn-muse-ember` | 68/72 (94.4%) | 69/121 (57.0%) | 55/56 (98.2%) | 22/30 (73.3%) | 63/64 (98.4%) | 105/127 (82.7%) |
+| `longmemeval-s-oracle-muse-ember` | 68/72 (94.4%) | 111/121 (91.7%) | 56/56 (100.0%) | 26/30 (86.7%) | 63/64 (98.4%) | 125/127 (98.4%) |
 
 ### Runs and cost
 
@@ -161,15 +178,20 @@ LongMemEval-S
 | `locomo-session-haiku` | 1986 | 1660 | 326 | 0 | 15,909,597 | 435,239 | 1,899,041 | 135,124 | $6.96 |
 | `locomo-session-sonnet` | 1986 | 1675 | 311 | 0 | 15,909,597 | 150,515 | 1,918,625 | 137,278 | $38.53 |
 | `locomo-oracle-haiku` | 1986 | 1770 | 215 | 1 | 3,261,179 | 328,319 | 1,885,054 | 134,163 | $5.60 |
+| `locomo-session-muse-ember` | 1986 | 1662 | 324 | 0 | 10,106,047 | 661,420 | 940,575 | 783,395 | $1.28 |
+| `locomo-oracle-muse-ember` | 1986 | 1760 | 226 | 0 | 2,179,360 | 673,933 | 936,997 | 775,644 | $0.73 |
 | `longmemeval-s-turn-haiku` | 500 | 398 | 101 | 1 | 4,025,713 | 118,985 | 496,067 | 31,658 | $1.77 |
 | `longmemeval-s-session-haiku` | 500 | 362 | 137 | 1 | 3,758,572 | 121,197 | 495,031 | 31,478 | $1.74 |
 | `longmemeval-s-session-sonnet` | 500 | 367 | 130 | 3 | 3,758,572 | 42,749 | 504,522 | 31,846 | $9.27 |
 | `longmemeval-s-oracle-haiku` | 500 | 475 | 24 | 1 | 4,712,294 | 131,420 | 497,438 | 31,950 | $1.85 |
+| `longmemeval-s-turn-muse-ember` | 500 | 409 | 91 | 0 | 2,526,068 | 167,795 | 248,946 | 170,214 | $0.31 |
+| `longmemeval-s-oracle-muse-ember` | 500 | 476 | 24 | 0 | 2,903,776 | 166,869 | 248,813 | 167,818 | $0.34 |
 
 Cost is computed from the token totals in the manifests at the rates of the day of the runs:
-$0.10 / $0.50 per million input / output tokens for `claude-haiku-5-5` and $2 / $10 for
-`claude-sonnet-5-5`; answerer and judge calls are both included. All nine runs together cost
-about $73.
+$0.10 / $0.50 per million input / output tokens for `claude-haiku-5-5`, $2 / $10 for
+`claude-sonnet-5-5`, and $0.07 / $0.35 (uncached upper bound; prompt caching is $0.002/1M) for
+`muse-ember-1.1`; answerer and judge calls are both included. The nine Claude runs cost about $73;
+the four `muse-ember-1.1` runs cost at most $2.65 combined.
 
 ### Reading the numbers
 
@@ -187,15 +209,22 @@ about $73.
   stays far under the budget; LongMemEval-S's sessions are long, so only about three chunks fit,
   and the turn unit reaches more sessions in the same space.
 - **The gap to the ceiling is what retrieval and the context budget lose.** Against the same answerer
-  with perfect evidence (oracle): LoCoMo 81.2% of 88.1% (session unit), LongMemEval-S 78.5% of 94.9%
-  (turn unit). On LongMemEval-S, 67 of the 77 questions between the turn unit and the oracle are
-  multi-session (39) and temporal-reasoning (28). On LoCoMo, 75 of the 106 between the session unit
-  and the oracle are multi-hop.
+  with perfect evidence (oracle):
+  - With `claude-haiku-5-5` (2026-12-06): LoCoMo 81.2% of 88.1% (session unit), LongMemEval-S 78.5%
+    of 94.9% (turn unit). On LongMemEval-S, 67 of the 77 questions between the turn unit and the
+    oracle are multi-session (39) and temporal-reasoning (28). On LoCoMo, 75 of the 106 between the
+    session unit and the oracle are multi-hop.
+  - With `muse-ember-1.1` on the 2026-12-17 tuned word-index retrieval: LoCoMo 86.0% of 90.9%
+    (session unit; 4.9-point gap, 44 of 76 missed questions are multi-hop; mean context 7.2 facts,
+    21,357 characters), LongMemEval-S 81.3% of 95.5% (turn unit; 62 of 67 missed questions are
+    multi-session (42) and temporal-reasoning (20); mean context 17.4 facts, 22,759 characters).
 - **The answering model is not the bottleneck here.** On the same Ingatan context, LoCoMo goes from
   81.2% (`claude-haiku-5-5`) to 82.3% (`claude-sonnet-5-5`), and LongMemEval-S with the session unit
   from 70.9% to 72.1%, at about five times the cost ($6.96 against $38.53, $1.74 against $9.27).
-- **Abstention.** The answerer declined 91% to 93% of the 446 LoCoMo adversarial questions with
-  `ingatan` or `oracle` context, and 28 or 29 of the 30 LongMemEval-S ones in every run.
+- **Abstention.** With `ingatan` or `oracle` context, `claude-haiku-5-5` / `claude-sonnet-5-5`
+  declined 91% to 93% of the 446 LoCoMo adversarial questions and 28 or 29 of the 30 LongMemEval-S
+  abstention questions; `muse-ember-1.1` declined 75.8% (338/446) on LoCoMo session, 80.7% (360/446)
+  on LoCoMo oracle, and 27 of 30 (90.0%) on both LongMemEval-S runs.
 
 ## Limits
 
@@ -225,7 +254,7 @@ LongMemEval-S retrieval, the same 470 answerable questions, `recall_any@5` / `re
 | Uteke v0.24.0, local embedding model | 98.3% | 87.9% |
 | MemPalace, raw mode | 96.6% | 85.7% |
 | agentmemory, BM25 only | 96.2% | 84.7% |
-| Ingatan, word index only (`longmemeval-s-turn`) | 95.3% | 83.0% |
+| Ingatan, word index only (`longmemeval-s-turn`) | 96.2% | 83.2% |
 | Ingatan, with the local model (`longmemeval-s-turn-e5`) | 98.1% | 87.4% |
 
 LoCoMo retrieval, the same 1,536 questions, `recall_any@5` / `recall_all@5`:
@@ -234,7 +263,7 @@ LoCoMo retrieval, the same 1,536 questions, `recall_any@5` / `recall_all@5`:
 |---|---|---|
 | Uteke, default fusion | 0.840 | 0.716 |
 | Uteke, FTS5 only | 0.829 | 0.710 |
-| Ingatan, word index only (`locomo-turn`) | 0.876 | 0.765 |
+| Ingatan, word index only (`locomo-turn`) | 0.895 | 0.781 |
 | Ingatan, with the local model (`locomo-turn-e5`) | 0.890 | 0.777 |
 
 ## Recompute every number
@@ -249,5 +278,6 @@ py -3 -m benchmarks qa-metrics benchmarks/results/qa/locomo-session-haiku.jsonl
 
 Give `metrics` any file in `results/retrieval/` and `qa-metrics` any file in `results/qa/`;
 add `--json` for the raw numbers. To rerun, fetch the data and follow
-[README.md](README.md) ("Get the data", "Run and score", "Question answering"); the QA runs need
-an Anthropic account and cost money (about $73 for all nine on the day of the runs).
+[README.md](README.md) ("Get the data", "Run and score", "Question answering"); the QA runs call a
+hosted LLM API and cost money (about $73 for the nine Claude runs, or at most $2.65 for the four
+`muse-ember-1.1` runs on the days they were run).

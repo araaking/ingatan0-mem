@@ -11,8 +11,8 @@ Both only read, and only this business's file plus `global.db`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 
 from ingatan import timeutil
 from ingatan.facts.review import open_pairs

@@ -94,10 +94,7 @@ def known_block(known: list[tuple[str, str]]) -> str:
     if not known:
         return ""
     lines = "\n".join(f"- {fact_id}: {_escape_fence(text)}" for fact_id, text in known)
-    return (
-        "\n\nFACTS ALREADY KNOWN (relate to them by id, do not repeat them):\n"
-        f"<<<\n{lines}\n>>>"
-    )
+    return f"\n\nFACTS ALREADY KNOWN (relate to them by id, do not repeat them):\n<<<\n{lines}\n>>>"
 
 
 def _object(answer: str) -> dict[str, Any] | None:

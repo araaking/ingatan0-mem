@@ -13,8 +13,12 @@ network: the question becomes an error row and the run goes on.
 
 from __future__ import annotations
 
+import http.client
 import importlib
+import os
 import re
+import time
+import urllib.error
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,7 +26,8 @@ from typing import Any
 
 from ingatan.errors import IngatanError
 from ingatan.extract import llm as stdlib_llm
-from ingatan.scope import LlmConfig
+from ingatan.scope import LlmConfig, validate_api_base, validate_api_key_env
+from ingatan.scope._net import RedirectRefused
 
 __all__ = [
     "MAX_OUTPUT_TOKENS",
@@ -33,6 +38,7 @@ __all__ = [
     "Reply",
     "make_caller",
     "sdk_version",
+    "sends_reasoning_effort",
     "validate_spec",
 ]
 
@@ -40,6 +46,10 @@ PROVIDERS = ("anthropic", "openai", "ollama")
 MAX_OUTPUT_TOKENS = 16000
 SDK_RETRIES = 5
 STDLIB_TIMEOUT = 300.0
+_RETRYABLE_HTTP = frozenset({429, 500, 502, 503, 504})
+_DEFAULT_STDLIB_CHAT = stdlib_llm.chat
+_REASONING_MODELS = ("muse-", "o1", "o3", "o4-")
+_OPENAI_EFFORT_HOSTS = frozenset({"api.meta.ai"})
 MISSING_SDK = (
     "the `anthropic` package is not installed: install it with "
     "`pip install -r benchmarks/requirements.txt`"
@@ -163,6 +173,110 @@ def _anthropic_caller(spec: ModelSpec, client: Any) -> Caller:
     return call
 
 
+def sends_reasoning_effort(spec: ModelSpec) -> bool:
+    """Whether `spec` forwards `spec.effort` as top-level `reasoning_effort` over OpenAI chat."""
+    if spec.provider != "openai":
+        return False
+    host = (api_base_host(spec) or "").lower()
+    if host in _OPENAI_EFFORT_HOSTS:
+        return True
+    name = spec.model.strip().lower().split("/")[-1]
+    return name.startswith(_REASONING_MODELS)
+
+
+def _retry_delay(attempt: int, retry_after: str | None = None) -> float:
+    if retry_after:
+        try:
+            parsed = float(retry_after.strip())
+        except ValueError:
+            parsed = 0.0
+        if parsed > 0:
+            return min(parsed, 30.0)
+    return min(float(2**attempt), 30.0)
+
+
+def _openai_caller(spec: ModelSpec, cfg: LlmConfig) -> Caller:
+    stdlib_llm.ensure_configured(cfg)
+    model = cfg.model.strip()
+    base = validate_api_base(
+        cfg.api_base or stdlib_llm.DEFAULT_BASES["openai"],
+        section="llm",
+        env_name="INGATAN_LLM_API_BASE",
+    ).rstrip("/")
+    url = f"{base}/chat/completions"
+    key_env = validate_api_key_env(cfg.api_key_env or stdlib_llm.DEFAULT_KEY_ENV, section="llm")
+    send_effort = sends_reasoning_effort(spec)
+
+    def call(system: str, user: str, schema: dict[str, object] | None = None) -> Reply:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "max_completion_tokens": MAX_OUTPUT_TOKENS,
+            "stream": False,
+        }
+        if send_effort and spec.effort:
+            payload["reasoning_effort"] = spec.effort
+        headers: dict[str, str] = {}
+        key = (os.environ.get(key_env) or "").strip()
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+
+        data: Any = None
+        for attempt in range(SDK_RETRIES + 1):
+            try:
+                data = stdlib_llm._post_json(  # pyright: ignore[reportPrivateUsage]
+                    url, payload, headers, cfg.timeout
+                )
+                break
+            except RedirectRefused as exc:
+                return Reply("error", detail=f"HTTP {exc.code}")
+            except urllib.error.HTTPError as exc:
+                code = int(getattr(exc, "code", 0) or 0)
+                if code in _RETRYABLE_HTTP and attempt < SDK_RETRIES:
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    time.sleep(_retry_delay(attempt, retry_after))
+                    continue
+                if code == 429:
+                    return Reply("error", detail="rate limit (HTTP 429)")
+                return Reply("error", detail=f"HTTP {code or '?'}")
+            except (
+                TimeoutError,
+                urllib.error.URLError,
+                http.client.HTTPException,
+                OSError,
+            ):
+                if attempt < SDK_RETRIES:
+                    time.sleep(_retry_delay(attempt))
+                    continue
+                return Reply("error", detail="connection error")
+            except ValueError:
+                return Reply("error", detail="invalid json")
+
+        usage = data.get("usage") if isinstance(data, dict) else None
+        tokens_in = int(usage.get("prompt_tokens", 0) or 0) if isinstance(usage, dict) else 0
+        tokens_out = int(usage.get("completion_tokens", 0) or 0) if isinstance(usage, dict) else 0
+        choices = data.get("choices") if isinstance(data, dict) else None
+        first = (
+            choices[0]
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict)
+            else {}
+        )
+        finish = first.get("finish_reason")
+        if finish == "content_filter":
+            return Reply("refused", tokens_in=tokens_in, tokens_out=tokens_out, detail="refusal")
+        if finish == "length":
+            return Reply("truncated", tokens_in=tokens_in, tokens_out=tokens_out, detail="length")
+        text = stdlib_llm._content("openai", data)  # pyright: ignore[reportPrivateUsage]
+        if not text:
+            return Reply("error", tokens_in=tokens_in, tokens_out=tokens_out, detail="empty reply")
+        return Reply("ok", text, tokens_in, tokens_out)
+
+    return call
+
+
 def _stdlib_caller(spec: ModelSpec) -> Caller:
     cfg = LlmConfig(
         provider=spec.provider,
@@ -171,6 +285,8 @@ def _stdlib_caller(spec: ModelSpec) -> Caller:
         api_key_env=spec.key_env,
         timeout=STDLIB_TIMEOUT,
     )
+    if spec.provider == "openai" and stdlib_llm.chat is _DEFAULT_STDLIB_CHAT:
+        return _openai_caller(spec, cfg)
 
     def call(system: str, user: str, schema: dict[str, object] | None = None) -> Reply:
         # No structured output on this path: the prompt asks for JSON and the parser is lenient.

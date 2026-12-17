@@ -9,7 +9,8 @@ from ingatan.timeutil import local_day_bounds_utc
 
 
 def test_local_day_bounds_utc_uses_fold_1_for_end_of_day() -> None:
-    # America/Sao_Paulo fell back on 2018-02-18 00:00 (-02 -> -03), repeating 2018-02-17 23:00-23:59.
+    # America/Sao_Paulo fell back on 2018-02-18 00:00 (-02 -> -03),
+    # repeating 2018-02-17 23:00-23:59.
     tz = ZoneInfo("America/Sao_Paulo")
     day = date(2018, 2, 17)
     start_iso, end_iso = local_day_bounds_utc(day, day, tz)

@@ -15,6 +15,8 @@ from ingatan.integrations._shared import (
     merge_json_file,
     merge_toml_sections,
     resolve_ingatan_command,
+)
+from ingatan.integrations._shared import (
     shell_command as _shell_command,
 )
 

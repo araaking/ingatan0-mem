@@ -46,6 +46,7 @@ def test_review_update_preserves_pinned_at_cap_and_basis(
     scope = Scope(business="tokoku", agent="asisten", home=ingatan_home, max_pinned=1)
     monkeypatch.setenv("INGATAN_BUSINESS", "tokoku")
     monkeypatch.setenv("INGATAN_AGENT", "asisten")
+    ingatan_home.mkdir(parents=True, exist_ok=True)
     (ingatan_home / "config.toml").write_text("[brief]\nmax_pinned = 1\n", encoding="utf-8")
     with open_context(scope) as ctx:
         saved = facts.remember(
@@ -158,9 +159,14 @@ def test_conflicts_review_forget_increments_resolved_count(
 
 
 def test_restore_sanitizes_manifest_output_and_protects_safety_files(
-    invoke: Invoke, make_ctx: MakeContext, ingatan_home: Path, tmp_path: Path
+    invoke: Invoke,
+    make_ctx: MakeContext,
+    ingatan_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     make_ctx(business="toko-a", agent="asisten")
+    monkeypatch.setenv("INGATAN_AGENT", "asisten")
     (ingatan_home / "tokens.json").write_text('{"version": 2, "tokens": []}\n', encoding="utf-8")
     backup_dir = tmp_path / "bkp"
     assert invoke("backup", str(backup_dir), "-b", "toko-a").exit_code == 0

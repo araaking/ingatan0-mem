@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -80,7 +81,7 @@ def test_db_backup_and_restore_enforce_private_permissions(tmp_path: Path) -> No
 
     # Failed backup must not leave a dangling file behind.
     bad_copy = tmp_path / "failed.db"
-    with pytest.raises(Exception):
+    with pytest.raises((OSError, sqlite3.Error)):
         db_backup.backup_database(tmp_path / "missing.db", bad_copy)
     assert not bad_copy.exists()
 

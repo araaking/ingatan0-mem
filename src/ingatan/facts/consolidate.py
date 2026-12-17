@@ -571,8 +571,7 @@ def render_work_list(
             (
                 g,
                 f"- {g.kind} '{_flat(g.label, 60)}' ({len(g.fact_ids)} facts: "
-                f"{_format_ids(g.fact_ids)}): "
-                + "; ".join(_flat(t, 60) for t in g.texts[:3]),
+                f"{_format_ids(g.fact_ids)}): " + "; ".join(_flat(t, 60) for t in g.texts[:3]),
             )
             for g in groups
         ],

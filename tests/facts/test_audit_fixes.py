@@ -135,7 +135,7 @@ def test_render_work_list_caps_group_ids_and_reports_truncation() -> None:
         texts=huge_texts,
         key="abc123",
     )
-    _, _, _, _, kept_groups, truncated, text = consolidate.render_work_list(
+    _, _, _, _, kept_groups, _truncated, text = consolidate.render_work_list(
         1, [], [], [], [], [group], token_budget=250
     )
     assert len(kept_groups) == 1
@@ -191,9 +191,11 @@ def test_pin_cap_enforced_on_promote_and_scheduled_facts(ingatan_home: Path) -> 
 
 def test_link_facts_rejects_cycles_and_propagates_inline_resolved_conflicts(ctx: Context) -> None:
     a = facts.remember(ctx, "Sumber dasar A.", tier="business").fact_id
+    assert a
     b = facts.remember(ctx, "Turunan B.", tier="business", derived_from=[a]).fact_id
+    assert b
     c = facts.remember(ctx, "Turunan C.", tier="business", derived_from=[b]).fact_id
-    assert a and b and c
+    assert c
 
     with pytest.raises(ValidationError, match="cycle"):
         facts.link_facts(ctx, a, c, relation="derived_from")
@@ -201,15 +203,14 @@ def test_link_facts_rejects_cycles_and_propagates_inline_resolved_conflicts(ctx:
         facts.link_facts(ctx, a, b, relation="derived_from")
 
     p1 = facts.remember(ctx, "Bagian satu.", tier="business").fact_id
+    assert p1
     p2 = facts.remember(ctx, "Bagian dua.", tier="business", part_of=[p1]).fact_id
-    assert p1 and p2
+    assert p2
     with pytest.raises(ValidationError, match="cycle"):
         facts.link_facts(ctx, p1, p2, relation="part_of")
 
     # Inline link resolving an open same-slot conflict records resolved_conflicts in create log.
-    s1 = facts.remember(
-        ctx, "Tarif utama Rp 10.000.", tier="business", slot="tarif-utama"
-    ).fact_id
+    s1 = facts.remember(ctx, "Tarif utama Rp 10.000.", tier="business", slot="tarif-utama").fact_id
     assert s1
     s2 = facts.remember(
         ctx,
@@ -269,20 +270,14 @@ def test_forget_scrubs_retire_to_proposal_when_supersedes_target_is_forgotten(
 def test_pending_twin_distinguishes_entities_and_resolve_links_rejects_closed(
     approval_ctx: Context,
 ) -> None:
-    p_a = facts.remember(
-        approval_ctx, "Diskon 10 persen.", tier="business", entities=["toko-a"]
-    )
-    p_b = facts.remember(
-        approval_ctx, "Diskon 10 persen.", tier="business", entities=["toko-b"]
-    )
+    p_a = facts.remember(approval_ctx, "Diskon 10 persen.", tier="business", entities=["toko-a"])
+    p_b = facts.remember(approval_ctx, "Diskon 10 persen.", tier="business", entities=["toko-b"])
     assert p_a.proposal_id and p_b.proposal_id
     assert p_a.proposal_id != p_b.proposal_id
     assert not p_b.already_pending
 
     # Exact same text + entities still deduplicates against pending twin.
-    p_a2 = facts.remember(
-        approval_ctx, "Diskon 10 persen.", tier="business", entities=["toko-a"]
-    )
+    p_a2 = facts.remember(approval_ctx, "Diskon 10 persen.", tier="business", entities=["toko-a"])
     assert p_a2.already_pending
     assert p_a2.proposal_id == p_a.proposal_id
 
@@ -337,9 +332,7 @@ def test_backfill_keeps_queue_on_store_failure_and_skips_closed_conflicts(
 
 
 def test_export_preserves_future_valid_to_and_batch_queries_work(ctx: Context) -> None:
-    sched = facts.remember(
-        ctx, "Promo terbatas.", tier="business", valid_from="2099-01-01"
-    ).fact_id
+    sched = facts.remember(ctx, "Promo terbatas.", tier="business", valid_from="2099-01-01").fact_id
     assert sched
     ctx.business.execute(
         "UPDATE facts SET valid_to = '2099-02-01T00:00:00Z' WHERE id = ?", (sched,)
@@ -357,7 +350,8 @@ def test_export_preserves_future_valid_to_and_batch_queries_work(ctx: Context) -
     rep = facts.inspect_hygiene(ctx)
     assert rep.stale_open_conflicts >= 1
     ctx.business.execute(
-        "INSERT INTO edges (src_id, dst_id, relation, created_at) VALUES ('f_dead1', 'f_dead2', 'related_to', '2026-01-01T00:00:00Z')"
+        "INSERT INTO edges (src_id, dst_id, relation, created_at) "
+        "VALUES ('f_dead1', 'f_dead2', 'related_to', '2026-01-01T00:00:00Z')"
     )
     gc = facts.collect_garbage(ctx, dry_run=False)
     assert gc.removed_edges == 1

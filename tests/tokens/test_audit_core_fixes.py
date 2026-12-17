@@ -17,7 +17,7 @@ def test_lookup_wires_llm_and_env_overrides(
     raw, _ = tokens.add(ingatan_home, "tokoku", "asisten")
     (ingatan_home / "config.toml").write_text(
         '[llm]\nprovider = "ollama"\nmodel = "llama3"\n'
-        '[consolidate]\nmin_new_facts = 12\nmin_hours = 6\n',
+        "[consolidate]\nmin_new_facts = 12\nmin_hours = 6\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("INGATAN_TIMEZONE", "Asia/Jakarta")
@@ -30,7 +30,11 @@ def test_lookup_wires_llm_and_env_overrides(
     assert (scope.llm.provider, scope.llm.model) == ("ollama", "llama3")
     assert scope.timezone == "Asia/Jakarta"
     assert scope.feedback_enabled is True
-    assert (scope.consolidate.enabled, scope.consolidate.min_new_facts, scope.consolidate.min_hours) == (
+    assert (
+        scope.consolidate.enabled,
+        scope.consolidate.min_new_facts,
+        scope.consolidate.min_hours,
+    ) == (
         True,
         12,
         6,

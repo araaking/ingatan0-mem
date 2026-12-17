@@ -44,7 +44,8 @@ def test_undo_pass_handles_null_ord(tmp_path: Path) -> None:
         ctx.business.execute(
             "INSERT INTO log (ts, agent, op, fact_id, tier, owner, change, ord) "
             "VALUES ('2026-11-01T00:00:00Z', 'asisten', 'propose', 'p_legacy0001', 'business', "
-            "'asisten', '{\"before\": null, \"after\": {\"id\": \"p_legacy0001\"}, \"pass_id\": 7}', NULL)"
+            '\'asisten\', \'{"before": null, "after": {"id": "p_legacy0001"}, '
+            '"pass_id": 7}\', NULL)'
         )
         res = audit.undo_pass(ctx, 7)
         assert res.undone == []
@@ -93,9 +94,7 @@ def test_undo_confirm_verifies_and_restores_confidence_and_evidence(tmp_path: Pa
 
         # If confidence drifted since the confirm entry, undo must refuse.
         with transaction(ctx.business):
-            ctx.business.execute(
-                "UPDATE facts SET confidence = ? WHERE id = ?", (0.5, r1.fact_id)
-            )
+            ctx.business.execute("UPDATE facts SET confidence = ? WHERE id = ?", (0.5, r1.fact_id))
         with pytest.raises(ValidationError, match="changed since the confirm"):
             audit.undo(ctx, decay_log_id)
 
@@ -111,4 +110,3 @@ def test_undo_confirm_verifies_and_restores_confidence_and_evidence(tmp_path: Pa
         assert after_undo is not None
         assert float(after_undo["confidence"]) == old_conf
         assert str(after_undo["evidence"]) == "unverified"
-

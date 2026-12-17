@@ -217,7 +217,11 @@ _SHORT_ASSIGNMENT = re.compile(
 _ASSIGNMENT_WORDY = re.compile(
     r"(?P<key>" + _KEY_WORDS + r"(?:[ \t]+[\w.-]+){1,3})"
     r"(?P<sep>[\"']?[ \t]*[:=][ \t]*)"
-    r"(?P<value>(?=(?:" + _QUOTED_DQ + r"|" + _QUOTED_SQ + r"|[^\n,;]{0,256}?\d))(?=\S{4,})"
+    r"(?P<value>(?=(?:"
+    + _QUOTED_DQ
+    + r"|"
+    + _QUOTED_SQ
+    + r"|[^\n,;]{0,256}?\d))(?=\S{4,})"
     + _VALUE
     + r")",
     re.IGNORECASE,

@@ -114,7 +114,7 @@ def test_consolidate_with_llm_handles_per_item_error_prose_json_and_already_pend
 
         pending = proposals.pending(ctx)
         assert len(pending) == 2
-        created = [p for p in pending if "arabika" in p.payload["text"]][0]
+        created = next(p for p in pending if "arabika" in p.payload["text"])
         assert created.payload["keywords"] == ["kopi", "jam"]
         assert created.payload["entities"] == ["toko-a"]
 

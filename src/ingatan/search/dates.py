@@ -49,9 +49,86 @@ _WEEK_RE = re.compile(
 )
 
 # Relative phrases (strictly anchored word boundaries so bare `lalu`/`ini` never match).
+_WORD_NUMS: dict[str, int] = {
+    "a": 1,
+    "an": 1,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "satu": 1,
+    "dua": 2,
+    "tiga": 3,
+    "empat": 4,
+    "lima": 5,
+    "enam": 6,
+    "tujuh": 7,
+    "delapan": 8,
+    "sembilan": 9,
+    "sepuluh": 10,
+}
+_WORD_NUM_EN = "a|an|one|two|three|four|five|six|seven|eight|nine|ten"
+_WORD_NUM_ID = "satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh"
 _N_AGO_RE = re.compile(
-    r"\b(\d{1,3})\s+(hari|minggu|pekan|bulan|tahun)\s+(?:yang\s+)?lalu\b"
-    r"|\b(\d{1,3})\s+(days?|weeks?|months?|years?)\s+ago\b",
+    rf"\b(\d{{1,3}}|{_WORD_NUM_ID})\s+(hari|minggu|pekan|bulan|tahun)\s+(?:yang\s+)?lalu\b"
+    rf"|\b(sehari|seminggu|sepekan|sebulan|setahun)\s+(?:yang\s+)?lalu\b"
+    rf"|\b(\d{{1,3}}|{_WORD_NUM_EN})\s+(days?|weeks?|months?|years?)\s+ago\b",
+    re.IGNORECASE,
+)
+_WEEKDAYS: dict[str, int] = {
+    "monday": 0,
+    "senin": 0,
+    "tuesday": 1,
+    "selasa": 1,
+    "wednesday": 2,
+    "rabu": 2,
+    "thursday": 3,
+    "kamis": 3,
+    "friday": 4,
+    "jumat": 4,
+    "saturday": 5,
+    "sabtu": 5,
+    "sunday": 6,
+    "minggu": 6,
+    "ahad": 6,
+}
+_LAST_WEEKDAY_RE = re.compile(
+    r"\blast\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+    r"|\b(senin|selasa|rabu|kamis|jumat|sabtu|ahad)\s+(?:yang\s+)?lalu\b",
+    re.IGNORECASE,
+)
+_FULL_MONTHS = (
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "januari",
+    "februari",
+    "maret",
+    "mei",
+    "juni",
+    "juli",
+    "agustus",
+    "oktober",
+    "desember",
+)
+_FULL_MONTH_ALT = "|".join(sorted(_FULL_MONTHS, key=len, reverse=True))
+_IN_MONTH_RE = re.compile(
+    rf"\b(?:(?:in|during)\s+({_FULL_MONTH_ALT})|(?:di\s+)?bulan\s+({_FULL_MONTH_ALT}))\b",
     re.IGNORECASE,
 )
 _FIXED_RELATIVE_RE = re.compile(
@@ -195,10 +272,16 @@ def parse_query_date_window(
             except ValueError:
                 pass
 
-    # 7. Relative "<N> <unit> lalu/ago"
+    # 7. Relative "<N> <unit> lalu/ago" (digits, spelled-out numbers, and `a/se-` singulars)
     for m in _N_AGO_RE.finditer(query):
-        n = int(m.group(1) or m.group(3))
-        unit = (m.group(2) or m.group(4)).casefold()
+        se_unit = m.group(3)
+        if se_unit:
+            n = 1
+            unit = se_unit.casefold()[2:]  # sehari -> hari, sebulan -> bulan
+        else:
+            raw_n = (m.group(1) or m.group(4)).casefold()
+            n = _WORD_NUMS[raw_n] if raw_n in _WORD_NUMS else int(raw_n)
+            unit = (m.group(2) or m.group(5)).casefold()
         if 0 < n <= 3650:
             if unit in ("hari", "day", "days"):
                 target = today - timedelta(days=n)
@@ -248,6 +331,24 @@ def parse_query_date_window(
             return _finish(date(today.year, 1, 1), date(today.year, 12, 31), m.span())
         if key in ("tahun lalu", "last year"):
             return _finish(date(today.year - 1, 1, 1), date(today.year - 1, 12, 31), m.span())
+
+    # 9. "last <Weekday>" / "<Hari> lalu"
+    m = _LAST_WEEKDAY_RE.search(query)
+    if m:
+        wd_name = (m.group(1) or m.group(2)).casefold()
+        target_wd = _WEEKDAYS[wd_name]
+        days_back = (today.weekday() - target_wd) % 7 or 7
+        target = today - timedelta(days=days_back)
+        return _finish(target, target, m.span())
+
+    # 10. Preposition-anchored month without year ("in June", "bulan Juni")
+    m = _IN_MONTH_RE.search(query)
+    if m:
+        month_name = (m.group(1) or m.group(2)).casefold()
+        month = MONTH_MAP[month_name]
+        year = today.year if month <= today.month else today.year - 1
+        s_d, e_d = _month_bounds(year, month)
+        return _finish(s_d, e_d, m.span())
 
     return None, query
 

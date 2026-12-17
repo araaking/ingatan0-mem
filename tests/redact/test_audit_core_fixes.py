@@ -32,7 +32,10 @@ def test_redact_handles_quoted_space_values_without_touching_prose() -> None:
     assert redact("password 'hunter2'") == f"password {MARKER}"
     assert redact('pin ATM "123456"') == f"pin ATM {MARKER}"
     assert redact('password "abc\\"def1"') == f"password {MARKER}"
-    assert redact('password "ordinary prose without digits"') == 'password "ordinary prose without digits"'
+    assert (
+        redact('password "ordinary prose without digits"')
+        == 'password "ordinary prose without digits"'
+    )
 
 
 def test_redact_handles_custom_authorization_header_schemes() -> None:

@@ -606,3 +606,56 @@ def test_interrupt_keeps_finished_rows_and_resume_completes(
     assert len(after.calls) == 4  # only the two missing questions
     final = [json.loads(x)["id"] for x in opts.out.read_text(encoding="utf-8").splitlines()]
     assert sorted(final) == sorted(set(final)) and len(final) == 5
+
+
+def test_openai_reasoning_effort_usage_and_retry(
+    tmp_path: Path, lme_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import urllib.error
+    from email.message import Message
+
+    from benchmarks import llm as bench_llm
+
+    seen_payloads: list[dict[str, Any]] = []
+    calls = 0
+
+    def fake_post(
+        url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float
+    ) -> Any:
+        nonlocal calls
+        calls += 1
+        seen_payloads.append(payload)
+        if calls == 1:
+            hdrs = Message()
+            hdrs["Retry-After"] = "1"
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", hdrs, io.BytesIO(b""))
+        is_judge = payload["messages"][0]["content"] == prompts.JUDGE_SYSTEM
+        content = '{"label": "CORRECT", "reason": "ok"}' if is_judge else "synthetic"
+        return {
+            "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 12},
+        }
+
+    monkeypatch.setattr(bench_llm.stdlib_llm, "_post_json", fake_post)
+    monkeypatch.setattr(bench_llm.time, "sleep", lambda _s: None)
+    monkeypatch.setenv("MODEL_API_KEY", SECRET)
+
+    spec = ModelSpec(
+        "muse-ember-1.1",
+        "openai",
+        effort="low",
+        api_base="https://api.meta.ai/v1",
+        key_env="MODEL_API_KEY",
+    )
+    opts = _options(tmp_path, lme_file, answerer=spec, judge=spec, context="none", workers=1)
+    _run(opts, FakeClient())
+
+    assert len(seen_payloads) == 7  # 1 retried 429 + 3*(answer + judge)
+    assert all(p.get("reasoning_effort") == "low" for p in seen_payloads)
+    assert all(p.get("max_completion_tokens") == 16000 for p in seen_payloads)
+    manifest = json.loads(opts.out.with_name("qa.manifest.json").read_text(encoding="utf-8"))
+    assert manifest["answerer"]["effort"] == "low"
+    assert manifest["answerer"]["api_base_host"] == "api.meta.ai"
+    assert manifest["tokens"]["answerer_in"] == 150
+    assert manifest["tokens"]["answerer_out"] == 36
+    assert SECRET not in opts.out.with_name("qa.manifest.json").read_text(encoding="utf-8")

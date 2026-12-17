@@ -22,7 +22,7 @@ from .run import RunOptions, parse_shard, run
 from .store import UNITS, local_embeddings
 
 HERE = Path(__file__).resolve().parent
-EFFORTS = ("low", "medium", "high")
+EFFORTS = ("minimal", "low", "medium", "high")
 
 
 def _utf8_console() -> None:

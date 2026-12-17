@@ -40,7 +40,11 @@ def test_rules_file_excludes_conflicted_dedups_text_and_ignores_tmp_symlink(
 ) -> None:
     # Two rules with identical text across tiers -> deduplicated by text.
     r1 = facts.remember(
-        ctx, "Selalu pakai format ISO untuk tanggal.", tier="business", category="rule", kind="stable"
+        ctx,
+        "Selalu pakai format ISO untuk tanggal.",
+        tier="business",
+        category="rule",
+        kind="stable",
     ).fact_id
     r2 = facts.remember(
         ctx, "Selalu pakai format ISO untuk tanggal.", tier="global", category="rule", kind="stable"

@@ -59,9 +59,8 @@ def test_studio_html_escapes_scope_names_and_overflow_notices(tmp_path: Path) ->
 
 def test_serve_studio_refuses_non_loopback_by_default(tmp_path: Path) -> None:
     scope = Scope(business="tokoku", agent="asisten", home=tmp_path)
-    with open_context(scope) as ctx:
-        with pytest.raises(ConfigError, match="non-loopback"):
-            studio.serve_studio(ctx, host="0.0.0.0", port=0)
+    with open_context(scope) as ctx, pytest.raises(ConfigError, match="non-loopback"):
+        studio.serve_studio(ctx, host="0.0.0.0", port=0)
 
 
 def test_serve_studio_sends_security_headers_and_404(tmp_path: Path) -> None:
