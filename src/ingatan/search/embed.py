@@ -49,6 +49,7 @@ from ingatan.scope import (
     validate_api_base,
 )
 from ingatan.search import local, shared
+from ingatan.search.dates import DateWindow
 
 __all__ = [
     "DEFAULT_MODELS",
@@ -71,6 +72,7 @@ __all__ = [
     "reindex",
     "score_blobs",
     "semantic_fact_scores",
+    "semantic_fact_scores_split",
     "semantic_note_scores",
     "semantic_prf_scores",
     "similarity_profile",
@@ -256,7 +258,7 @@ def cosine_similarity(query_vec: Sequence[float], blob: bytes, dims: int) -> flo
     np = local.load_numpy()
     if np is not None:
         q = np.asarray(query_vec, dtype=np.float32)
-        v = np.frombuffer(blob, dtype=np.float32)
+        v = np.frombuffer(blob, dtype="<f4")
         return float(np.dot(q, v))
     arr = array.array("f")
     arr.frombytes(blob)
@@ -285,7 +287,7 @@ def score_blobs(
     valid_keys: list[_K] = []
     valid_blobs: list[bytes] = []
     for key, blob in items:
-        raw = bytes(blob)
+        raw = blob if isinstance(blob, bytes) else bytes(blob)
         if len(raw) == expected_bytes:
             valid_keys.append(key)
             valid_blobs.append(raw)
@@ -296,13 +298,21 @@ def score_blobs(
     np = local.load_numpy()
     if np is not None:
         q = np.asarray(query_vec, dtype=np.float32)
-        mat = np.frombuffer(b"".join(valid_blobs), dtype=np.float32).reshape(-1, dims)
+        mat = np.frombuffer(b"".join(valid_blobs), dtype="<f4").reshape(-1, dims)
         sims = mat @ q
         indices = np.flatnonzero(sims >= min_similarity)
         if indices.size == 0:
             return []
-        order = np.argsort(sims[indices])[::-1][:top_k]
-        for idx in indices[order].tolist():
+        if indices.size > top_k:
+            cand_sims = sims[indices]
+            part = np.argpartition(cand_sims, -top_k)[-top_k:]
+            top_indices = indices[part]
+            order = np.argsort(sims[top_indices])[::-1]
+            picked = top_indices[order].tolist()
+        else:
+            order = np.argsort(sims[indices])[::-1]
+            picked = indices[order].tolist()
+        for idx in picked:
             scored.append((valid_keys[idx], float(sims[idx])))
         return scored
 
@@ -354,6 +364,7 @@ def unload_local_models() -> int:
 
 # Maximum bytes accepted from a remote embedding endpoint (a single vector JSON).
 _MAX_REMOTE_RESPONSE_BYTES = 1_000_000
+_MAX_REMOTE_BATCH_RESPONSE_BYTES = 16_000_000
 
 
 def _validate_remote_url(url: str) -> None:
@@ -394,7 +405,12 @@ def _validate_model_name(model_name: str) -> str:
 
 
 def _http_post_json(
-    url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    timeout: float,
+    *,
+    max_response_bytes: int = _MAX_REMOTE_RESPONSE_BYTES,
 ) -> dict[str, Any]:
     _validate_remote_url(url)
     body = json.dumps(payload).encode("utf-8")
@@ -408,7 +424,7 @@ def _http_post_json(
         try:
             with _open(req, deadline) as resp:
                 try:
-                    raw = resp.read(_MAX_REMOTE_RESPONSE_BYTES + 1)
+                    raw = resp.read(max_response_bytes + 1)
                 except TypeError:  # test doubles that accept no length argument
                     raw = resp.read()
         except (OSError, http.client.HTTPException) as exc:
@@ -417,7 +433,7 @@ def _http_post_json(
             raise
         if deadline.expired:
             raise TimeoutError(f"no complete answer within {timeout:g} s")
-    if len(raw) > _MAX_REMOTE_RESPONSE_BYTES:
+    if len(raw) > max_response_bytes:
         raise IngatanError("Remote embedding endpoint returned an oversized response.")
     try:
         parsed = json.loads(raw.decode("utf-8"))
@@ -529,16 +545,123 @@ def _embed_gemini(
     return None
 
 
-def _embed_raw(cfg: EmbeddingConfig, text: str, *, is_query: bool) -> list[float] | None:
-    if not is_enabled(cfg) or not text.strip():
+def _embed_ollama_batch(
+    cfg: EmbeddingConfig, model_name: str, texts: Sequence[str], *, is_query: bool
+) -> list[list[float] | None] | None:
+    """Batch embed via Ollama `/api/embed`. Returns None if the endpoint does not return a batch."""
+    model_name = _validate_model_name(model_name)
+    base = (
+        validate_api_base(cfg.api_base or DEFAULT_BASES["ollama"]) or DEFAULT_BASES["ollama"]
+    ).rstrip("/")
+    prepared = [_apply_model_prefix(model_name, redact(t), is_query=is_query) for t in texts]
+    limit = min(_MAX_REMOTE_BATCH_RESPONSE_BYTES, _MAX_REMOTE_RESPONSE_BYTES * len(prepared))
+    data = _http_post_json(
+        f"{base}/api/embed",
+        {"model": model_name, "input": prepared},
+        {},
+        cfg.timeout,
+        max_response_bytes=limit,
+    )
+    embs = data.get("embeddings")
+    if not isinstance(embs, list) or len(embs) != len(prepared):
+        return None
+    out: list[list[float] | None] = []
+    for item in embs:
+        normed = _normalize(item) if isinstance(item, list) else []
+        out.append(normed or None)
+    return out
+
+
+def _embed_openai_batch(
+    cfg: EmbeddingConfig, model_name: str, texts: Sequence[str]
+) -> list[list[float] | None] | None:
+    """Batch embed via OpenAI-compatible `/embeddings`. Returns None if shape is unexpected."""
+    model_name = _validate_model_name(model_name)
+    base = (
+        validate_api_base(cfg.api_base or DEFAULT_BASES["openai"]) or DEFAULT_BASES["openai"]
+    ).rstrip("/")
+    key_env = cfg.api_key_env or DEFAULT_KEY_ENVS["openai"]
+    api_key = (os.environ.get(key_env) or "").strip()
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    prepared = [redact(t) for t in texts]
+    limit = min(_MAX_REMOTE_BATCH_RESPONSE_BYTES, _MAX_REMOTE_RESPONSE_BYTES * len(prepared))
+    data = _http_post_json(
+        f"{base}/embeddings",
+        {"model": model_name, "input": prepared},
+        headers,
+        cfg.timeout,
+        max_response_bytes=limit,
+    )
+    items = data.get("data")
+    if not isinstance(items, list) or len(items) != len(prepared):
+        return None
+    out: list[list[float] | None] = [None for _ in prepared]
+    seen: set[int] = set()
+    for pos, item in enumerate(items):
+        if not isinstance(item, dict):
+            return None
+        raw_idx = item.get("index", pos)
+        if isinstance(raw_idx, bool) or not isinstance(raw_idx, int) or not 0 <= raw_idx < len(out):
+            return None
+        if raw_idx in seen:
+            return None
+        seen.add(raw_idx)
+        emb = item.get("embedding")
+        normed = _normalize(emb) if isinstance(emb, list) else []
+        out[raw_idx] = normed or None
+    return out
+
+
+def _embed_gemini_batch(
+    cfg: EmbeddingConfig, model_name: str, texts: Sequence[str], *, is_query: bool
+) -> list[list[float] | None] | None:
+    """Batch embed via Gemini `:batchEmbedContents`. Returns None if unconfigured or unexpected."""
+    model_name = _validate_model_name(model_name)
+    base = (
+        validate_api_base(cfg.api_base or DEFAULT_BASES["gemini"]) or DEFAULT_BASES["gemini"]
+    ).rstrip("/")
+    key_env = cfg.api_key_env or DEFAULT_KEY_ENVS["gemini"]
+    api_key = (os.environ.get(key_env) or "").strip()
+    if not api_key:
+        return None
+    full_model = model_name if model_name.startswith("models/") else f"models/{model_name}"
+    quoted_model = "/".join(urllib.parse.quote(part, safe="") for part in full_model.split("/"))
+    task_type = "RETRIEVAL_QUERY" if is_query else "RETRIEVAL_DOCUMENT"
+    requests = [
+        {
+            "model": full_model,
+            "content": {"parts": [{"text": redact(t)}]},
+            "taskType": task_type,
+        }
+        for t in texts
+    ]
+    limit = min(_MAX_REMOTE_BATCH_RESPONSE_BYTES, _MAX_REMOTE_RESPONSE_BYTES * len(requests))
+    data = _http_post_json(
+        f"{base}/{quoted_model}:batchEmbedContents",
+        {"requests": requests},
+        {"x-goog-api-key": api_key},
+        cfg.timeout,
+        max_response_bytes=limit,
+    )
+    embs = data.get("embeddings")
+    if not isinstance(embs, list) or len(embs) != len(requests):
+        return None
+    out: list[list[float] | None] = []
+    for emb in embs:
+        values = emb.get("values") if isinstance(emb, dict) else None
+        normed = _normalize(values) if isinstance(values, list) else []
+        out.append(normed or None)
+    return out
+
+
+def _embed_raw_prepared(
+    cfg: EmbeddingConfig, send_text: str, *, is_query: bool
+) -> list[float] | None:
+    if not is_enabled(cfg) or not send_text.strip():
         return None
     model_name = effective_model(cfg)
     if not model_name:
         return None
-    # Local provider never leaves the machine. Anything else is remote: redact
-    # secrets from the text before it is POSTed (queries in particular reach
-    # recall unredacted, unlike fact text which is cleaned at write time).
-    send_text = text if cfg.provider == "local" else redact(text)
     if cfg.provider == "local":
         return _embed_local_batch(cfg, model_name, [send_text], is_query=is_query)[0]
     if cfg.provider == "ollama":
@@ -548,6 +671,16 @@ def _embed_raw(cfg: EmbeddingConfig, text: str, *, is_query: bool) -> list[float
     if cfg.provider == "gemini":
         return _embed_gemini(cfg, model_name, send_text, is_query=is_query)
     return None
+
+
+def _embed_raw(cfg: EmbeddingConfig, text: str, *, is_query: bool) -> list[float] | None:
+    if not is_enabled(cfg) or not text.strip():
+        return None
+    # Local provider never leaves the machine. Anything else is remote: redact
+    # secrets from the text before it is POSTed (queries in particular reach
+    # recall unredacted, unlike fact text which is cleaned at write time).
+    send_text = text if cfg.provider == "local" else redact(text)
+    return _embed_raw_prepared(cfg, send_text, is_query=is_query)
 
 
 _DEFAULT_EMBED_RAW = _embed_raw
@@ -583,16 +716,25 @@ def embed_text(cfg: EmbeddingConfig, text: str, *, is_query: bool = False) -> li
                 _query_cache.move_to_end(cache_key)
                 return unpack_vector(cached, len(cached) // 4)
     try:
-        vec = _embed_raw(cfg, text, is_query=is_query)
+        if _embed_raw is _DEFAULT_EMBED_RAW:
+            # Reuse `cache_text` directly to avoid calling `redact()` twice on remote queries.
+            vec = _embed_raw_prepared(cfg, cache_text, is_query=is_query)
+        else:
+            vec = _embed_raw(cfg, text, is_query=is_query)
     except _EMBED_ERRORS as exc:
         _set_last_error(f"{type(exc).__name__}: {exc}")
         return None
     if not vec:
         _set_last_error(f"Provider '{cfg.provider}' returned an empty embedding vector.")
         return None
+    packed = pack_vector(vec)
+    if not packed:
+        _set_last_error(
+            f"Provider '{cfg.provider}' returned a non-finite or zero embedding vector."
+        )
+        return None
     _set_last_error("")
     if is_query:
-        packed = pack_vector(vec)
         with _state_lock:
             _query_cache[cache_key] = packed
             _query_cache.move_to_end(cache_key)
@@ -633,7 +775,8 @@ def probe_embedding(cfg: EmbeddingConfig) -> int:
 def embed_batch(
     cfg: EmbeddingConfig, texts: Sequence[str], *, is_query: bool = False
 ) -> list[list[float] | None]:
-    """Embed several texts, in order. One model call for the local provider, else one each.
+    """Embed several texts, in order. Batched for local and remote providers, with safe
+    per-item fallback if a remote endpoint does not accept batch requests.
 
     A text that is empty or fails gets `None`. Never raises.
     """
@@ -642,20 +785,44 @@ def embed_batch(
     if not is_enabled(cfg):
         return [None for _ in texts]
     model_name = effective_model(cfg)
-    if cfg.provider == "local" and model_name and _embed_raw is _DEFAULT_EMBED_RAW:
+    if model_name and _embed_raw is _DEFAULT_EMBED_RAW:
         wanted = [(i, t) for i, t in enumerate(texts) if t.strip()]
         out: list[list[float] | None] = [None for _ in texts]
         if not wanted:
             return out
-        try:
-            vecs = _embed_local_batch(cfg, model_name, [t for _, t in wanted], is_query=is_query)
-        except _EMBED_ERRORS as exc:
-            _set_last_error(f"{type(exc).__name__}: {exc}")
+        if cfg.provider == "local":
+            try:
+                vecs = _embed_local_batch(
+                    cfg, model_name, [t for _, t in wanted], is_query=is_query
+                )
+            except _EMBED_ERRORS as exc:
+                _set_last_error(f"{type(exc).__name__}: {exc}")
+                return out
+            _set_last_error("")
+            for (index, _), vec in zip(wanted, vecs, strict=True):
+                out[index] = vec if (vec and pack_vector(vec)) else None
             return out
-        _set_last_error("")
-        for (index, _), vec in zip(wanted, vecs, strict=True):
-            out[index] = vec
-        return out
+        if len(wanted) > 1 and cfg.provider in ("ollama", "openai", "gemini"):
+            batch_texts = [t for _, t in wanted]
+            batch_vecs: list[list[float] | None] | None = None
+            try:
+                if cfg.provider == "ollama":
+                    batch_vecs = _embed_ollama_batch(
+                        cfg, model_name, batch_texts, is_query=is_query
+                    )
+                elif cfg.provider == "openai":
+                    batch_vecs = _embed_openai_batch(cfg, model_name, batch_texts)
+                elif cfg.provider == "gemini":
+                    batch_vecs = _embed_gemini_batch(
+                        cfg, model_name, batch_texts, is_query=is_query
+                    )
+            except _EMBED_ERRORS:
+                batch_vecs = None
+            if batch_vecs is not None and len(batch_vecs) == len(wanted):
+                _set_last_error("")
+                for (index, _), vec in zip(wanted, batch_vecs, strict=True):
+                    out[index] = vec if (vec and pack_vector(vec)) else None
+                return out
     return [embed_text(cfg, t, is_query=is_query) for t in texts]
 
 
@@ -738,6 +905,34 @@ def store_note_embedding(
     return cursor.rowcount > 0
 
 
+_IN_WINDOW_SQL = (
+    "((f.valid_from >= :w_start AND f.valid_from <= :w_end) OR "
+    "EXISTS (SELECT 1 FROM fact_dates fd "
+    "WHERE fd.fact_seq = f.seq AND fd.d_start <= :d_end AND fd.d_end >= :d_start))"
+)
+
+
+def _hydrate_matched(
+    conn: sqlite3.Connection,
+    matched: Sequence[tuple[str, float]],
+    scores: dict[str, float],
+    rows_out: dict[str, tuple[sqlite3.Connection, sqlite3.Row]],
+) -> None:
+    if not matched:
+        return
+    matched_ids = [fid for fid, _ in matched]
+    marks = ",".join("?" for _ in matched_ids)
+    hydrated = {
+        str(r["id"]): r
+        for r in conn.execute(f"SELECT * FROM facts WHERE id IN ({marks})", matched_ids)
+    }
+    for fid, sim in matched:
+        row = hydrated.get(fid)
+        if row is not None:
+            scores[fid] = sim
+            rows_out[fid] = (conn, row)
+
+
 def _scan_fact_vectors(
     ctx: Context,
     vec: Sequence[float],
@@ -747,6 +942,7 @@ def _scan_fact_vectors(
     floor: float,
     top_k: int,
     category: str | None = None,
+    window: DateWindow | None = None,
 ) -> tuple[dict[str, float], dict[str, tuple[sqlite3.Connection, sqlite3.Row]]]:
     """Scan stored `fact_embeddings` against `vec` and hydrate matching visible rows."""
     cfg = ctx.scope.embeddings
@@ -755,13 +951,14 @@ def _scan_fact_vectors(
     scores: dict[str, float] = {}
     rows_out: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
     in_category = " AND f.category = :category" if category is not None else ""
+    in_window = f" AND {_IN_WINDOW_SQL}" if window is not None else ""
     for conn in ctx.connections():
         # Phase 1: lightweight scan of (fact_id, vec) without reading full fact text/JSON.
         sql = (
             "SELECT e.fact_id, e.vec FROM fact_embeddings e "
             "JOIN facts f ON f.id = e.fact_id "
             f"WHERE e.model = :model AND e.dims = :dims AND {validity_sql} "
-            f"AND {ctx.visible_sql(conn, alias='f')}{in_category}"
+            f"AND {ctx.visible_sql(conn, alias='f')}{in_category}{in_window}"
         )
         params: dict[str, Any] = {
             "model": model,
@@ -771,28 +968,129 @@ def _scan_fact_vectors(
         }
         if category is not None:
             params["category"] = category
+        if window is not None:
+            params.update(
+                w_start=window.start,
+                w_end=window.end,
+                d_start=window.start_date,
+                d_end=window.end_date,
+            )
         matched = _scan_top(
             vec,
-            ((str(r["fact_id"]), bytes(r["vec"])) for r in conn.execute(sql, params)),
+            ((str(r["fact_id"]), r["vec"]) for r in conn.execute(sql, params)),
             dims,
             min_similarity=floor,
             top_k=top_k,
         )
-        if not matched:
-            continue
-        # Phase 2: hydrate full fact rows only for matched candidates.
-        matched_ids = [fid for fid, _ in matched]
-        marks = ",".join("?" for _ in matched_ids)
-        hydrated = {
-            str(r["id"]): r
-            for r in conn.execute(f"SELECT * FROM facts WHERE id IN ({marks})", matched_ids)
-        }
-        for fid, sim in matched:
-            row = hydrated.get(fid)
-            if row is not None:
-                scores[fid] = sim
-                rows_out[fid] = (conn, row)
+        _hydrate_matched(conn, matched, scores, rows_out)
     return scores, rows_out
+
+
+def semantic_fact_scores_split(
+    ctx: Context,
+    query: str,
+    *,
+    live_sql: str,
+    superseded_sql: str,
+    time_param: str,
+    min_similarity: float | None = None,
+    query_vec: Sequence[float] | None = None,
+    category: str | None = None,
+    window: DateWindow | None = None,
+    superseded_top_k: int = 10,
+) -> tuple[
+    dict[str, float],
+    dict[str, tuple[sqlite3.Connection, sqlite3.Row]],
+    dict[str, float],
+    dict[str, tuple[sqlite3.Connection, sqlite3.Row]],
+]:
+    """Scan `fact_embeddings` once per DB for both live and superseded facts, avoiding 2x scans."""
+    cfg = ctx.scope.embeddings
+    if not is_enabled(cfg):
+        return {}, {}, {}, {}
+    vec = list(query_vec) if query_vec is not None else embed_text(cfg, query, is_query=True)
+    if not vec:
+        return {}, {}, {}, {}
+    floor = similarity_profile(cfg).recall_floor if min_similarity is None else min_similarity
+    model = effective_model(cfg)
+    dims = len(vec)
+    in_category = " AND f.category = :category" if category is not None else ""
+    in_window = f" AND {_IN_WINDOW_SQL}" if window is not None else ""
+
+    live_scores: dict[str, float] = {}
+    live_rows: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
+    dead_scores: dict[str, float] = {}
+    dead_rows: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
+
+    for conn in ctx.connections():
+        sql = (
+            f"SELECT e.fact_id, e.vec, ({live_sql}) AS is_live FROM fact_embeddings e "
+            "JOIN facts f ON f.id = e.fact_id "
+            f"WHERE e.model = :model AND e.dims = :dims AND (({live_sql}) OR ({superseded_sql})) "
+            f"AND {ctx.visible_sql(conn, alias='f')}{in_category}{in_window}"
+        )
+        params: dict[str, Any] = {
+            "model": model,
+            "dims": dims,
+            "now": time_param,
+            **ctx.params,
+        }
+        if category is not None:
+            params["category"] = category
+        if window is not None:
+            params.update(
+                w_start=window.start,
+                w_end=window.end,
+                d_start=window.start_date,
+                d_end=window.end_date,
+            )
+        best_live: list[tuple[str, float]] = []
+        best_dead: list[tuple[str, float]] = []
+        live_chunk: list[tuple[str, bytes]] = []
+        dead_chunk: list[tuple[str, bytes]] = []
+
+        def flush_live() -> None:
+            nonlocal best_live
+            if not live_chunk:
+                return
+            found = score_blobs(
+                vec, live_chunk, dims, min_similarity=floor, top_k=MAX_SEMANTIC_CANDIDATES
+            )
+            if found:
+                best_live = sorted([*best_live, *found], key=lambda p: p[1], reverse=True)[
+                    :MAX_SEMANTIC_CANDIDATES
+                ]
+            live_chunk.clear()
+
+        def flush_dead() -> None:
+            nonlocal best_dead
+            if not dead_chunk:
+                return
+            found = score_blobs(
+                vec, dead_chunk, dims, min_similarity=floor, top_k=superseded_top_k
+            )
+            if found:
+                best_dead = sorted([*best_dead, *found], key=lambda p: p[1], reverse=True)[
+                    :superseded_top_k
+                ]
+            dead_chunk.clear()
+
+        for row in conn.execute(sql, params):
+            item = (str(row["fact_id"]), row["vec"])
+            if int(row["is_live"]):
+                live_chunk.append(item)
+                if len(live_chunk) >= SCAN_CHUNK_ROWS:
+                    flush_live()
+            else:
+                dead_chunk.append(item)
+                if len(dead_chunk) >= SCAN_CHUNK_ROWS:
+                    flush_dead()
+        flush_live()
+        flush_dead()
+        _hydrate_matched(conn, best_live, live_scores, live_rows)
+        _hydrate_matched(conn, best_dead, dead_scores, dead_rows)
+
+    return live_scores, live_rows, dead_scores, dead_rows
 
 
 def semantic_fact_scores(
@@ -804,11 +1102,12 @@ def semantic_fact_scores(
     min_similarity: float | None = None,
     query_vec: Sequence[float] | None = None,
     category: str | None = None,
+    window: DateWindow | None = None,
 ) -> tuple[dict[str, float], dict[str, tuple[sqlite3.Connection, sqlite3.Row]]]:
     """Cosine similarity scores for visible facts matching the active embedding model.
 
-    `min_similarity` defaults to the model's calibrated `recall_floor`. `category`, when
-    given, limits the scan to facts of that category (before the top-k cut, not after).
+    `min_similarity` defaults to the model's calibrated `recall_floor`. `category` and
+    `window`, when given, limit the scan before the top-k cut, not after.
     """
     cfg = ctx.scope.embeddings
     if not is_enabled(cfg):
@@ -825,6 +1124,7 @@ def semantic_fact_scores(
         floor=floor,
         top_k=MAX_SEMANTIC_CANDIDATES,
         category=category,
+        window=window,
     )
 
 
@@ -836,6 +1136,7 @@ def semantic_prf_scores(
     validity_sql: str,
     time_param: str,
     category: str | None = None,
+    window: DateWindow | None = None,
 ) -> tuple[dict[str, float], dict[str, tuple[sqlite3.Connection, sqlite3.Row]]]:
     """Pseudo-relevance feedback over top semantic anchors (blended unit vector)."""
     cfg = ctx.scope.embeddings
@@ -864,7 +1165,7 @@ def semantic_prf_scores(
     for w, avec in zip(weights[1:], ordered_vecs, strict=False):
         blended = [acc + w * y for acc, y in zip(blended, avec, strict=True)]
     norm = math.sqrt(sum(v * v for v in blended))
-    if norm <= 1e-12:
+    if not math.isfinite(norm) or norm <= 1e-12:
         return {}, {}
     prf_vec = [v / norm for v in blended]
     floor = similarity_profile(cfg).recall_floor
@@ -876,6 +1177,7 @@ def semantic_prf_scores(
         floor=floor,
         top_k=15,
         category=category,
+        window=window,
     )
 
 

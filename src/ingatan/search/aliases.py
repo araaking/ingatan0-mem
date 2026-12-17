@@ -7,6 +7,7 @@ expand deterministically with zero latency and zero LLM calls.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from ingatan import timeutil
 from ingatan.db import transaction
@@ -65,19 +66,26 @@ def list_aliases(ctx: Context) -> list[tuple[str, str]]:
     return [(str(r["term"]), str(r["canonical"])) for r in rows]
 
 
-def expand_query_with_aliases(ctx: Context, query: str) -> list[str]:
+def expand_query_with_aliases(
+    ctx: Context,
+    query: str,
+    *,
+    aliases: Sequence[tuple[str, str]] | None = None,
+) -> list[str]:
     """Return alias expansion phrases matching `query` (bidirectional whole-word/phrase match)."""
     lowered = query.casefold()
     if not lowered.strip():
         return []
-    rows = ctx.business.execute("SELECT term, canonical FROM aliases").fetchall()
-    if not rows:
+    if aliases is None:
+        rows = ctx.business.execute("SELECT term, canonical FROM aliases").fetchall()
+        pairs: Sequence[tuple[str, str]] = [(str(r["term"]), str(r["canonical"])) for r in rows]
+    else:
+        pairs = aliases
+    if not pairs:
         return []
     extra: list[str] = []
     seen: set[str] = set()
-    for row in rows:
-        term = str(row["term"])
-        canonical = str(row["canonical"])
+    for term, canonical in pairs:
         if canonical not in seen and _mentions(lowered, term):
             seen.add(canonical)
             extra.append(canonical)

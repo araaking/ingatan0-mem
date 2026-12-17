@@ -19,6 +19,7 @@ import gc
 import hashlib
 import http.client
 import importlib.util
+import math
 import os
 import sys
 import threading
@@ -237,6 +238,23 @@ def _check_download_url(url: str) -> None:
     raise IngatanError(f"Refusing to download from {url!r}: use https, except http to loopback.")
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validate every redirect target with `_check_download_url` before following it."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _check_download_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _download(
     spec: ModelFile,
     url: str,
@@ -248,21 +266,31 @@ def _download(
     part = target.with_name(target.name + ".part")
     digest = hashlib.sha256()
     received = 0
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
     try:
         # A malformed address raises ValueError or http.client.InvalidURL, a connection cut
         # short raises IncompleteRead: all of them end as one clean message, with no
         # partial file left behind.
         request = urllib.request.Request(url, headers={"User-Agent": "ingatan"})
-        with urllib.request.urlopen(request, timeout=timeout) as response, part.open("wb") as out:
-            while chunk := response.read(_DOWNLOAD_CHUNK):
-                received += len(chunk)
-                if received > spec.size:
-                    # Stop before a wrong mirror fills the disk; the checksum would fail anyway.
-                    raise ValueError(f"more than the expected {spec.size} bytes were sent")
-                out.write(chunk)
-                digest.update(chunk)
-                if progress is not None:
-                    progress(spec, received)
+        with opener.open(request, timeout=timeout) as response:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(part)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(part, flags, 0o644)
+            with os.fdopen(fd, "wb") as out:
+                while chunk := response.read(_DOWNLOAD_CHUNK):
+                    received += len(chunk)
+                    if received > spec.size:
+                        # Stop before a wrong mirror fills the disk; the checksum would fail anyway.
+                        raise ValueError(f"more than the expected {spec.size} bytes were sent")
+                    out.write(chunk)
+                    digest.update(chunk)
+                    if progress is not None:
+                        progress(spec, received)
+    except IngatanError:
+        with contextlib.suppress(OSError):
+            part.unlink()
+        raise
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         with contextlib.suppress(OSError):
             part.unlink()
@@ -354,10 +382,16 @@ class _Loaded:
         if np is None:
             raise ImportError("numpy is not installed")
         vectors: list[list[float]] = []
+        max_chars = self.model.max_tokens * 16
         for text in texts:
             # SentencePiece drops trailing whitespace anyway; stripping makes that explicit
             # and keeps the ids equal to what the reference tokenizer gives for the text.
-            pieces = self.tokenizer.encode(text.strip(), out_type=int)
+            # Pre-truncate multi-KB inputs well above `max_tokens` so huge notes do not
+            # waste CPU tokenizing pieces that `_token_ids` immediately discards.
+            cleaned = text.strip()
+            if len(cleaned) > max_chars:
+                cleaned = cleaned[:max_chars]
+            pieces = self.tokenizer.encode(cleaned, out_type=int)
             ids = np.asarray([_token_ids(pieces, self.model.max_tokens)], dtype=np.int64)
             feed = {
                 "input_ids": ids,
@@ -372,7 +406,11 @@ class _Loaded:
                 raise RuntimeError(f"onnxruntime could not run {self.model.name}: {exc}") from exc
             pooled = hidden[0].mean(axis=0)
             norm = float(np.linalg.norm(pooled))
-            vectors.append((pooled / max(norm, 1e-12)).astype(np.float32).tolist())
+            if not math.isfinite(norm) or norm <= 1e-12:
+                raise RuntimeError(
+                    f"onnxruntime produced a non-finite or zero vector for {self.model.name}"
+                )
+            vectors.append((pooled / norm).astype(np.float32).tolist())
         return vectors
 
 
@@ -411,12 +449,13 @@ def _load(model: LocalModel, folder: Path, threads: int) -> _Loaded:
 
 
 _load_lock = threading.Lock()  # one model load at a time
-_state_lock = threading.Lock()  # guards the four names below
+_state_lock = threading.Lock()  # guards the names below
 _loaded: _Loaded | None = None
 _loaded_key: tuple[str, str, int] | None = None
 _last_used = 0.0
 _idle_limit = 0  # idle_unload_seconds of the most recent call
 _timer: threading.Timer | None = None
+_in_use = 0  # active encode() calls holding a reference to `_loaded`
 
 
 def _trim_os_memory() -> None:
@@ -431,13 +470,17 @@ def _on_idle() -> None:
     """The idle timer fired. Drop the model if it really was idle for the current limit.
 
     The limit is read here, not captured when the timer was started, so a changed setting
-    (HTTP mode reloads its configuration) and a limit of 0 are both honoured.
+    (HTTP mode reloads its configuration) and a limit of 0 are both honoured. While an
+    `encode()` call is in flight (`_in_use > 0`), the model is kept and the timer re-arms.
     """
     global _loaded, _loaded_key, _timer
     dropped = False
     with _state_lock:
         _timer = None
         if _loaded is None or _idle_limit <= 0:
+            return
+        if _in_use > 0:
+            _start_timer_locked(float(_idle_limit))
             return
         remaining = _idle_limit - (time.monotonic() - _last_used)
         if remaining > 0.05:
@@ -458,34 +501,40 @@ def _start_timer_locked(delay: float) -> None:
     _timer = timer
 
 
-def _mark_used(idle_seconds: int) -> None:
+def _mark_used(idle_seconds: int, *, release: bool = False) -> None:
     """Note the use and make sure one idle timer is running (never one per call)."""
-    global _last_used, _timer, _idle_limit
+    global _last_used, _timer, _idle_limit, _in_use
     with _state_lock:
+        if release and _in_use > 0:
+            _in_use -= 1
         _last_used = time.monotonic()
         changed = idle_seconds != _idle_limit
         _idle_limit = idle_seconds
-        if _timer is not None and (changed or idle_seconds <= 0):
+        if _timer is not None and (changed or idle_seconds <= 0 or _loaded is None):
             # A timer armed for another limit would fire at the wrong time.
             _timer.cancel()
             _timer = None
-        if idle_seconds > 0 and _timer is None:
+        if _loaded is not None and idle_seconds > 0 and _timer is None:
             _start_timer_locked(float(idle_seconds))
 
 
-def _get(model: LocalModel, folder: Path, threads: int) -> _Loaded:
+def _get(model: LocalModel, folder: Path, threads: int, *, acquire: bool = False) -> _Loaded:
     """The loaded model for this key, loading it if needed. Handing it out counts as use,
     so the idle timer cannot drop a model in the middle of a long call."""
-    global _loaded, _loaded_key, _last_used
+    global _loaded, _loaded_key, _last_used, _in_use
     key = (model.name, str(folder), max(1, threads))
     with _state_lock:
         if _loaded is not None and _loaded_key == key:
             _last_used = time.monotonic()
+            if acquire:
+                _in_use += 1
             return _loaded
     with _load_lock:
         with _state_lock:
             if _loaded is not None and _loaded_key == key:
                 _last_used = time.monotonic()
+                if acquire:
+                    _in_use += 1
                 return _loaded
             # A different model or thread count replaces the one in memory.
             _loaded = None
@@ -495,6 +544,8 @@ def _get(model: LocalModel, folder: Path, threads: int) -> _Loaded:
             _loaded = fresh
             _loaded_key = key
             _last_used = time.monotonic()
+            if acquire:
+                _in_use += 1
         return fresh
 
 
@@ -514,11 +565,11 @@ def embed(
     if not texts:
         return []
     model = resolve(model_name)
-    loaded = _get(model, model_folder(model_dir, model), threads)
+    loaded = _get(model, model_folder(model_dir, model), threads, acquire=True)
     try:
         return loaded.encode(texts)
     finally:
-        _mark_used(idle_unload_seconds)
+        _mark_used(idle_unload_seconds, release=True)
 
 
 def unload() -> int:
