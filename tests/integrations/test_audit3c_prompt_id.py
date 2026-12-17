@@ -159,7 +159,11 @@ def test_a_hostile_prompt_id_cannot_escape_the_pending_folder(
 ) -> None:
     base = {"session_id": SESSION, "cwd": str(project)}
     call(monkeypatch, capsys, "user-prompt", {**base, "prompt": "x", "prompt_id": hostile})
-    written = [p for p in ingatan_home.rglob("*") if p.is_file() and p.name != "projects.json"]
+    written = [
+        p
+        for p in ingatan_home.rglob("*")
+        if p.is_file() and p.name not in {"projects.json", ".projects.lock"}
+    ]
     assert len(written) == 1
     assert written[0].parent == ingatan_home / "pending"
     assert len(written[0].name) < 220

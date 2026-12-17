@@ -1,6 +1,6 @@
 # Ingatan eval report
 
-Date: 2026-12-11  
+Date: 2026-12-17  
 Result: 90 scenarios: 87 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
@@ -13,10 +13,10 @@ Network attempts during the run: 0
 | hit@1 | 91.5% (94 checks) | higher is better |
 | MRR@10 | 0.861 (94 checks) | higher is better |
 | stale rate | 0.0% (123 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 198 results) | 0 |
-| tokens per brief | mean 83, max 256 (24 briefs) | about 1,000 |
+| leak rate | 0.0% (0 of 199 results) | 0 |
+| tokens per brief | mean 84, max 256 (24 briefs) | about 1,000 |
 | tokens per recall | mean 41 (123 recalls) | reported |
-| recall time | p50 16.8 ms, p95 103.8 ms | reported (machine-dependent) |
+| recall time | p50 3.3 ms, p95 7.3 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
@@ -167,7 +167,7 @@ Reason: paraphrase suite (measures what semantic embeddings add)
 | brief-05-satu-fakta-sangat-panjang-tidak-mengosongkan-brief | tokoku/asisten | 195 | 300 |
 | brief-06-pins-di-atas-batas | tokoku/asisten | 96 | 1000 |
 | brief-incident-01-fakta-stabil-prioritas-cold-start | proyekku/asisten | 96 | 120 |
-| brief-incident-02-check-first-tidak-menggusur-fakta-inti | proyekku/asisten | 129 | 250 |
+| brief-incident-02-check-first-tidak-menggusur-fakta-inti | proyekku/asisten | 168 | 250 |
 | forget-01-fakta-agen-sendiri | tokoku/asisten | 19 | 1000 |
 | forget-03-fakta-bisnis-dihapus-oleh-user | tokoku/seo-agent | 20 | 1000 |
 | leak-agent-02-brief-tidak-memuat-catatan-agen-lain | tokoku/seo-agent | 62 | 1000 |

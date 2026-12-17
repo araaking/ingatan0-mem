@@ -100,6 +100,7 @@ def test_consolidate_with_llm_handles_per_item_error_prose_json_and_already_pend
                 },
                 {
                     "text": "Ringkasan lama toko-a sudah menunggu.",
+                    "entities": ["toko-a"],
                     "derived_from": [f1.fact_id],
                 },
             ]
