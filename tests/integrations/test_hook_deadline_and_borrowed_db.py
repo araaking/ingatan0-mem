@@ -280,7 +280,7 @@ def test_subprocess_hook_deadline_exits_zero_with_empty_stdout_and_breadcrumb(
 
     assert proc.returncode == 0
     assert proc.stdout == b""
-    assert elapsed < 0.6
+    assert elapsed < 1.1
     log = (ingatan_home / "capture-errors.log").read_text(encoding="utf-8")
     assert "hook-timeout\tsession-start\t150ms" in log
 

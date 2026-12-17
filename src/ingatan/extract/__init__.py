@@ -30,7 +30,7 @@ import contextlib
 import dataclasses
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
@@ -216,11 +216,30 @@ def _known_facts(ctx: Context, text: str) -> list[tuple[str, str]]:
     return [(hit.id, redact(hit.text)) for hit in hits]
 
 
-def _links(relations: list[Any], count: int, offered: set[str]) -> dict[int, list[tuple[str, str]]]:
+def _resolve_target(target: Any, offered: set[str] | Mapping[str, str]) -> str | None:
+    if isinstance(offered, Mapping):
+        if isinstance(target, bool):
+            return None
+        if isinstance(target, int):
+            return offered.get(str(target))
+        if isinstance(target, str):
+            if target in offered:
+                return offered[target]
+            if target in offered.values():
+                return target
+        return None
+    if isinstance(target, str) and target in offered:
+        return target
+    return None
+
+
+def _links(
+    relations: list[Any], count: int, offered: set[str] | Mapping[str, str]
+) -> dict[int, list[tuple[str, str]]]:
     """The model's relations that can be used, by the position of the fact they belong to.
 
-    A relation is kept only when it names a fact of this answer, an id the model was shown,
-    and one of the two relations there are. One link per target: the first one stands.
+    A relation is kept only when it names a fact of this answer, an index or id the model was
+    shown, and one of the two relations there are. One link per target: the first one stands.
     """
     links: dict[int, list[tuple[str, str]]] = {}
     for item in relations:
@@ -229,11 +248,12 @@ def _links(relations: list[Any], count: int, offered: set[str]) -> dict[int, lis
         index, target, relation = item.get("fact"), item.get("to"), item.get("relation")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < count:
             continue
-        if not isinstance(target, str) or target not in offered or relation not in _RELATIONS:
+        resolved = _resolve_target(target, offered)
+        if resolved is None or relation not in _RELATIONS:
             continue
         chosen = links.setdefault(index, [])
-        if all(target != linked for linked, _ in chosen):
-            chosen.append((str(target), str(relation)))  # pyright: ignore[reportUnknownArgumentType]
+        if all(resolved != linked for linked, _ in chosen):
+            chosen.append((resolved, str(relation)))  # pyright: ignore[reportUnknownArgumentType]
     return links
 
 
@@ -501,15 +521,16 @@ def _read_one(state: _ExtractState, reading: _Reading) -> None:
     """Let the model read `reading` and process every item of its answer."""
     ctx, cfg = state.ctx, state.cfg
     offered = _known_facts(ctx, reading.stated_text)
+    known_text, idx_to_fact_id = prompt.known_block_indexed(offered)
     # Outside any transaction: nothing is locked while the model thinks.
-    answer = llm.chat(cfg, prompt.SYSTEM, reading.message + prompt.known_block(offered))
+    answer = llm.chat(cfg, prompt.SYSTEM, reading.message + known_text)
     try:
         items = prompt.parse_answer(answer)
     except ValueError as exc:
         raise _Unread(f"JSON: {exc}") from exc
 
     stated = numbers(reading.stated_text)
-    links = _links(prompt.parse_relations(answer), len(items), {fid for fid, _ in offered})
+    links = _links(prompt.parse_relations(answer), len(items), idx_to_fact_id)
     kept = 0
     for index, item in enumerate(items):
         if _process_extracted_item(state, reading, item, links, stated, index, kept=kept):
