@@ -322,11 +322,12 @@ def test_reindex_and_forget_scrubs_embedding_bytes(
 
         # Record packed embedding bytes before forget
         emb_row = ctx.business.execute(
-            "SELECT vec FROM fact_embeddings WHERE fact_id = ?", (saved.fact_id,)
+            "SELECT vec, scale FROM fact_embeddings WHERE fact_id = ?", (saved.fact_id,)
         ).fetchone()
         assert emb_row is not None
         vec_bytes = bytes(emb_row["vec"])
-        assert len(vec_bytes) == 12  # 3 * float32
+        assert len(vec_bytes) == 3  # 3 * int8
+        assert emb_row["scale"] is not None
 
         facts.forget(ctx, saved.fact_id, by_user=True)
         assert (
@@ -895,12 +896,16 @@ def test_vectorized_score_blobs_and_reindex_prunes_orphans(
     )
     ctx = _make_embed_ctx(ingatan_home)
     try:
-        with db.transaction(ctx.business):
-            ctx.business.execute(
-                "INSERT INTO fact_embeddings (fact_id, model, dims, vec, updated_at) "
-                "VALUES ('f_orphan000001', 'test-model', 3, ?, '2026-11-11T00:00:00Z')",
-                (b_high,),
-            )
+        ctx.business.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with db.transaction(ctx.business):
+                ctx.business.execute(
+                    "INSERT INTO fact_embeddings (fact_id, model, dims, vec, updated_at) "
+                    "VALUES ('f_orphan000001', 'test-model', 3, ?, '2026-11-11T00:00:00Z')",
+                    (b_high,),
+                )
+        finally:
+            ctx.business.execute("PRAGMA foreign_keys = ON")
         search.reindex(ctx)
         assert (
             ctx.business.execute(

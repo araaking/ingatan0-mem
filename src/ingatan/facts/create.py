@@ -1037,11 +1037,12 @@ def _save_direct(
     deferred = embeddings_on and ctx.scope.embeddings.defer
     # Otherwise one model call, made before any write lock is taken. The vector serves both
     # the conflict check and storage.
-    new_vec: list[float] | None = (
-        embed_store.embed_text(ctx.scope.embeddings, prep.clean_text, is_query=False)
+    new_vecs: list[list[float]] | None = (
+        embed_store.embed_fact_chunks(ctx.scope.embeddings, prep.clean_text)
         if embeddings_on and not deferred
         else None
     )
+    new_vec: list[float] | None = new_vecs[0] if new_vecs else None
     # Watermark for the delta conflict check under the write lock below: rows committed
     # after this snapshot (a concurrent process saving while the model or the check runs)
     # are caught there instead of missing their conflict pair.
@@ -1168,9 +1169,9 @@ def _save_direct(
         if prep.auto_entities:
             new_fact["_auto_entities"] = list(prep.auto_entities)
         fact_id = create_fact(conn, ctx, new_fact)
-        if new_vec:
+        if new_vecs:
             embed_store.store_fact_embedding(
-                conn, fact_id, prep.clean_text, ctx.scope.embeddings, vector=new_vec
+                conn, fact_id, prep.clean_text, ctx.scope.embeddings, vectors=new_vecs
             )
         elif embeddings_on:
             # Deferred on purpose, or the model did not answer just now (not up yet, a rate

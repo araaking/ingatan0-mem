@@ -210,11 +210,8 @@ def approve(ctx: Context, proposal_id: str) -> str:
     # One model call, before any write lock; reused for the conflict check and for storage.
     text = str(proposal.payload.get("text") or "")
     embeddings_on = embed_store.is_enabled(ctx.scope.embeddings)
-    vector = (
-        embed_store.embed_text(ctx.scope.embeddings, text, is_query=False)
-        if embeddings_on
-        else None
-    )
+    vectors = embed_store.embed_fact_chunks(ctx.scope.embeddings, text) if embeddings_on else None
+    vector = vectors[0] if vectors else None
 
     # Re-evaluate similar facts against the live store (merging with stored ids),
     # excluding the fact this proposal intentionally supersedes.
@@ -296,9 +293,9 @@ def approve(ctx: Context, proposal_id: str) -> str:
                 }
         fields["_extra"] = extra
         create_fact(conn, ctx, fields, op="approve")
-        if vector:
+        if vectors:
             embed_store.store_fact_embedding(
-                conn, new_fact_id, text, ctx.scope.embeddings, vector=vector
+                conn, new_fact_id, text, ctx.scope.embeddings, vectors=vectors
             )
         elif embeddings_on:
             backfill.enqueue(conn, new_fact_id, check_conflicts=True)

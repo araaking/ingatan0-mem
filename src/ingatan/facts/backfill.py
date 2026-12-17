@@ -33,6 +33,7 @@ from ingatan.facts._util import loads_list, now_iso, record_conflicts
 from ingatan.scope import Context, Scope, open_context
 from ingatan.search import embed as embed_store
 from ingatan.search import is_valid_sql, similar_facts
+from ingatan.search._fence import DELETE_FENCE, conn_fence_key
 
 __all__ = [
     "FillReport",
@@ -118,7 +119,12 @@ def _batch(
 
 
 def _late_conflicts(
-    ctx: Context, conn: sqlite3.Connection, row: sqlite3.Row, vector: Sequence[float]
+    ctx: Context,
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    vector: Sequence[float],
+    *,
+    fence_token: int | None = None,
 ) -> int:
     """Run the conflict check for a fact whose vector just arrived. Returns pairs opened.
 
@@ -141,6 +147,10 @@ def _late_conflicts(
         return 0
     # Conflict pairs live in the business file, even for a global fact.
     with transaction(ctx.business), transaction(conn):
+        if fence_token is not None and DELETE_FENCE.is_blocked(
+            fence_token, conn_fence_key(conn), fact_id
+        ):
+            return 0
         # The model ran outside any lock, so the fact may have been forgotten or closed by
         # now. Looked at again here, under the write lock, where nothing can change it: a
         # pair or a log entry for a fact that is gone would be a trace of it.
@@ -196,45 +206,62 @@ def fill_pending(
             size = embed_store.REINDEX_BATCH_SIZE
             if budget is not None:
                 size = min(size, budget)
-            rows = _batch(ctx, conn, size, skip, queued_only=queued_only)
-            if not rows:
-                break
-            # The model runs before any write lock is taken, never inside one.
-            vectors = embed_store.embed_batch(
-                cfg, [str(row["text"]) for row in rows], is_query=False
-            )
-            if not any(vectors):
-                return FillReport(embedded, opened, errors + len(rows))
-            for row, vector in zip(rows, vectors, strict=True):
-                fact_id = str(row["id"])
-                if not vector:
-                    errors += 1
-                    skip.add(fact_id)
-                    continue
-                stored = embed_store.store_fact_embedding(
-                    conn, fact_id, str(row["text"]), cfg, vector=vector
-                )
-                if stored:
-                    embedded += 1
-                    if row["queued_check"] == 1:
-                        opened += _late_conflicts(ctx, conn, row, vector)
-                    if row["queued_check"] is not None:
-                        with transaction(conn):
-                            conn.execute("DELETE FROM embed_queue WHERE fact_id = ?", (fact_id,))
-                else:
-                    skip.add(fact_id)
-                    # Only clear the queue entry if the fact is now gone or closed; a live
-                    # fact whose write failed stays queued for a retry.
-                    if row["queued_check"] is not None:
-                        with transaction(conn):
-                            still_live = conn.execute(
-                                f"SELECT 1 FROM facts f WHERE f.id = :id AND {is_valid_sql('f')}",
-                                {"id": fact_id, "now": now_iso()},
-                            ).fetchone()
-                            if still_live is None:
+            with DELETE_FENCE.guard_run() as fence_token:
+                rows = _batch(ctx, conn, size, skip, queued_only=queued_only)
+                if not rows:
+                    break
+                chunked = [embed_store.split_embed_chunks(str(row["text"])) for row in rows]
+                flat_texts = [piece for pieces in chunked for piece in pieces]
+                # The model runs before any write lock is taken, never inside one.
+                flat_vectors = embed_store.embed_batch(cfg, flat_texts, is_query=False)
+                if not any(flat_vectors):
+                    return FillReport(embedded, opened, errors + len(rows))
+                db_key = conn_fence_key(conn)
+                offset = 0
+                for row, pieces in zip(rows, chunked, strict=True):
+                    row_vecs = flat_vectors[offset : offset + len(pieces)]
+                    offset += len(pieces)
+                    fact_id = str(row["id"])
+                    if not row_vecs or any(not v for v in row_vecs):
+                        errors += 1
+                        skip.add(fact_id)
+                        continue
+                    valid_vecs = [v for v in row_vecs if v]
+                    stored = embed_store.store_fact_embedding(
+                        conn,
+                        fact_id,
+                        str(row["text"]),
+                        cfg,
+                        vectors=valid_vecs,
+                        fence_token=fence_token,
+                    )
+                    if stored:
+                        embedded += 1
+                        if row["queued_check"] == 1 and not DELETE_FENCE.is_blocked(
+                            fence_token, db_key, fact_id
+                        ):
+                            opened += _late_conflicts(
+                                ctx, conn, row, valid_vecs[0], fence_token=fence_token
+                            )
+                        if row["queued_check"] is not None:
+                            with transaction(conn):
                                 conn.execute(
                                     "DELETE FROM embed_queue WHERE fact_id = ?", (fact_id,)
                                 )
+                    else:
+                        skip.add(fact_id)
+                        # Only clear the queue entry if the fact is now gone or closed; a live
+                        # fact whose write failed stays queued for a retry.
+                        if row["queued_check"] is not None:
+                            with transaction(conn):
+                                still_live = conn.execute(
+                                    f"SELECT 1 FROM facts f WHERE f.id = :id AND {is_valid_sql('f')}",  # noqa: E501
+                                    {"id": fact_id, "now": now_iso()},
+                                ).fetchone()
+                                if still_live is None:
+                                    conn.execute(
+                                        "DELETE FROM embed_queue WHERE fact_id = ?", (fact_id,)
+                                    )
             if budget is not None:
                 budget -= len(rows)
     return FillReport(embedded, opened, errors)

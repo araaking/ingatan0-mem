@@ -26,6 +26,7 @@ from ingatan.errors import IngatanError, NotFoundError, ScopeError
 from ingatan.facts._util import mark_derived_sources_changed, now_iso
 from ingatan.scope import Context, find_fact
 from ingatan.search import is_valid_sql
+from ingatan.search._fence import DELETE_FENCE, conn_fence_key
 
 __all__ = ["ForgetResult", "forget", "purge_freed_bytes"]
 
@@ -101,6 +102,7 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
         with contextlib.suppress(sqlite3.OperationalError):
             conn.execute("DELETE FROM fact_entities WHERE fact_seq = ?", (int(row["seq"]),))
         conn.execute("DELETE FROM fact_feedback WHERE fact_id = ?", (fact_id,))
+        DELETE_FENCE.mark_deleted(conn_fence_key(conn), fact_id)
         conn.execute("DELETE FROM fact_embeddings WHERE fact_id = ?", (fact_id,))
         conn.execute("DELETE FROM embed_queue WHERE fact_id = ?", (fact_id,))
         conn.execute("DELETE FROM facts WHERE id = ?", (fact_id,))

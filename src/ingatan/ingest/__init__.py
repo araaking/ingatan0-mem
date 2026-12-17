@@ -30,6 +30,7 @@ from ingatan.ingest.markdown import extract_wikilinks, split_sections
 from ingatan.redact import redact
 from ingatan.scope import Context
 from ingatan.search import embed as embed_store
+from ingatan.search._fence import DELETE_FENCE, conn_fence_key
 
 __all__ = [
     "CHUNKER_VERSION",
@@ -245,15 +246,59 @@ def ingest_path(
         # The model runs here, before the write lock: a file with many sections would
         # otherwise keep every other writer waiting for as long as the embedding takes.
         embeddings_on = embed_store.is_enabled(ctx.scope.embeddings)
-        vectors = (
-            embed_store.embed_batch(
-                ctx.scope.embeddings,
-                [f"{chunk.heading}\n{chunk.text}".strip() for chunk in chunks],
-                is_query=False,
+        model = embed_store.effective_model(ctx.scope.embeddings)
+        chunk_texts = [f"{chunk.heading}\n{chunk.text}".strip() for chunk in chunks]
+        chunk_hashes = [embed_store.content_hash_text(text) for text in chunk_texts]
+        reusable: dict[str, list[tuple[int, int, float | None, bytes]]] = {}
+        if embeddings_on and model and hashes:
+            try:
+                reuse_rows = ctx.business.execute(
+                    "SELECT ne.note_id, ne.content_hash, ne.chunk_idx, ne.dims, ne.scale, ne.vec "
+                    "FROM note_embeddings ne "
+                    "JOIN notes n ON n.id = ne.note_id "
+                    "WHERE n.path = ? AND ne.model = ? AND ne.content_hash IS NOT NULL "
+                    "ORDER BY ne.note_id ASC, ne.chunk_idx ASC",
+                    (stored, model),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                reuse_rows = []
+            seen_note_for_hash: dict[str, int] = {}
+            for r in reuse_rows:
+                ch = str(r["content_hash"])
+                nid = int(r["note_id"])
+                if seen_note_for_hash.setdefault(ch, nid) != nid:
+                    continue
+                scale_val = float(r["scale"]) if r["scale"] is not None else None
+                reusable.setdefault(ch, []).append(
+                    (int(r["chunk_idx"]), int(r["dims"]), scale_val, bytes(r["vec"]))
+                )
+
+        to_embed_pieces: list[str] = []
+        chunk_piece_counts: list[int] = []
+        if embeddings_on:
+            for text, chash in zip(chunk_texts, chunk_hashes, strict=True):
+                if chash in reusable:
+                    chunk_piece_counts.append(0)
+                else:
+                    pieces = embed_store.split_embed_chunks(text)
+                    chunk_piece_counts.append(len(pieces))
+                    to_embed_pieces.extend(pieces)
+            embedded_flat = (
+                embed_store.embed_batch(ctx.scope.embeddings, to_embed_pieces, is_query=False)
+                if to_embed_pieces
+                else []
             )
-            if embeddings_on
-            else [None for _ in chunks]
-        )
+            chunk_vectors: list[list[list[float] | None]] = []
+            offset = 0
+            for count in chunk_piece_counts:
+                if count == 0:
+                    chunk_vectors.append([])
+                else:
+                    chunk_vectors.append(embedded_flat[offset : offset + count])
+                    offset += count
+        else:
+            chunk_vectors = [[] for _ in chunks]
+
         now = timeutil.iso(timeutil.now())
         with transaction(ctx.business):
             # Scrub the audit copy of notes that are about to be replaced, so a
@@ -264,7 +309,9 @@ def ingest_path(
                     "SELECT id FROM notes WHERE path = ?", (stored,)
                 ).fetchall()
             ]
+            db_key = conn_fence_key(ctx.business)
             for old_id in old_ids:
+                DELETE_FENCE.mark_deleted(db_key, f"note:{old_id}")
                 audit.scrub(ctx.business, f"n_{old_id}")
             if old_ids:
                 marks = ",".join("?" for _ in old_ids)
@@ -279,7 +326,9 @@ def ingest_path(
                 (stored,),
             )
             removed = ctx.business.execute("DELETE FROM notes WHERE path = ?", (stored,)).rowcount
-            for chunk_ord, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True)):
+            for chunk_ord, (chunk, chash, vecs) in enumerate(
+                zip(chunks, chunk_hashes, chunk_vectors, strict=True)
+            ):
                 try:
                     note_id = ctx.business.execute(
                         "INSERT INTO notes "
@@ -317,15 +366,27 @@ def ingest_path(
                         ),
                     ).lastrowid
                 if note_id is not None and embeddings_on:
-                    # An empty vector means "could not embed": store nothing, compute nothing.
-                    embed_store.store_note_embedding(
-                        ctx.business,
-                        int(note_id),
-                        chunk.heading,
-                        chunk.text,
-                        ctx.scope.embeddings,
-                        vector=vector or [],
-                    )
+                    reused = reusable.get(chash)
+                    if reused:
+                        embed_store.store_note_chunks(
+                            ctx.business,
+                            int(note_id),
+                            chunk.heading,
+                            chunk.text,
+                            ctx.scope.embeddings,
+                            packed_chunks=reused,
+                            content_hash=chash,
+                        )
+                    elif vecs and all(v for v in vecs):
+                        embed_store.store_note_chunks(
+                            ctx.business,
+                            int(note_id),
+                            chunk.heading,
+                            chunk.text,
+                            ctx.scope.embeddings,
+                            vectors=vecs,
+                            content_hash=chash,
+                        )
                 # G11: wikilinks [[target]] stored alongside the note (raw, unresolved).
                 if note_id is not None:
                     for raw_link in extract_wikilinks(chunk.text + "\n" + chunk.heading):
@@ -547,6 +608,7 @@ def forget_note(ctx: Context, note_id: int) -> Note:
             ctx.business.execute(
                 "UPDATE note_links SET target_id = NULL WHERE target_id = ?", (note_id,)
             )
+        DELETE_FENCE.mark_deleted(conn_fence_key(ctx.business), f"note:{note_id}")
         ctx.business.execute("DELETE FROM note_embeddings WHERE note_id = ?", (note_id,))
         ctx.business.execute("DELETE FROM notes WHERE id = ?", (note_id,))
         audit.write(

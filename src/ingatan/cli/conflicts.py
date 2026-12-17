@@ -10,6 +10,7 @@ contributes no candidates, a supersede or confirm that was undone resolves nothi
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -165,10 +166,23 @@ def _stored_vectors(ctx: Context) -> dict[str, list[float]]:
         return {}
     vectors: dict[str, list[float]] = {}
     for conn in ctx.connections():
-        for row in conn.execute(
-            "SELECT fact_id, dims, vec FROM fact_embeddings WHERE model = ?", (model,)
-        ):
-            vec = embed_store.unpack_vector(bytes(row["vec"]), int(row["dims"]))
+        try:
+            rows = conn.execute(
+                "SELECT fact_id, dims, scale, vec FROM fact_embeddings "
+                "WHERE model = ? AND chunk_idx = 0",
+                (model,),
+            )
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if "scale" not in msg and "chunk_idx" not in msg:
+                raise
+            rows = conn.execute(
+                "SELECT fact_id, dims, NULL AS scale, vec FROM fact_embeddings WHERE model = ?",
+                (model,),
+            )
+        for row in rows:
+            scale = float(row["scale"]) if row["scale"] is not None else None
+            vec = embed_store.unpack_vector_any(bytes(row["vec"]), int(row["dims"]), scale)
             if vec:
                 vectors[str(row["fact_id"])] = vec
     return vectors
