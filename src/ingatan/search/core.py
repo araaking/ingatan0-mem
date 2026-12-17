@@ -21,7 +21,7 @@ from ingatan.db import transaction
 from ingatan.errors import ValidationError
 from ingatan.redact import MARKER, redact
 from ingatan.scope import Context
-from ingatan.search import embed, stem_en, stem_id
+from ingatan.search import embed, stem_en, stem_id, trust
 from ingatan.search.aliases import expand_query_with_aliases
 from ingatan.search.dates import (
     DateWindow,
@@ -51,6 +51,7 @@ from ingatan.search.stopwords import (
 
 __all__ = [
     "CATEGORIES",
+    "CONFIDENCE_CHECK_FIRST",
     "FactHit",
     "NoteHit",
     "RecallExplain",
@@ -168,6 +169,10 @@ USER_CHUNK_BOOST = 1.16
 # Gentle discount for volatile facts whose `review_after` has passed (`check first`) when
 # competing against fresh valid facts. Never hides an overdue fact when it is the best match.
 OVERDUE_FACTOR = 0.94
+# Confidence threshold below which non-rule/non-procedure/non-pinned facts read as `check first`.
+CONFIDENCE_CHECK_FIRST = 0.35
+# Minimum multiplier applied to low-confidence non-rule/non-procedure/non-pinned facts.
+CONFIDENCE_MIN_FACTOR = 0.90
 # Gentle tie-breaking boost for pinned facts, rules, and procedures.
 ROLE_BOOST = 0.25 / (RRF_K + 1)
 # G4/G7: verified facts (user_confirmed / tool_verified) get a small boost (eling +0.015).
@@ -603,7 +608,22 @@ def status_of(
         if misleading_ids is not None
         else feedback_for_fact(ctx, str(row["id"]), reference=timeutil.parse(now)).needs_check
     )
-    if overdue or row["pending_proposal"] or sources_changed or flagged_misleading:
+    cat = str(row["category"]) if "category" in keys and row["category"] else "fact"
+    pinned = bool(row["pinned"]) if "pinned" in keys else False
+    low_confidence = (
+        "confidence" in keys
+        and row["confidence"] is not None
+        and float(row["confidence"]) < CONFIDENCE_CHECK_FIRST
+        and cat not in ("rule", "procedure")
+        and not pinned
+    )
+    if (
+        overdue
+        or row["pending_proposal"]
+        or sources_changed
+        or flagged_misleading
+        or low_confidence
+    ):
         parts.append("check first")
     # An open fact is live, so it is in `open_conflicts` exactly when its partner is too.
     in_conflict = (
@@ -920,8 +940,26 @@ def _hit(
     )
 
 
+def _exec_touch_sql(conn: sqlite3.Connection, ids: Sequence[str], now: str) -> None:
+    """Bump `use_count`, `last_used`, and `last_accessed_at` (failing open on pre-0020 DBs)."""
+    try:
+        conn.executemany(
+            "UPDATE facts SET use_count = use_count + 1, last_used = ?, last_accessed_at = ? "
+            "WHERE id = ?",
+            [(now, now, fid) for fid in ids],
+        )
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "last_accessed_at" not in msg and "no such column" not in msg:
+            raise
+        conn.executemany(
+            "UPDATE facts SET use_count = use_count + 1, last_used = ? WHERE id = ?",
+            [(now, fid) for fid in ids],
+        )
+
+
 def touch_facts(ctx: Context, fact_ids: Sequence[str]) -> None:
-    """Increment `use_count` and update `last_used` for the given visible fact ids.
+    """Increment `use_count` and update `last_used` / `last_accessed_at` for visible fact ids.
 
     No-op in read-only mode or when `fact_ids` is empty. Best effort on busy files.
     """
@@ -935,10 +973,7 @@ def touch_facts(ctx: Context, fact_ids: Sequence[str]) -> None:
         try:
             before = conn.total_changes
             with transaction(conn):
-                conn.executemany(
-                    "UPDATE facts SET use_count = use_count + 1, last_used = ? WHERE id = ?",
-                    [(now, fid) for fid in ids],
-                )
+                _exec_touch_sql(conn, ids, now)
             _note_usage_writes(conn, conn.total_changes - before)
         except sqlite3.OperationalError:
             continue
@@ -1010,20 +1045,14 @@ def _touch(hits: list[FactHit], pool: dict[str, _Candidate]) -> None:
     for conn, ids in by_conn.values():
         before = conn.total_changes
         if conn.in_transaction:  # the caller's transaction already holds the lock
-            conn.executemany(
-                "UPDATE facts SET use_count = use_count + 1, last_used = ? WHERE id = ?",
-                [(now, i) for i in ids],
-            )
+            _exec_touch_sql(conn, ids, now)
             _note_usage_writes(conn, conn.total_changes - before)
             continue
         saved = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
         conn.execute(f"PRAGMA busy_timeout = {TOUCH_BUSY_TIMEOUT_MS}")
         try:
             with transaction(conn):
-                conn.executemany(
-                    "UPDATE facts SET use_count = use_count + 1, last_used = ? WHERE id = ?",
-                    [(now, i) for i in ids],
-                )
+                _exec_touch_sql(conn, ids, now)
         except sqlite3.OperationalError:
             continue
         finally:
@@ -2157,7 +2186,8 @@ def recall(
             scores[fact_id] += VERIFIED_BOOST
 
     # Freshness: a bounded boost from the age of a volatile fact (see RECENCY_BOOST), plus a
-    # gentle discount when a volatile fact is past its review date (`check first`).
+    # gentle discount when a volatile fact is past its review date (`check first`) or has
+    # decayed confidence (combined via min so an overdue fact is not double-penalized).
     freshness: dict[str, float] | None = {} if explain else None
     overdue_factors: dict[str, float] | None = {} if explain else None
     for fact_id, cand in pool.items():
@@ -2166,15 +2196,37 @@ def recall(
         if freshness is not None:
             freshness[fact_id] = factor
         scores[fact_id] *= factor
-        if (
-            resolved_as_of is None
-            and eff_row["kind"] == "volatile"
-            and eff_row["review_after"] is not None
-            and eff_row["review_after"] < time_param
-        ):
+        overdue_factor = 1.0
+        conf_factor = 1.0
+        if resolved_as_of is None:
+            if (
+                eff_row["kind"] == "volatile"
+                and eff_row["review_after"] is not None
+                and eff_row["review_after"] < time_param
+            ):
+                overdue_factor = OVERDUE_FACTOR
+            eff_keys = set(eff_row.keys())
+            eff_cat = (
+                str(eff_row["category"])
+                if "category" in eff_keys and eff_row["category"]
+                else "fact"
+            )
+            eff_pinned = bool(eff_row["pinned"]) if "pinned" in eff_keys else False
+            if (
+                eff_cat not in ("rule", "procedure")
+                and not eff_pinned
+                and "confidence" in eff_keys
+                and eff_row["confidence"] is not None
+            ):
+                conf_val = float(eff_row["confidence"])
+                conf_factor = CONFIDENCE_MIN_FACTOR + (1.0 - CONFIDENCE_MIN_FACTOR) * max(
+                    0.0, min(1.0, conf_val)
+                )
+        effective_factor = min(overdue_factor, conf_factor)
+        if effective_factor < 1.0:
             if overdue_factors is not None:
-                overdue_factors[fact_id] = OVERDUE_FACTOR
-            scores[fact_id] *= OVERDUE_FACTOR
+                overdue_factors[fact_id] = effective_factor
+            scores[fact_id] *= effective_factor
 
     # Usage: a bounded boost for what was recalled often and recently (see USAGE_BOOST). Not
     # for a look into the past, where today's usage says nothing, and not for a fact whose
@@ -2257,7 +2309,7 @@ def recall(
                 )
     moved: set[str] = set()
     if doubted:
-        ordered, moved = _newer_of_a_pair_first(ctx, ordered, pool, doubted)
+        ordered, moved = _newer_of_a_pair_first(ctx, ordered, pool, doubted, reference=reference)
     ordered = ordered[:limit]
     for fact_id in ordered:
         pool[fact_id].score = scores[fact_id]
@@ -2356,17 +2408,20 @@ def recall(
 
 
 def _newer_of_a_pair_first(
-    ctx: Context, ordered: list[str], pool: Mapping[str, _Candidate], doubted: set[str]
+    ctx: Context,
+    ordered: list[str],
+    pool: Mapping[str, _Candidate],
+    doubted: set[str],
+    *,
+    reference: datetime | None = None,
 ) -> tuple[list[str], set[str]]:
-    """`ordered` with the newer fact of each open conflict pair ahead of the older one.
+    """`ordered` with the higher-CRT (or newer on near-tie) fact of each open pair first.
 
-    Also returns the exact set of newer fact ids that actually moved during the swap loop.
-    Applies to a pair whose two facts are both among the results. Which of the two is true
-    is exactly what is in doubt, and the newer one is the likelier correction; a score that
-    puts the older first (a slightly closer meaning, a word more in common) says nothing
-    about that. The newer fact moves to just before the older one; nothing else changes
-    place, and both keep their `possible conflict` status. Facts written at the same moment
-    keep their order.
+    Also returns the exact set of preferred fact ids that actually moved during the swap loop.
+    Applies to a pair whose two facts are both among the results. Uses deterministic CRT
+    (`0.30*recency + 0.45*evidence + 0.25*trust`): if `|crt_a - crt_b| >= CRT_TAU`, the
+    higher-CRT fact leads; on a near-tie (`< CRT_TAU`), falls back to newer `valid_from` first.
+    Both facts stay in the results with `possible conflict`.
     """
     shown = [fact_id for fact_id in ordered if fact_id in doubted]
     if len(shown) < 2:
@@ -2380,8 +2435,34 @@ def _newer_of_a_pair_first(
             {"ids": json.dumps(shown)},
         )
     ]
+    ref = reference if reference is not None else timeutil.now()
+    trust_cache: dict[tuple[int, str, str], float] = {}
+
+    def _crt(fid: str) -> float:
+        cand = pool[fid]
+        row = cand.row
+        keys = set(row.keys())
+        agent = str(row["agent"]) if "agent" in keys and row["agent"] else ""
+        category = str(row["category"]) if "category" in keys and row["category"] else "fact"
+        evidence = str(row["evidence"]) if "evidence" in keys and row["evidence"] else "unverified"
+        cache_key = (id(cand.conn), agent, category)
+        tr = trust_cache.get(cache_key)
+        if tr is None:
+            tr = trust.load_trust(cand.conn, agent, category)
+            trust_cache[cache_key] = tr
+        try:
+            written = timeutil.parse(str(row["valid_from"]))
+            age_days = max(0.0, (ref - written).total_seconds() / 86400.0)
+        except ValidationError:
+            age_days = 0.0
+        return trust.crt_score(evidence=evidence, trust=tr, age_days=age_days)
+
     newer_older: list[tuple[str, str]] = []
     for a, b in pairs:
+        crt_a, crt_b = _crt(a), _crt(b)
+        if abs(crt_a - crt_b) >= trust.CRT_TAU:
+            newer_older.append((a, b) if crt_a > crt_b else (b, a))
+            continue
         written_a, written_b = str(pool[a].row["valid_from"]), str(pool[b].row["valid_from"])
         if written_a != written_b:  # ISO timestamps compare as text
             newer_older.append((a, b) if written_a > written_b else (b, a))
@@ -2829,6 +2910,104 @@ def _lexical_rows(
     return found
 
 
+_VARIANT_CODE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])"
+    r"([A-Za-z]{2,20})"
+    r"(?:(?:[-_][A-Za-z0-9]+)*[-_][A-Za-z0-9]*\d[A-Za-z0-9]*|\d+[A-Za-z0-9]*)"
+    r"(?![A-Za-z0-9_-]|(?:\.[A-Za-z0-9]))"
+)
+_VARIANT_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_IGNORED_VARIANT_STEMS = STOPWORDS | frozenset(
+    {
+        "rp",
+        "idr",
+        "usd",
+        "sgd",
+        "myr",
+        "eur",
+        "gbp",
+        "jpy",
+        "rm",
+        "aud",
+        "cad",
+        "chf",
+        "cny",
+        "hkd",
+        "krw",
+        "thb",
+        "vnd",
+        "php",
+        "jan",
+        "januari",
+        "january",
+        "feb",
+        "februari",
+        "february",
+        "mar",
+        "maret",
+        "march",
+        "apr",
+        "april",
+        "mei",
+        "may",
+        "jun",
+        "juni",
+        "june",
+        "jul",
+        "juli",
+        "july",
+        "agu",
+        "agust",
+        "agustus",
+        "aug",
+        "august",
+        "sep",
+        "sept",
+        "september",
+        "okt",
+        "oktober",
+        "oct",
+        "october",
+        "nov",
+        "november",
+        "des",
+        "desember",
+        "dec",
+        "december",
+    }
+)
+
+
+def _extract_variant_codes(text: str) -> dict[str, set[str]]:
+    """Map normalized alpha stem -> full alphanumeric code tokens (e.g. `SKU-B101` -> `sku`).
+
+    Ignores currency amounts (`rp18000`), units (`15kg`, `30d`, `24h`, `100ml`, `10rb`, `50k`),
+    ISO dates (`2026-01`), single-letter versions (`v1`/`v2`), month markers, and URLs.
+    """
+    cleaned = _VARIANT_URL_RE.sub(" ", text or "")
+    codes: dict[str, set[str]] = {}
+    for match in _VARIANT_CODE_RE.finditer(cleaned):
+        raw = match.group(0)
+        if len(raw) > 32:
+            continue
+        stem = match.group(1).casefold()
+        if stem in _IGNORED_VARIANT_STEMS:
+            continue
+        codes.setdefault(stem, set()).add(raw.casefold())
+    return codes
+
+
+def _variant_codes_disjoint(
+    codes_a: Mapping[str, set[str]], codes_b: Mapping[str, set[str]]
+) -> bool:
+    """True when two texts share a variant stem with disjoint code sets (distinct SKUs/items)."""
+    for stem, values_a in codes_a.items():
+        values_b = codes_b.get(stem)
+        if values_b and values_a.isdisjoint(values_b):
+            return True
+    return False
+
+
 def _words_and_figures(
     text: str, resource_ids: set[str], exclude: frozenset[str]
 ) -> tuple[set[str], set[str]]:
@@ -2864,6 +3043,7 @@ def similar_facts(
     linked_ids: Sequence[str] = (),
     query_vec: Sequence[float] | None = None,
     kind: str = "volatile",
+    slot: str | None = None,
     limit: int = 3,
 ) -> list[FactHit]:
     """Valid visible facts that share an entity (or strong semantic meaning) and overlap in topic.
@@ -2942,6 +3122,7 @@ def similar_facts(
         skip_linked=skip_linked,
         exclude_id=exclude_id,
         kind=kind,
+        slot=slot,
         limit=limit,
         lexical_fallback=not wanted,
     )
@@ -2958,6 +3139,7 @@ def similar_facts_after_seq(
     linked_ids: Sequence[str] = (),
     query_vec: Sequence[float] | None = None,
     kind: str = "volatile",
+    slot: str | None = None,
     limit: int = 3,
 ) -> list[FactHit]:
     """Like `similar_facts`, but restricted to facts written since a snapshot watermark.
@@ -3019,6 +3201,7 @@ def similar_facts_after_seq(
         skip_linked=skip_linked,
         exclude_id=exclude_id,
         kind=kind,
+        slot=slot,
         limit=limit,
         lexical_fallback=not wanted,
     )
@@ -3039,22 +3222,30 @@ def _score_similar_candidates(
     skip_linked: set[str],
     exclude_id: str | None,
     kind: str,
+    slot: str | None = None,
     limit: int,
     lexical_fallback: bool = False,
 ) -> list[FactHit]:
     """The filtering/scoring predicate shared by `similar_facts` and the delta check.
 
     Scores each candidate against the new statement, applies the same guards (generic
-    entities, resource ids, dated snapshots) and returns the top `limit` as `FactHit`.
+    entities, resource ids, dated snapshots, variant/SKU codes) and returns the top `limit`.
     With `lexical_fallback` (the new fact names no entity), a candidate that shares none and
     is not close in meaning is still accepted when it is the same statement with a changed
     figure (`_same_statement_new_figure`).
     """
     new_profile = _words_and_figures(text, new_res_ids, generic_words) if lexical_fallback else None
+    new_codes = _extract_variant_codes(text)
     scored: list[tuple[float, float, int, int, str, sqlite3.Connection, sqlite3.Row]] = []
     for fid, (conn, row) in candidates.items():
         if fid == exclude_id or fid in skip_linked:
             continue
+        row_keys = set(row.keys())
+        same_slot = bool(slot and "slot" in row_keys and row["slot"] == slot)
+        if not same_slot and new_codes:
+            cand_codes = _extract_variant_codes(str(row["text"]))
+            if _variant_codes_disjoint(new_codes, cand_codes):
+                continue
         row_entities = {e.casefold().strip() for e in _json_list(row["entities"]) if e.strip()}
         shared_ents = wanted & row_entities
         sem_sim = sem_map.get(fid, 0.0)

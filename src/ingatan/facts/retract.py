@@ -33,6 +33,7 @@ from ingatan.facts._util import (
 from ingatan.facts.change import MAX_REASON_CHARS
 from ingatan.facts.create import insert_proposal, same_text_rows
 from ingatan.scope import Context, find_fact
+from ingatan.search.trust import snapshot_and_apply_trust
 
 __all__ = ["RetractResult", "apply_retraction", "retract"]
 
@@ -170,6 +171,17 @@ def apply_retraction(
     after.update(derived.fields)
     if proposal_id is not None:
         after["proposal_id"] = proposal_id
+    row_keys = set(row.keys())
+    category = str(row["category"]) if "category" in row_keys and row["category"] else "fact"
+    trust_before = snapshot_and_apply_trust(conn, str(row["agent"]), category, positive=False)
+    before: dict[str, Any] = {
+        "valid_to": row["valid_to"],
+        "retracted_at": None,
+        "retract_reason": None,
+        "pending_proposal": mark,
+    }
+    if trust_before is not None:
+        before["agent_trust"] = trust_before
     return audit.write(
         conn,
         agent=ctx.scope.agent,
@@ -178,12 +190,7 @@ def apply_retraction(
         fact_id=fact_id,
         tier=str(row["tier"]),
         owner=str(row["agent"]),
-        before={
-            "valid_to": row["valid_to"],
-            "retracted_at": None,
-            "retract_reason": None,
-            "pending_proposal": mark,
-        },
+        before=before,
         after=after,
     )
 

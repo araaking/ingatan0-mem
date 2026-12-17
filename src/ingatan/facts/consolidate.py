@@ -20,8 +20,20 @@ from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts._util import loads_list, now_iso
 from ingatan.scope import Context
-from ingatan.search import is_valid_sql
+from ingatan.search import (
+    CONFIDENCE_CHECK_FIRST,
+    entity_counts,
+    is_valid_sql,
+    open_conflict_ids,
+)
+from ingatan.search.core import (
+    GENERIC_ENTITY_FREQ_RATIO,
+    GENERIC_ENTITY_MIN_FACTS,
+    _extract_variant_codes,  # pyright: ignore[reportPrivateUsage]
+    _variant_codes_disjoint,  # pyright: ignore[reportPrivateUsage]
+)
 from ingatan.search.feedback import misleading_fact_ids
+from ingatan.search.stopwords import extract_content_tokens
 
 __all__ = [
     "DEFAULT_CONSOLIDATE_BUDGET",
@@ -51,6 +63,12 @@ GROUP_MIN_FACTS = 3
 MAX_ABANDONED_HOLDS = 3
 MAX_CARRY_GROUPS = 50
 MAX_DISPLAY_IDS = 10
+MAX_DECAY_PER_PASS = 200
+FOLD_MIN_JACCARD = 0.40
+FOLD_MAX_CHARS = 600
+FOLD_MAX_CLUSTER = 6
+FOLD_MIN_CLUSTER = 3
+_EVIDENCE_RANK = {"user_confirmed": 2, "tool_verified": 1, "unverified": 0}
 
 
 @dataclass(frozen=True)
@@ -311,6 +329,17 @@ def _collect_work_items(
             reasons.append("source changed")
         if fid in misleading:
             reasons.append("misleading feedback")
+        keys = set(row.keys())
+        cat = str(row["category"]) if "category" in keys and row["category"] else "fact"
+        is_pinned = bool(row["pinned"]) if "pinned" in keys else False
+        if (
+            "confidence" in keys
+            and row["confidence"] is not None
+            and float(row["confidence"]) < CONFIDENCE_CHECK_FIRST
+            and cat not in ("rule", "procedure")
+            and not is_pinned
+        ):
+            reasons.append("low confidence, idle")
         if reasons:
             check_first.append(
                 CheckFirstWorkItem(
@@ -829,73 +858,119 @@ def finish_pass(ctx: Context, pass_id: int) -> FinishPassResult:
 
 
 def apply_decay(ctx: Context) -> int:
-    """Decay `facts.confidence` x0.85 for idle, non-rule facts (G9, eling).
+    """Decay `facts.confidence` x0.85 for idle, non-rule facts across business & global DBs.
 
-    A fact is idle when it was not recalled for 30+ days
-    (`COALESCE(last_used, created_at)`). Rules/procedures/pinned facts
-    are never decayed. Only facts visible to `ctx` are touched and each
-    update is written to the audit log. Returns the number of rows updated.
-    Fail-open when the `confidence` column is absent (pre-0020 open).
+    A fact is idle when it was not accessed for 30+ days
+    (`COALESCE(last_accessed_at, last_used, created_at)`). Rules, procedures, and pinned
+    facts are never decayed. Only facts visible to `ctx` are touched and each update is
+    written to the audit log with `op="decay"`. Bounded to `MAX_DECAY_PER_PASS` per pass.
+    Fail-open when `confidence` or `last_accessed_at` columns are absent (pre-0020 open).
     """
     if ctx.scope.read_only:
         return 0
     now = now_iso()
+    updated = 0
     try:
-        with transaction(ctx.business):
-            rows = ctx.business.execute(
-                "SELECT id, tier, agent, confidence, review_after, pending_proposal "
-                "FROM facts "
-                "WHERE confidence > 0.35 "
-                "AND category NOT IN ('rule', 'procedure') "
-                "AND pinned = 0 "
-                "AND superseded_by IS NULL AND valid_to IS NULL AND retracted_at IS NULL "
-                f"AND {ctx.visible_sql(ctx.business)} "
-                "AND julianday(:now) - julianday(COALESCE(last_used, created_at)) >= 30",
-                {"now": now, **ctx.params},
-            ).fetchall()
-            if not rows:
-                return 0
-            for row in rows:
-                old_conf = float(row["confidence"])
-                new_conf = old_conf * 0.85
-                ctx.business.execute(
-                    "UPDATE facts SET confidence = ? WHERE id = ?",
-                    (new_conf, row["id"]),
-                )
-                audit.write(
-                    ctx.business,
-                    agent=ctx.scope.agent,
-                    **audit.pass_kwargs(ctx),
-                    op="confirm",
-                    fact_id=str(row["id"]),
-                    tier=str(row["tier"]),
-                    owner=str(row["agent"]),
-                    before={
-                        "review_after": row["review_after"],
-                        "pending_proposal": row["pending_proposal"],
-                        "confidence": old_conf,
-                    },
-                    after={
-                        "review_after": row["review_after"],
-                        "pending_proposal": row["pending_proposal"],
-                        "confidence": new_conf,
-                        "reason": "sleep decay: idle 30+ days",
-                        "resolved_conflicts": [],
-                    },
-                )
-            return len(rows)
-    except Exception:
+        with transaction(ctx.business), transaction(ctx.glob):
+            for conn in ctx.connections():
+                remaining = MAX_DECAY_PER_PASS - updated
+                if remaining <= 0:
+                    break
+                rows = _select_decay_candidates(ctx, conn, now, remaining)
+                for row in rows:
+                    old_conf = float(row["confidence"])
+                    new_conf = old_conf * 0.85
+                    conn.execute(
+                        "UPDATE facts SET confidence = ? WHERE id = ?",
+                        (new_conf, row["id"]),
+                    )
+                    audit.write(
+                        conn,
+                        agent=ctx.scope.agent,
+                        **audit.pass_kwargs(ctx),
+                        op="decay",
+                        fact_id=str(row["id"]),
+                        tier=str(row["tier"]),
+                        owner=str(row["agent"]),
+                        before={"confidence": old_conf},
+                        after={"confidence": new_conf, "idle_days": 30},
+                    )
+                    updated += 1
+            return updated
+    except sqlite3.OperationalError:
         return 0
 
 
-def fold_day_notes(ctx: Context, date: str) -> int:
-    """Fold same-day episodic facts sharing an entity into one summary (G9).
+def _select_decay_candidates(
+    ctx: Context, conn: sqlite3.Connection, now: str, limit: int
+) -> list[sqlite3.Row]:
+    base_sql = (
+        "SELECT id, tier, agent, confidence FROM facts "
+        "WHERE confidence > 0.35 "
+        "AND category NOT IN ('rule', 'procedure') "
+        "AND pinned = 0 "
+        "AND superseded_by IS NULL AND valid_to IS NULL AND retracted_at IS NULL "
+        f"AND {ctx.visible_sql(conn)} "
+    )
+    params: dict[str, Any] = {"now": now, "limit": limit, **ctx.params}
+    try:
+        return conn.execute(
+            base_sql + "AND julianday(:now) - julianday("
+            "COALESCE(last_accessed_at, last_used, created_at)) >= 30 "
+            "ORDER BY seq ASC LIMIT :limit",
+            params,
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "last_accessed_at" not in msg:
+            return []
+        try:
+            return conn.execute(
+                base_sql + "AND julianday(:now) - julianday(COALESCE(last_used, created_at)) >= 30 "
+                "ORDER BY seq ASC LIMIT :limit",
+                params,
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
 
-    Mutates via the public `remember`/`supersede` so every write is
-    logged and undoable. Groups strictly within the same tier and owner so
-    private agent facts never leak into shared business summaries or across
-    agents. Groups with <3 facts are untouched. Returns the number of groups
-    folded. Pinned/rule/procedure are never folded.
+
+def _split_fold_chunks(items: list[sqlite3.Row]) -> list[list[sqlite3.Row]]:
+    """Split a cluster into chunks of `FOLD_MIN_CLUSTER..FOLD_MAX_CLUSTER` without 1-2 orphans."""
+    n = len(items)
+    if n < FOLD_MIN_CLUSTER:
+        return []
+    chunks: list[list[sqlite3.Row]] = []
+    idx = 0
+    while n - idx > FOLD_MAX_CLUSTER:
+        rem = n - idx
+        take = (
+            FOLD_MAX_CLUSTER
+            if rem - FOLD_MAX_CLUSTER >= FOLD_MIN_CLUSTER
+            else rem - FOLD_MIN_CLUSTER
+        )
+        chunks.append(items[idx : idx + take])
+        idx += take
+    chunks.append(items[idx:])
+    return chunks
+
+
+@dataclass
+class _FoldCluster:
+    members: list[sqlite3.Row]
+    shared_ents: set[str]
+    tokens: set[str]
+    member_codes: list[dict[str, set[str]]]
+
+
+def fold_day_notes(ctx: Context, date: str) -> int:
+    """Losslessly fold same-day volatile episodic facts into topic-coherent summaries (G9).
+
+    Excludes open-conflict facts, facts with slots, and facts lacking a non-generic entity.
+    Within each `(tier, owner)`, greedily clusters facts sharing >= 1 specific entity,
+    content-token Jaccard >= `FOLD_MIN_JACCARD`, and no conflicting SKU/variant codes.
+    Splits large clusters into 3..6 item chunks, joins unique snippets losslessly (skipping
+    any chunk exceeding `FOLD_MAX_CHARS` rather than truncating), inherits best evidence
+    and max confidence, and supersedes each member.
     """
     from ingatan.facts.change import supersede as _supersede
     from ingatan.facts.create import remember as _remember
@@ -905,54 +980,144 @@ def fold_day_notes(ctx: Context, date: str) -> int:
     now = now_iso()
     try:
         rows = ctx.business.execute(
-            "SELECT id, text, entities, tier, agent, category FROM facts "
+            "SELECT * FROM facts "
             f"WHERE substr(valid_from, 1, 10) = :date AND {is_valid_sql()} "
             f"AND {ctx.visible_sql(ctx.business)} "
-            "AND category = 'fact' AND pinned = 0 "
+            "AND category = 'fact' AND kind = 'volatile' AND pinned = 0 AND slot IS NULL "
             "ORDER BY seq ASC LIMIT 200",
             {"date": date, "now": now, **ctx.params},
         ).fetchall()
     except Exception:
         return 0
-    # Group strictly by (tier, owner_if_agent, first entity); entity-free facts group by day.
-    groups: dict[tuple[str, str, str], list[dict[str, str]]] = {}
-    for row in rows:
-        tier = str(row["tier"])
-        owner = str(row["agent"]) if tier == "agent" else ""
-        ents = loads_list(str(row["entities"]))
-        key = ents[0].casefold() if ents else f"__day_{date}"
-        groups.setdefault((tier, owner, key), []).append(
-            {"id": str(row["id"]), "text": str(row["text"]), "tier": tier}
+    if not rows:
+        return 0
+
+    doubted = open_conflict_ids(ctx)
+    total_valid = sum(
+        int(
+            conn.execute(
+                f"SELECT count(*) FROM facts WHERE {is_valid_sql()} AND {ctx.visible_sql(conn)}",
+                {"now": now, **ctx.params},
+            ).fetchone()[0]
         )
-    folded = 0
-    for (tier, _owner, key), members in groups.items():
-        if len(members) < 3 or len(members) > 20:
+        for conn in ctx.connections()
+    )
+    generic = {ctx.scope.business.casefold(), ctx.scope.agent.casefold()}
+    if total_valid >= GENERIC_ENTITY_MIN_FACTS:
+        counts = entity_counts(ctx, now)
+        cutoff = total_valid * GENERIC_ENTITY_FREQ_RATIO
+        generic |= {name for name, (_disp, freq) in counts.items() if freq >= cutoff}
+
+    display_by_cf: dict[str, str] = {}
+    by_bucket: dict[
+        tuple[str, str], list[tuple[sqlite3.Row, set[str], set[str], dict[str, set[str]]]]
+    ] = {}
+    for row in rows:
+        fid = str(row["id"])
+        if fid in doubted:
             continue
+        tier = str(row["tier"])
         if tier not in ("agent", "business"):
             continue
         if tier != "agent" and ctx.scope.require_approval:
             continue
-        first_lines = " ".join(m["text"][:80] for m in members[:3])
-        summary = f"Ringkasan {len(members)} catatan {date} ({key}): {first_lines}"
-        try:
-            result = _remember(
-                ctx,
-                summary,
-                keywords=["ringkasan"],
-                entities=[key] if not key.startswith("__") else [],
-                tier=tier,
-                category="fact",
-                derived_from=[m["id"] for m in members],
-                check_conflicts=False,
-            )
-        except Exception:
+        raw_ents = [e.strip() for e in loads_list(str(row["entities"])) if e.strip()]
+        spec_ents = {e.casefold() for e in raw_ents} - generic
+        if not spec_ents:
             continue
-        if result.fact_id is None:
-            continue
-        for member in members:
-            try:
-                _supersede(ctx, member["id"], result.fact_id)
-            except Exception:
-                continue
-        folded += 1
+        for ent in raw_ents:
+            cf = ent.casefold()
+            if cf in spec_ents:
+                display_by_cf.setdefault(cf, ent)
+        owner = str(row["agent"]) if tier == "agent" else ""
+        tokens = extract_content_tokens(str(row["text"]))
+        codes = _extract_variant_codes(str(row["text"]))
+        by_bucket.setdefault((tier, owner), []).append((row, spec_ents, tokens, codes))
+
+    folded = 0
+    for (tier, _owner), entries in by_bucket.items():
+        clusters: list[_FoldCluster] = []
+        for row, spec_ents, tokens, codes in entries:
+            placed = False
+            for cluster in clusters:
+                if not (spec_ents & cluster.shared_ents):
+                    continue
+                union_len = len(tokens | cluster.tokens)
+                jaccard = (len(tokens & cluster.tokens) / union_len) if union_len else 0.0
+                if jaccard < FOLD_MIN_JACCARD:
+                    continue
+                if codes and any(
+                    _variant_codes_disjoint(codes, existing_codes)
+                    for existing_codes in cluster.member_codes
+                    if existing_codes
+                ):
+                    continue
+                cluster.members.append(row)
+                cluster.shared_ents &= spec_ents
+                cluster.tokens |= tokens
+                cluster.member_codes.append(codes)
+                placed = True
+                break
+            if not placed:
+                clusters.append(_FoldCluster([row], set(spec_ents), set(tokens), [codes]))
+
+        for cluster in clusters:
+            entity_list = [display_by_cf[cf] for cf in sorted(cluster.shared_ents)]
+            entity_display = ", ".join(entity_list)
+            for sub in _split_fold_chunks(cluster.members):
+                unique_snippets = list(
+                    dict.fromkeys(str(m["text"]).strip() for m in sub if str(m["text"]).strip())
+                )
+                if not unique_snippets:
+                    continue
+                joined = " ; ".join(unique_snippets)
+                summary = f"[{date} | {entity_display} ({len(sub)} notes)] {joined}"
+                if len(summary) > FOLD_MAX_CHARS:
+                    continue
+                try:
+                    result = _remember(
+                        ctx,
+                        summary,
+                        keywords=["ringkasan", *sorted(cluster.shared_ents)],
+                        entities=entity_list,
+                        tier=tier,
+                        category="fact",
+                        basis="inferred",
+                        derived_from=[str(m["id"]) for m in sub],
+                        check_conflicts=False,
+                        dedup=False,
+                    )
+                except Exception:
+                    continue
+                if result.fact_id is None:
+                    continue
+                best_evidence = max(
+                    (
+                        str(m["evidence"])
+                        if "evidence" in set(m.keys()) and m["evidence"]
+                        else "unverified"
+                        for m in sub
+                    ),
+                    key=lambda ev: _EVIDENCE_RANK.get(ev, 0),
+                )
+                max_conf = max(
+                    float(m["confidence"])
+                    if "confidence" in set(m.keys()) and m["confidence"] is not None
+                    else 1.0
+                    for m in sub
+                )
+                try:
+                    with transaction(ctx.business):
+                        ctx.business.execute(
+                            "UPDATE facts SET evidence = ?, confidence = ? WHERE id = ?",
+                            (best_evidence, max_conf, result.fact_id),
+                        )
+                except sqlite3.OperationalError:
+                    pass
+                for member in sub:
+                    try:
+                        _supersede(ctx, str(member["id"]), result.fact_id)
+                    except Exception:
+                        continue
+                folded += 1
     return folded

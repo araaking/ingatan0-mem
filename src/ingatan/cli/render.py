@@ -87,6 +87,8 @@ def _summary(entry: LogEntry) -> str:
         return one_line(f"unlinked from {after['dst_id']}{suffix}")
     if entry.op == "pin":
         return "pinned" if after.get("pinned") else "unpinned"
+    if entry.op == "decay" and "confidence" in after:
+        return one_line(f"confidence {before.get('confidence')} -> {after.get('confidence')}")
     if entry.op == "conflict":
         others = ", ".join(str(other) for other in after.get("conflicts_with") or [])
         return one_line(f"possible conflict with {others} (found once the vector arrived)")

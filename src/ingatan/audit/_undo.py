@@ -494,6 +494,39 @@ def _undo_queued_supersede(
     )
 
 
+def _restore_agent_trust(conn: sqlite3.Connection, trust_before: Any) -> bool:
+    """Restore `agent_trust` from a pre-mutation snapshot (plain SQL, fail-open on pre-0019)."""
+    if not isinstance(trust_before, dict):
+        return False
+    agent = trust_before.get("agent")
+    category = trust_before.get("category")
+    if not agent or not category:
+        return False
+    try:
+        if not trust_before.get("existed"):
+            conn.execute(
+                "DELETE FROM agent_trust WHERE agent = ? AND category = ?",
+                (str(agent), str(category)),
+            )
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO agent_trust "
+                "(agent, category, score, verified, failures, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    str(agent),
+                    str(category),
+                    float(trust_before["score"]),
+                    int(trust_before["verified"]),
+                    int(trust_before["failures"]),
+                    str(trust_before["updated_at"]),
+                ),
+            )
+    except sqlite3.OperationalError:
+        return False
+    return True
+
+
 def _undo_confirm(
     ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -546,6 +579,11 @@ def _undo_confirm(
             "UPDATE facts SET sources_changed_at = ? WHERE id = ?",
             (before["sources_changed_at"], row["id"]),
         )
+    if "last_accessed_at" in before:
+        conn.execute(
+            "UPDATE facts SET last_accessed_at = ? WHERE id = ?",
+            (before["last_accessed_at"], row["id"]),
+        )
     undo_before: dict[str, Any] = {
         "review_after": row["review_after"],
         "pending_proposal": row["pending_proposal"],
@@ -554,6 +592,11 @@ def _undo_confirm(
         "review_after": before.get("review_after"),
         "pending_proposal": pending_mark,
     }
+    if "last_accessed_at" in before:
+        undo_before["last_accessed_at"] = (
+            row["last_accessed_at"] if "last_accessed_at" in set(row.keys()) else None
+        )
+        undo_after["last_accessed_at"] = before["last_accessed_at"]
     for key in restore:
         value: Any = before[key]
         if key == "pinned":
@@ -567,6 +610,8 @@ def _undo_confirm(
         conn.execute(f"UPDATE facts SET {key} = ? WHERE id = ?", (stored, row["id"]))
         undo_before[key] = after.get(key)
         undo_after[key] = value
+    if _restore_agent_trust(conn, before.get("agent_trust")):
+        undo_after["agent_trust_restored"] = True
     undo_after["reopened_conflicts"] = _reopen_pairs(
         ctx, after.get("resolved_conflicts"), "confirm"
     )
@@ -711,6 +756,7 @@ def _undo_retract(
     )
     reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "retract")
     cleared_derived = _clear_derived_marks(ctx, str(row["id"]), after, after.get("retracted_at"))
+    trust_restored = _restore_agent_trust(conn, before.get("agent_trust"))
     undo_before: dict[str, Any] = {
         "valid_to": row["valid_to"],
         "retracted_at": row["retracted_at"],
@@ -722,6 +768,8 @@ def _undo_retract(
         "retract_reason": None,
         "reopened_conflicts": reopened,
     }
+    if trust_restored:
+        undo_after["agent_trust_restored"] = True
     if cleared_derived:
         undo_after["cleared_derived"] = cleared_derived
     if proposal_id:
@@ -735,16 +783,51 @@ def _undo_retract(
 def _undo_rate(
     ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    del ctx
     fb_id = after.get("feedback_id")
     if fb_id is None:
         raise ValidationError(f"Log entry {entry.id} has no feedback_id to remove.")
     cur = conn.execute("DELETE FROM fact_feedback WHERE id = ?", (int(fb_id),))
     if cur.rowcount == 0:
         raise ValidationError(f"Feedback #{fb_id} is already gone, so it cannot be undone.")
+    undo_after: dict[str, Any] = {"removed_feedback_id": int(fb_id)}
+    if _restore_agent_trust(conn, before.get("agent_trust")):
+        undo_after["agent_trust_restored"] = True
     return (
         {"feedback_id": int(fb_id), "outcome": after.get("outcome")},
-        {"removed_feedback_id": int(fb_id)},
+        undo_after,
     )
+
+
+def _undo_decay(
+    ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    del ctx
+    assert entry.fact_id is not None
+    row = _fact(conn, entry.fact_id)
+    now = timeutil.iso(timeutil.now())
+    if (
+        row["retracted_at"] is not None
+        or row["superseded_by"] is not None
+        or (row["valid_to"] is not None and row["valid_to"] <= now)
+    ):
+        raise ValidationError(f"Fact {row['id']} is already closed, so the decay cannot be undone.")
+    old_conf = before.get("confidence")
+    expected_conf = after.get("confidence")
+    if (
+        isinstance(old_conf, bool)
+        or not isinstance(old_conf, (int, float))
+        or isinstance(expected_conf, bool)
+        or not isinstance(expected_conf, (int, float))
+    ):
+        raise ValidationError(f"Log entry {entry.id} has incomplete decay details.")
+    cur_conf = float(row["confidence"])
+    if not math.isclose(cur_conf, float(expected_conf), rel_tol=1e-9, abs_tol=1e-12):
+        raise ValidationError(
+            f"Fact {row['id']} changed since entry {entry.id}, so the decay cannot be undone."
+        )
+    conn.execute("UPDATE facts SET confidence = ? WHERE id = ?", (float(old_conf), row["id"]))
+    return ({"confidence": cur_conf}, {"confidence": float(old_conf)})
 
 
 _HANDLERS: dict[str, Handler] = {
@@ -758,4 +841,5 @@ _HANDLERS: dict[str, Handler] = {
     "pin": _undo_pin,
     "retract": _undo_retract,
     "rate": _undo_rate,
+    "decay": _undo_decay,
 }

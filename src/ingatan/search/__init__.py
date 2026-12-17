@@ -17,6 +17,7 @@ from ingatan.search.assemble import (
 )
 from ingatan.search.core import (
     CATEGORIES,
+    CONFIDENCE_CHECK_FIRST,
     FactHit,
     NoteHit,
     RecallExplain,
@@ -44,6 +45,7 @@ from ingatan.search.entities import find_entity_drift_hints, normalize_entity
 
 __all__ = [
     "CATEGORIES",
+    "CONFIDENCE_CHECK_FIRST",
     "AssembledRecall",
     "FactHit",
     "NoteHit",

@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 
 from ingatan import episodes, proposals, timeutil
 from ingatan.scope import DEFAULT_EPISODE_SHARE, Context
-from ingatan.search import is_valid_sql, open_conflict_ids
+from ingatan.search import CONFIDENCE_CHECK_FIRST, is_valid_sql, open_conflict_ids
 
 __all__ = ["budget_for_chars", "build", "estimate_tokens", "has_hidden_facts"]
 
@@ -159,7 +159,17 @@ def _facts(
             sources_changed = (
                 "sources_changed_at" in tuple(row.keys()) and row["sources_changed_at"] is not None
             )
-            needs_check = overdue or has_pending or sources_changed
+            keys = tuple(row.keys())
+            cat = str(row["category"]) if "category" in keys and row["category"] else "fact"
+            is_pinned = bool(row["pinned"]) if "pinned" in keys else False
+            low_confidence = (
+                "confidence" in keys
+                and row["confidence"] is not None
+                and float(row["confidence"]) < CONFIDENCE_CHECK_FIRST
+                and cat not in ("rule", "procedure")
+                and not is_pinned
+            )
+            needs_check = overdue or has_pending or sources_changed or low_confidence
             tags: list[str] = []
             if overdue:
                 tags.append(f"review was due {row['review_after'][:10]}")
@@ -167,6 +177,8 @@ def _facts(
                 tags.append("a change is waiting for the user's approval")
             if sources_changed:
                 tags.append("a fact this was derived from changed")
+            if low_confidence:
+                tags.append("low confidence, idle")
             if str(row["id"]) in doubted:
                 tags.append("possible conflict")
             target = check if needs_check else tiers[row["tier"]]

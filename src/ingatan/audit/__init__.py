@@ -51,6 +51,7 @@ OPS = frozenset(
         "conflict",
         "retract",
         "rate",
+        "decay",
     }
 )
 
