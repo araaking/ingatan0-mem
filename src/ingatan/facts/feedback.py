@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from ingatan import audit, timeutil
 from ingatan.db import transaction
@@ -10,6 +11,7 @@ from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts._util import clean_text, now_iso
 from ingatan.scope import Context, find_fact
 from ingatan.search.feedback import FEEDBACK_CHECK_FIRST, FeedbackSummary, feedback_for_fact
+from ingatan.search.trust import snapshot_and_apply_trust
 
 __all__ = ["OUTCOMES", "RateResult", "rate"]
 
@@ -52,12 +54,14 @@ def rate(
         # Re-verify under the write lock so a concurrently forgotten fact cannot receive
         # orphan `fact_feedback` rows or an audit entry after `forget` already ran.
         live = conn.execute(
-            f"SELECT tier, agent FROM facts WHERE id = :id AND {ctx.visible_sql(conn)}",
+            f"SELECT tier, agent, category FROM facts WHERE id = :id AND {ctx.visible_sql(conn)}",
             {"id": fact_id, **ctx.params},
         ).fetchone()
         if live is None:
             raise NotFoundError(f"No fact {fact_id}.")
         row = live
+        ref_dt = timeutil.parse(ts)
+        prev_needs_check = False
         if norm_outcome == "misleading":
             # One session is one vote: "check first" needs misleading ratings from two
             # sessions, so an agent repeating it within one session (or, without a session
@@ -69,7 +73,7 @@ def rate(
                 (fact_id, ctx.scope.agent, clean_session or ""),
             ).fetchone()
             if earlier is not None:
-                summary = feedback_for_fact(ctx, fact_id, reference=timeutil.parse(ts))
+                summary = feedback_for_fact(ctx, fact_id, reference=ref_dt)
                 return RateResult(
                     fact_id,
                     int(earlier["id"]),
@@ -78,6 +82,7 @@ def rate(
                     f"{fact_id} was already rated misleading by you in this session; "
                     f"the repeat is not counted (score: {summary.score:+.2f}).",
                 )
+            prev_needs_check = feedback_for_fact(ctx, fact_id, reference=ref_dt).needs_check
         cur = conn.execute(
             "INSERT INTO fact_feedback (fact_id, outcome, reason, agent, session, ts) "
             "VALUES (?, ?, ?, ?, ?, ?)",
@@ -85,6 +90,15 @@ def rate(
         )
         assert cur.lastrowid is not None
         fb_id = int(cur.lastrowid)
+        summary = feedback_for_fact(ctx, fact_id, reference=ref_dt)
+        before_entry: dict[str, Any] | None = None
+        if norm_outcome == "misleading" and not prev_needs_check and summary.needs_check:
+            category = str(row["category"]) if row["category"] else "fact"
+            trust_before = snapshot_and_apply_trust(
+                conn, str(row["agent"]), category, positive=False
+            )
+            if trust_before is not None:
+                before_entry = {"agent_trust": trust_before}
         audit.write(
             conn,
             agent=ctx.scope.agent,
@@ -93,7 +107,7 @@ def rate(
             fact_id=fact_id,
             tier=str(row["tier"]),
             owner=str(row["agent"]),
-            before=None,
+            before=before_entry,
             after={
                 "feedback_id": fb_id,
                 "outcome": norm_outcome,
@@ -102,7 +116,6 @@ def rate(
                 "ts": ts,
             },
         )
-    summary = feedback_for_fact(ctx, fact_id, reference=timeutil.parse(ts))
     extra = (
         " Fact is now marked 'check first' due to negative feedback."
         if summary.score <= FEEDBACK_CHECK_FIRST

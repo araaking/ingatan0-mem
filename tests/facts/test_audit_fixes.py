@@ -28,19 +28,39 @@ def test_fold_day_notes_isolates_agents_tiers_and_handles_approval_mode(
 
     # One business fact + two private agent-a facts + two private agent-b facts sharing entity.
     biz1 = facts.remember(
-        alice, "Pesanan toko-a batch satu selesai.", tier="business", entities=["batch"]
+        alice,
+        "Pesanan toko-a batch satu selesai.",
+        tier="business",
+        entities=["batch"],
+        check_conflicts=False,
     ).fact_id
     priv_a1 = facts.remember(
-        alice, "Catatan pribadi alice satu.", tier="agent", entities=["batch"]
+        alice,
+        "Catatan pribadi alice satu.",
+        tier="agent",
+        entities=["batch"],
+        check_conflicts=False,
     ).fact_id
     priv_a2 = facts.remember(
-        alice, "Catatan pribadi alice dua.", tier="agent", entities=["batch"]
+        alice,
+        "Catatan pribadi alice dua.",
+        tier="agent",
+        entities=["batch"],
+        check_conflicts=False,
     ).fact_id
     priv_b1 = facts.remember(
-        bob, "Rahasia pribadi bob satu.", tier="agent", entities=["batch"]
+        bob,
+        "Rahasia pribadi bob satu.",
+        tier="agent",
+        entities=["batch"],
+        check_conflicts=False,
     ).fact_id
     priv_b2 = facts.remember(
-        bob, "Rahasia pribadi bob dua.", tier="agent", entities=["batch"]
+        bob,
+        "Rahasia pribadi bob dua.",
+        tier="agent",
+        entities=["batch"],
+        check_conflicts=False,
     ).fact_id
     assert all(fid is not None for fid in (biz1, priv_a1, priv_a2, priv_b1, priv_b2))
 
@@ -53,7 +73,13 @@ def test_fold_day_notes_isolates_agents_tiers_and_handles_approval_mode(
     assert all("rahasia" not in str(r["text"]).lower() for r in biz_rows)
 
     # Adding a 3rd private agent-a fact folds ONLY agent-a's private facts into agent tier.
-    facts.remember(alice, "Catatan pribadi alice tiga.", tier="agent", entities=["batch"])
+    facts.remember(
+        alice,
+        "Catatan pribadi alice tiga.",
+        tier="agent",
+        entities=["batch"],
+        check_conflicts=False,
+    )
     assert consolidate.fold_day_notes(alice, today) == 1
     biz_rows_after = alice.business.execute(
         "SELECT id, text, superseded_by FROM facts WHERE tier = 'business'"

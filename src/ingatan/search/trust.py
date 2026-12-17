@@ -11,6 +11,7 @@ until an agent or user resolves it — nothing auto-merges, ever.
 from __future__ import annotations
 
 import sqlite3
+from typing import Any
 
 from ingatan import timeutil
 from ingatan.db import transaction
@@ -22,6 +23,7 @@ __all__ = [
     "crt_score",
     "effective_trust",
     "load_trust",
+    "snapshot_and_apply_trust",
 ]
 
 TRUST_BASELINE = 0.50
@@ -73,25 +75,34 @@ def load_trust(conn: sqlite3.Connection, agent: str, category: str) -> float:
     return effective_trust(raw, age)
 
 
-def apply_outcome(conn: sqlite3.Connection, agent: str, category: str, *, positive: bool) -> None:
-    """Record a verified success / poisoning or failure in `agent_trust`.
+def snapshot_and_apply_trust(
+    conn: sqlite3.Connection, agent: str, category: str, *, positive: bool
+) -> dict[str, Any] | None:
+    """Snapshot `agent_trust` before updating it, returning the snapshot for undo.
 
-    Decays any existing stored score to `now` before applying the update so inactivity
-    never causes a positive outcome to lower effective trust or a failure to raise it.
-    Success: `next = clamp(cur + 0.12*(1-cur))`; failure:
-    `next = clamp(cur - 0.20*cur)`. No-op when the table is absent
-    (pre-0019 database during a rolling upgrade).
+    Uses the caller's active transaction when `conn.in_transaction` is True, otherwise opens
+    one. Returns `None` when `agent_trust` is absent (pre-0019 database).
     """
     now_dt = timeutil.now()
     now = timeutil.iso(now_dt)
     try:
         with transaction(conn):
             row = conn.execute(
-                "SELECT score, updated_at FROM agent_trust WHERE agent = ? AND category = ?",
+                "SELECT score, verified, failures, updated_at "
+                "FROM agent_trust WHERE agent = ? AND category = ?",
                 (agent, category),
             ).fetchone()
             if row is not None:
                 raw = float(row["score"])
+                before: dict[str, Any] = {
+                    "existed": True,
+                    "agent": agent,
+                    "category": category,
+                    "score": raw,
+                    "verified": int(row["verified"]),
+                    "failures": int(row["failures"]),
+                    "updated_at": str(row["updated_at"]),
+                }
                 try:
                     updated = timeutil.parse(str(row["updated_at"]))
                     age = max(0.0, (now_dt - updated).total_seconds() / 86400.0)
@@ -99,6 +110,7 @@ def apply_outcome(conn: sqlite3.Connection, agent: str, category: str, *, positi
                 except Exception:
                     cur = TRUST_BASELINE
             else:
+                before = {"existed": False, "agent": agent, "category": category}
                 cur = TRUST_BASELINE
             if positive:
                 nxt = _clamp(cur + 0.12 * (1.0 - cur))
@@ -120,5 +132,18 @@ def apply_outcome(conn: sqlite3.Connection, agent: str, category: str, *, positi
                     "updated_at = excluded.updated_at",
                     (agent, category, nxt, now),
                 )
+            return before
     except sqlite3.OperationalError:
-        return
+        return None
+
+
+def apply_outcome(conn: sqlite3.Connection, agent: str, category: str, *, positive: bool) -> None:
+    """Record a verified success / poisoning or failure in `agent_trust`.
+
+    Decays any existing stored score to `now` before applying the update so inactivity
+    never causes a positive outcome to lower effective trust or a failure to raise it.
+    Success: `next = clamp(cur + 0.12*(1-cur))`; failure:
+    `next = clamp(cur - 0.20*cur)`. No-op when the table is absent
+    (pre-0019 database during a rolling upgrade).
+    """
+    snapshot_and_apply_trust(conn, agent, category, positive=positive)

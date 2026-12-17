@@ -33,7 +33,7 @@ from ingatan.facts.create import (
 from ingatan.facts.links import pin_cap_message, pinned_in_tier
 from ingatan.scope import Context, find_fact
 from ingatan.search import embed as embed_store
-from ingatan.search.trust import apply_outcome
+from ingatan.search.trust import snapshot_and_apply_trust
 
 __all__ = [
     "MAX_REASON_CHARS",
@@ -535,24 +535,48 @@ def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = Fals
             row["sources_changed_at"] if "sources_changed_at" in row_keys else None
         )
         old_evidence = str(row["evidence"]) if "evidence" in row_keys and row["evidence"] else None
+        old_confidence = (
+            float(row["confidence"])
+            if "confidence" in row_keys and row["confidence"] is not None
+            else None
+        )
+        has_last_accessed = "last_accessed_at" in row_keys
+        old_last_accessed = row["last_accessed_at"] if has_last_accessed else None
+        confirm_now = now_iso()
         new_sources_changed = old_sources_changed if settle_only else None
+        trust_before: dict[str, Any] | None = None
         if settle_only:
             new_mark = row["pending_proposal"]
         else:
             if row["kind"] == "volatile" and row["review_interval_days"]:
                 new_review = next_review(int(row["review_interval_days"]))
-            # G7: a confirm is user verification — set evidence + raise trust.
-            conn.execute(
-                "UPDATE facts SET review_after = ?, pending_proposal = NULL, "
-                "sources_changed_at = NULL, evidence = 'user_confirmed' WHERE id = ?",
-                (new_review, fact_id),
+            # G7: a confirm is user verification — set evidence, reset confidence & idle timer,
+            # and raise trust.
+            if old_confidence is not None and has_last_accessed:
+                conn.execute(
+                    "UPDATE facts SET review_after = ?, pending_proposal = NULL, "
+                    "sources_changed_at = NULL, evidence = 'user_confirmed', "
+                    "confidence = 1.0, last_accessed_at = ? WHERE id = ?",
+                    (new_review, confirm_now, fact_id),
+                )
+            elif old_confidence is not None:
+                conn.execute(
+                    "UPDATE facts SET review_after = ?, pending_proposal = NULL, "
+                    "sources_changed_at = NULL, evidence = 'user_confirmed', "
+                    "confidence = 1.0 WHERE id = ?",
+                    (new_review, fact_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE facts SET review_after = ?, pending_proposal = NULL, "
+                    "sources_changed_at = NULL, evidence = 'user_confirmed' WHERE id = ?",
+                    (new_review, fact_id),
+                )
+            category = (
+                str(row["category"]) if "category" in row_keys and row["category"] else "fact"
             )
-            apply_outcome(
-                conn,
-                ctx.scope.agent,
-                str(row["category"]) if "category" in row_keys and row["category"] else "fact",
-                positive=True,
-            )
+            trust_agent = str(row["agent"]) if row["agent"] else ctx.scope.agent
+            trust_before = snapshot_and_apply_trust(conn, trust_agent, category, positive=True)
         resolved = resolve_conflicts(ctx, fact_id, "confirm", only_with=named)
         before_confirm: dict[str, Any] = {
             "review_after": row["review_after"],
@@ -567,6 +591,14 @@ def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = Fals
         if not settle_only and old_evidence is not None:
             before_confirm["evidence"] = old_evidence
             after_confirm["evidence"] = "user_confirmed"
+        if not settle_only and old_confidence is not None:
+            before_confirm["confidence"] = old_confidence
+            after_confirm["confidence"] = 1.0
+        if not settle_only and has_last_accessed:
+            before_confirm["last_accessed_at"] = old_last_accessed
+            after_confirm["last_accessed_at"] = confirm_now
+        if not settle_only and trust_before is not None:
+            before_confirm["agent_trust"] = trust_before
         if old_sources_changed is not None:
             before_confirm["sources_changed_at"] = old_sources_changed
             after_confirm["sources_changed_at"] = new_sources_changed

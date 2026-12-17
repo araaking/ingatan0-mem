@@ -44,6 +44,7 @@ from ingatan.search import (
 )
 from ingatan.search import embed as embed_store
 from ingatan.search.stopwords import extract_auto_keywords
+from ingatan.search.trust import apply_outcome
 
 __all__ = [
     "SLOT_PATTERN",
@@ -787,6 +788,8 @@ def _prepare(
         raise ValidationError("The fact text is empty after removing private blocks.")
     poison = is_poisoning(clean_text)
     if poison is not None:
+        if not ctx.scope.read_only:
+            apply_outcome(ctx.conn_for_tier(tier), ctx.scope.agent, category, positive=False)
         raise ValidationError(
             f"Refused: the text looks like a prompt-injection / poisoning attempt "
             f"(matched: {poison}). Nothing was stored."
@@ -1009,6 +1012,7 @@ def _save_direct(
             linked_ids=prep.linked_ids,
             query_vec=new_vec or [],
             kind=prep.kind,
+            slot=prep.slot,
         )
         if check_conflicts
         else []
@@ -1050,6 +1054,7 @@ def _save_direct(
                 linked_ids=prep.linked_ids,
                 query_vec=new_vec or [],
                 kind=prep.kind,
+                slot=prep.slot,
             )
             if delta:
                 delta_ids = {h.id for h in delta}
@@ -1195,6 +1200,7 @@ def _queue_proposal(
             linked_ids=prep.linked_ids,
             query_vec=new_vec or [],
             kind=prep.kind,
+            slot=prep.slot,
         )
         if check_conflicts
         else []
