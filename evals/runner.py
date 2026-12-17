@@ -7,6 +7,7 @@ import re
 import tempfile
 import time
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -652,33 +653,88 @@ def run_scenario(
     )
 
 
+def _run_scenario_worker(
+    scenario: Scenario,
+    home: Path,
+    tmp_root: str,
+    driver_factory: DriverFactory,
+) -> tuple[ScenarioResult, list[str]]:
+    """Execute one scenario inside a worker process under its own `NetworkGuard`."""
+    previous = os.environ.get("INGATAN_HOME")
+    os.environ["INGATAN_HOME"] = tmp_root
+    try:
+        with NetworkGuard() as guard:
+            result = run_scenario(scenario, home, driver_factory)
+        return result, list(guard.attempts)
+    finally:
+        timeutil.set_now(None)
+        if previous is None:
+            os.environ.pop("INGATAN_HOME", None)
+        else:
+            os.environ["INGATAN_HOME"] = previous
+
+
+def _can_parallelize(driver_factory: DriverFactory) -> bool:
+    import pickle
+
+    try:
+        pickle.dumps(driver_factory)
+        return True
+    except Exception:
+        return False
+
+
 def run_all(
     scenarios: list[Scenario],
     driver_factory: DriverFactory = default_driver_factory,
     *,
     on_result: Callable[[ScenarioResult], None] | None = None,
+    jobs: int = 1,
 ) -> RunResult:
     """Run every scenario, each in its own data folder under one temporary INGATAN_HOME.
 
     The whole run happens under a `NetworkGuard`; its attempts are returned in the result.
+    Pass `jobs > 1` (or `jobs = 0` for CPU count) to run scenarios across processes in
+    parallel while preserving deterministic scenario ordering.
     """
+    worker_count = (os.cpu_count() or 1) if jobs == 0 else max(1, jobs)
     results: list[ScenarioResult] = []
+    attempts: list[str] = []
     previous = os.environ.get("INGATAN_HOME")
-    with (
-        tempfile.TemporaryDirectory(prefix="ingatan-evals-", ignore_cleanup_errors=True) as tmp,
-        NetworkGuard() as guard,
-    ):
+    with tempfile.TemporaryDirectory(prefix="ingatan-evals-", ignore_cleanup_errors=True) as tmp:
         os.environ["INGATAN_HOME"] = tmp
         try:
-            for scenario in scenarios:
-                result = run_scenario(scenario, Path(tmp) / scenario.id, driver_factory)
-                results.append(result)
-                if on_result is not None:
-                    on_result(result)
+            if worker_count > 1 and len(scenarios) > 1 and _can_parallelize(driver_factory):
+                max_workers = min(worker_count, len(scenarios))
+                with ProcessPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [
+                        pool.submit(
+                            _run_scenario_worker,
+                            scenario,
+                            Path(tmp) / scenario.id,
+                            tmp,
+                            driver_factory,
+                        )
+                        for scenario in scenarios
+                    ]
+                    for fut in futures:
+                        result, worker_attempts = fut.result()
+                        results.append(result)
+                        attempts.extend(worker_attempts)
+                        if on_result is not None:
+                            on_result(result)
+            else:
+                with NetworkGuard() as guard:
+                    for scenario in scenarios:
+                        result = run_scenario(scenario, Path(tmp) / scenario.id, driver_factory)
+                        results.append(result)
+                        if on_result is not None:
+                            on_result(result)
+                attempts.extend(guard.attempts)
         finally:
             timeutil.set_now(None)
             if previous is None:
                 os.environ.pop("INGATAN_HOME", None)
             else:
                 os.environ["INGATAN_HOME"] = previous
-    return RunResult(results, list(guard.attempts))
+    return RunResult(results, attempts)

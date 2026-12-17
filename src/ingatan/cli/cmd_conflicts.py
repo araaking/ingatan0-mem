@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from ingatan import audit, facts, proposals
-from ingatan.cli import review as review_ui
 from ingatan.cli._shared import (
     AgentOption,
     BusinessOption,
@@ -14,23 +12,16 @@ from ingatan.cli._shared import (
     is_interactive,
     open_ctx,
 )
-from ingatan.cli.conflicts import (
-    compute_report,
-    open_conflicts,
-    prune_conflicts,
-    render_report,
-    scan_conflicts,
-)
 from ingatan.cli.render import one_line, safe, shorten
 from ingatan.errors import ConfigError, IngatanError, ValidationError
-from ingatan.facts import review as review_logic
-from ingatan.scope import (
-    Context,
-    find_fact,
-)
+
+if TYPE_CHECKING:
+    from ingatan.facts import review as review_logic
+    from ingatan.scope import Context
 
 _GROUP_AGENT = "ingatan.conflicts.agent"
 _GROUP_BUSINESS = "ingatan.conflicts.business"
+_REVIEW_ACTIONS_HELP = "keep_both, keep_newer, keep_older, dismiss"
 
 
 def _open_conflicts_ctx(
@@ -63,6 +54,9 @@ def conflicts_main(
         context.meta[_GROUP_AGENT] = agent
         context.meta[_GROUP_BUSINESS] = business
         return
+    from ingatan import audit
+    from ingatan.cli.conflicts import compute_report, render_report
+
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         report = compute_report(audit.entries(ctx))
     typer.echo(render_report(report))
@@ -74,6 +68,8 @@ def conflicts_list(
     context: typer.Context, agent: AgentOption = None, business: BusinessOption = None
 ) -> None:
     """List currently open conflict pairs between valid facts."""
+    from ingatan.cli.conflicts import open_conflicts
+
     with _open_conflicts_ctx(context, business, agent, must_exist=True) as ctx:
         items = open_conflicts(ctx)
         if not items:
@@ -96,7 +92,9 @@ def conflicts_scan(
     business: BusinessOption = None,
 ) -> None:
     """Scan existing valid facts for unflagged conflicts (e.g. after bulk import)."""
-    with _open_conflicts_ctx(context, business, agent) as ctx:
+    from ingatan.cli.conflicts import scan_conflicts
+
+    with _open_conflicts_ctx(context, business, agent, must_exist=True) as ctx:
         res = scan_conflicts(ctx, dry_run=dry_run)
         if dry_run:
             typer.echo(
@@ -124,7 +122,9 @@ def conflicts_prune(
     business: BusinessOption = None,
 ) -> None:
     """Re-evaluate open conflicts with current rules and dismiss false positives without linking."""
-    with _open_conflicts_ctx(context, business, agent) as ctx:
+    from ingatan.cli.conflicts import prune_conflicts
+
+    with _open_conflicts_ctx(context, business, agent, must_exist=True) as ctx:
         res = prune_conflicts(ctx, dry_run=dry_run)
     remaining = res.pairs_checked - res.false_positives
     if dry_run:
@@ -141,8 +141,15 @@ def conflicts_prune(
     )
 
 
-def _review_forget(ctx: Context, pair: review_logic.OpenConflict) -> None:
-    """Forget one fact of the pair, with the question and the confirmation `forget` has."""
+def _review_forget(ctx: Context, pair: review_logic.OpenConflict) -> bool:
+    """Forget one fact of the pair, with the question and confirmation `forget` has.
+
+    Returns True when a fact was actually forgotten, False otherwise.
+    """
+    from ingatan import facts
+    from ingatan.cli import review as review_ui
+    from ingatan.scope import find_fact
+
     side: str | None = None
     while side is None:
         side = review_ui.parse_side(str(typer.prompt("Forget which one? (newer/older)")))
@@ -150,13 +157,13 @@ def _review_forget(ctx: Context, pair: review_logic.OpenConflict) -> None:
     found = find_fact(ctx, fact_id)
     if found is None:
         typer.echo("  That fact is no longer there.")
-        return
+        return False
     row = found[1]
     typer.echo(safe(f"  {fact_id}  [{row['tier']}]  {row['agent']}"))
     typer.echo(f"      {shorten(str(row['text']), 300)}")
     if not typer.confirm("Forget this fact for good? This cannot be undone."):
         typer.echo("  Nothing was forgotten.")
-        return
+        return False
     result = facts.forget(ctx, fact_id, by_user=True)
     typer.echo(f"  Forgotten {fact_id}. Its content is gone from the database and the log.")
     if result.same_text_facts:
@@ -164,10 +171,13 @@ def _review_forget(ctx: Context, pair: review_logic.OpenConflict) -> None:
             f"  The same statement is still stored as {', '.join(result.same_text_facts)} "
             "(not removed): forget those too if it must be gone."
         )
+    return True
 
 
-def _review_answer() -> review_ui.Answer:
+def _review_answer() -> Any:
     """One understood answer from the terminal. A capital F is refused: see below."""
+    from ingatan.cli import review as review_ui
+
     while True:
         answer = review_ui.parse_answer(str(typer.prompt("Answer", default="", show_default=False)))
         if answer is None:
@@ -187,7 +197,7 @@ def conflicts_review(
         typer.Option(
             "--apply",
             metavar="ACTION",
-            help=f"Answer without asking: {', '.join(review_logic.ACTIONS)}. Needs --all.",
+            help=f"Answer without asking: {_REVIEW_ACTIONS_HELP}. Needs --all.",
         ),
     ] = None,
     every_pair: Annotated[
@@ -203,13 +213,17 @@ def conflicts_review(
     but forget goes through `confirm` or `supersede`, so it is logged and `ingatan undo`
     takes it back. Forgetting asks for its own confirmation and is never applied in bulk.
     """
+    from ingatan import proposals
+    from ingatan.cli import review as review_ui
+    from ingatan.facts import review as review_logic
+
     if apply is not None and apply not in review_logic.ACTIONS:
         raise ValidationError(
             f"Unknown action {apply!r}. Use one of: {', '.join(review_logic.ACTIONS)}."
         )
     if every_pair and apply is None:
         raise ConfigError("--all goes with --apply ACTION: it says which answer to give.")
-    with _open_conflicts_ctx(context, business, agent) as ctx:
+    with _open_conflicts_ctx(context, business, agent, must_exist=True) as ctx:
         pairs = review_logic.open_pairs(ctx)
         if not pairs:
             typer.echo("No open conflicts.")
@@ -251,7 +265,8 @@ def conflicts_review(
             # goes on: the pairs behind it have nothing to do with it.
             try:
                 if action is None:
-                    _review_forget(ctx, pair)
+                    if _review_forget(ctx, pair):
+                        resolved += 1
                     continue
                 outcome = review_logic.resolve_pair(ctx, pair, action)
                 if outcome.proposal_id is not None:

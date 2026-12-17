@@ -208,9 +208,15 @@ def test_run_http_configures_proxy_headers_and_forwarded_allow_ips(
     monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
 
     run_http()
-    assert configs[-1]["proxy_headers"] is True
-    assert configs[-1]["forwarded_allow_ips"] == "127.0.0.1,::1"
+    assert configs[-1]["proxy_headers"] is False
+    assert configs[-1]["forwarded_allow_ips"] is None
 
     monkeypatch.setenv("INGATAN_HTTP_FORWARDED_ALLOW_IPS", "10.20.0.0/16")
     run_http()
+    assert configs[-1]["proxy_headers"] is True
     assert configs[-1]["forwarded_allow_ips"] == "10.20.0.0/16"
+
+    monkeypatch.delenv("INGATAN_HTTP_FORWARDED_ALLOW_IPS", raising=False)
+    run_http(forwarded_allow_ips="127.0.0.1,::1")
+    assert configs[-1]["proxy_headers"] is True
+    assert configs[-1]["forwarded_allow_ips"] == "127.0.0.1,::1"

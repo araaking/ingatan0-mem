@@ -4,7 +4,6 @@ from typing import Annotated
 
 import typer
 
-from ingatan import tokens as token_store
 from ingatan.cli._shared import (
     cli_command,
     token_app,
@@ -31,6 +30,8 @@ def token_add(
     ] = False,
 ) -> None:
     """Create a token. It is shown once and only its hash is stored."""
+    from ingatan import tokens as token_store
+
     raw, record = token_store.add(data_home(), business, agent, label, read_only=read_only)
     mode = " (read-only)" if record.read_only else ""
     typer.echo(
@@ -44,6 +45,8 @@ def token_add(
 @cli_command
 def token_list() -> None:
     """List tokens: id, business, agent, created, label. Never the token itself."""
+    from ingatan import tokens as token_store
+
     records = token_store.list_tokens(data_home())
     if not records:
         typer.echo("No tokens. Create one with `ingatan token add`.")
@@ -58,5 +61,7 @@ def token_revoke(
     token_id: Annotated[str, typer.Argument(help="Token id, from `token list`.")],
 ) -> None:
     """Remove a token. A running server stops accepting it on its next request."""
+    from ingatan import tokens as token_store
+
     record = token_store.revoke(data_home(), token_id)
     typer.echo(f"Revoked {record.id} (business {record.business}, agent {record.agent}).")

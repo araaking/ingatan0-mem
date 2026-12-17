@@ -38,6 +38,9 @@ A module imports only from modules earlier in this list:
 `timeutil`, `errors`, `db`, `redact`, `scope`, `tokens`, `audit`, `search`, `facts`, `proposals`,
 `episodes`, `brief`, `ingest`, `extract`, `mcp`, `cli`, `integrations`
 
+`timeutil` and `errors` sit together as zero-DB base utilities, and top-level helpers `reflect` and
+`studio` sit alongside `extract` (below `mcp`).
+
 The reason is that each module can then be understood, tested and changed without the ones above
 it. When a lower module needs something a higher one owns (for example `audit.undo` has to change
 fact rows, `facts` has to mark an episode processed), write plain SQL in the lower module instead
@@ -61,6 +64,8 @@ of importing upward. `mcp` and `cli` stay thin: no business logic that a test of
 | `src/ingatan/brief/` | Brief builder, "check first" section, token budget | `tests/brief/` |
 | `src/ingatan/ingest/` | Markdown ingest into notes | `tests/ingest/` |
 | `src/ingatan/extract/` | Optional fact extraction with a model of your choice (`llm.py` is the chat client); off by default, never part of the server | `tests/extract/` |
+| `src/ingatan/reflect.py` | Optional cited natural-language answers over recalled facts (requires `[llm]`) | `tests/mcp/` |
+| `src/ingatan/studio.py` | Optional read-only stdlib web UI listing visible facts | `tests/mcp/` |
 | `src/ingatan/mcp/` | MCP stdio server (`MCPServer`) and the eight tool schemas | `tests/mcp/` |
 | `src/ingatan/cli/` | `typer` commands (`commands.py`), `doctor.py`, `conflicts.py`, `render.py` | `tests/cli/` |
 | `src/ingatan/integrations/claude_code/` | `ingatan hook <event>` handlers | `tests/integrations/test_claude_code_hooks.py` |

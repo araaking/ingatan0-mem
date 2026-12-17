@@ -8,7 +8,6 @@ from typing import Annotated, Any
 
 import typer
 
-from ingatan import episodes
 from ingatan.cli._shared import (
     AgentOption,
     BusinessOption,
@@ -82,6 +81,8 @@ def episode_capture(
             sess = str(raw_s)
 
     try:
+        from ingatan import episodes
+
         with open_ctx(business=business, agent=agent) as ctx:
             captured, episode_id, signal = episodes.capture_turn(
                 ctx, user_text=u_text, assistant_text=a_text, session=sess

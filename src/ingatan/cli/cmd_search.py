@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
-from ingatan import search
 from ingatan.cli._shared import AgentOption, BusinessOption, app, cli_command, open_ctx
 from ingatan.cli.render import safe
-from ingatan.search.core import FactHit, RecallExplain
+
+if TYPE_CHECKING:
+    from ingatan.search.core import FactHit, RecallExplain
 
 _NOTE_EXCERPT_CHARS = 400
 
@@ -105,6 +106,8 @@ def recall_command(
             raise typer.BadParameter("Use --between FROM..TO (for example 2026-10-01..2026-10-31).")
         between_pair = (parts[0], parts[1])
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
+        from ingatan import search
+
         result = search.recall(
             ctx,
             query,

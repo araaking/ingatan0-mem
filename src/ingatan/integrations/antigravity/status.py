@@ -58,10 +58,14 @@ def inspect_status(home_dir: Path | None = None) -> AntigravityStatus:
     hooks_installed = (plugin_root / "hooks.json").is_file()
     shared_skill = (user_home / SHARED_SKILL_REL).is_file()
     gemini_md_path = user_home / ".gemini" / "GEMINI.md"
-    gemini_md_ok = (
-        gemini_md_path.is_file()
-        and "<!-- ingatan:start -->" in gemini_md_path.read_text(encoding="utf-8", errors="replace")
-    )
+    gemini_md_ok = False
+    if gemini_md_path.is_file():
+        try:
+            gemini_md_ok = "<!-- ingatan:start -->" in gemini_md_path.read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except OSError as exc:
+            warnings.append(f"{gemini_md_path} cannot be read: {exc}")
     return AntigravityStatus(
         mcp_configured=mcp_global or mcp_plugin,
         plugin_installed=plugin_installed,

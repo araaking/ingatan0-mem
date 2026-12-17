@@ -1,18 +1,16 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
-from ingatan import extract as extraction
-from ingatan import facts, search, timeutil
-from ingatan import ingest as ingest_store
 from ingatan.cli._shared import (
     AgentOption,
     BusinessOption,
@@ -21,40 +19,11 @@ from ingatan.cli._shared import (
     open_ctx,
     require_database,
 )
-from ingatan.cli.conflicts import (
-    scan_conflicts,
-)
 from ingatan.cli.render import one_line, shorten
-from ingatan.db import fact_text_key, normalize_fact_text, transaction
 from ingatan.errors import IngatanError, NotFoundError, ValidationError
-from ingatan.facts._util import (
-    DEFAULT_REVIEW_DAYS,
-    clean_list,
-    fact_dict,
-    is_closed,
-    loads_list,
-    now_iso,
-)
-from ingatan.facts._util import clean_text as clean_fact_text
-from ingatan.facts.change import MAX_REASON_CHARS
-from ingatan.facts.create import (
-    KINDS,
-    MAX_FACT_CHARS,
-    MAX_FIELD_CHARS,
-    MAX_FIELDS_PER_CALL,
-    TIERS,
-    create_fact,
-)
-from ingatan.facts.retract import apply_retraction
-from ingatan.redact import redact
-from ingatan.scope import (
-    Context,
-    Scope,
-    find_fact,
-    open_context,
-    validate_business,
-)
-from ingatan.search.stopwords import extract_auto_keywords
+
+if TYPE_CHECKING:
+    from ingatan.scope import Context
 
 # ---- ingest, import, move, conflicts, hook -------------------------------------------
 
@@ -105,6 +74,8 @@ def extract(
     Nothing becomes a fact until you approve it with `ingatan proposals approve`.
     """
     with open_ctx(business=business, agent=agent) as ctx:
+        from ingatan import extract as extraction
+
         report = extraction.extract_pending(
             ctx,
             limit=limit,
@@ -188,6 +159,8 @@ def ingest(
     if missing:
         raise NotFoundError(f"No such file or folder: {', '.join(missing)}")
     files = created = replaced = not_read = 0
+    from ingatan import ingest as ingest_store
+
     skipped: list[ingest_store.Skipped] = []
     with open_ctx(business=business, agent=agent) as ctx:
         if claude_memory:
@@ -303,6 +276,8 @@ def _record_flag(rec: dict[str, Any], name: str, default: bool, idx: int) -> boo
 
 
 def _record_list(rec: dict[str, Any], label: str, idx: int) -> list[str]:
+    from ingatan.facts.create import MAX_FIELD_CHARS, MAX_FIELDS_PER_CALL
+
     value = rec.get(label)
     if value is None:
         return []
@@ -325,6 +300,8 @@ def _record_list(rec: dict[str, Any], label: str, idx: int) -> list[str]:
 
 def _record_date(value: Any, name: str, idx: int) -> str | None:
     """A date or ISO timestamp in the stored form, or None when the field is empty."""
+    from ingatan import timeutil
+
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     if not isinstance(value, str):
@@ -353,6 +330,14 @@ def _validate_import_records(
 ) -> list[_ImportRecord]:
     """Check every record before anything is written, and put each in the exact form
     `facts.remember` takes: what passes here cannot be refused there for its fields."""
+    from ingatan import search
+    from ingatan.facts._util import clean_text as clean_fact_text
+    from ingatan.facts._util import now_iso
+    from ingatan.facts.change import MAX_REASON_CHARS
+    from ingatan.facts.create import KINDS, MAX_FACT_CHARS, TIERS
+    from ingatan.redact import redact
+    from ingatan.scope import find_fact
+
     if default_tier not in TIERS:
         raise ValidationError(
             f"Unknown default tier '{default_tier}'. Use agent, business or global."
@@ -523,6 +508,10 @@ def _same_fact_id(ctx: Context, rec: _ImportRecord, *, dated: bool) -> str | Non
     come. A dated record is never refreshed by `remember`, so this is what keeps a second
     run of the same file from writing it twice.
     """
+    from ingatan import search
+    from ingatan.db import fact_text_key, normalize_fact_text
+    from ingatan.facts._util import clean_list, loads_list, now_iso
+
     conn = ctx.conn_for_tier(rec.tier)
     if dated:
         open_sql = "valid_from = :vf AND (valid_to IS NULL OR valid_to > :now) "
@@ -588,6 +577,8 @@ def _already_imported(ctx: Context, rec: _ImportRecord) -> bool:
 def _import_outcome(ctx: Context, rec: _ImportRecord, *, import_retracted: bool = False) -> str:
     """What importing `rec` would do: `skip_closed`, `skip_retracted`, `restore`, `skip`,
     `withdrawn`, `propose`, `refresh` or `create`."""
+    from ingatan import facts
+
     if rec.closed_non_retracted:
         return "skip_closed"
     if rec.is_retracted:
@@ -618,6 +609,11 @@ def _import_outcome(ctx: Context, rec: _ImportRecord, *, import_retracted: bool 
 
 
 def _retracted_fact_fields(ctx: Context, rec: _ImportRecord) -> dict[str, Any]:
+    from ingatan import timeutil
+    from ingatan.facts._util import DEFAULT_REVIEW_DAYS, clean_list, now_iso
+    from ingatan.facts._util import clean_text as clean_fact_text
+    from ingatan.search.stopwords import extract_auto_keywords
+
     kind = rec.kind or "volatile"
     entities = clean_list(rec.entities)
     keywords = clean_list(rec.keywords)
@@ -666,6 +662,11 @@ def _retracted_fact_fields(ctx: Context, rec: _ImportRecord) -> dict[str, Any]:
 
 def _restore_retracted_fact(ctx: Context, rec: _ImportRecord) -> tuple[bool, str | None]:
     """Atomically create and retract a tombstone record (bypassing approval queue/embeddings)."""
+    from ingatan import facts
+    from ingatan.db import transaction
+    from ingatan.facts.create import create_fact
+    from ingatan.facts.retract import apply_retraction
+
     conn = ctx.conn_for_tier(rec.tier)
     with transaction(ctx.business), transaction(conn):
         existing_id = facts.withdrawn_statement(
@@ -731,6 +732,9 @@ def export(
     Writes JSONL (default) or a JSON array; tombstones round-trip with
     `import --import-retracted`.
     """
+    from ingatan import facts, search
+    from ingatan.facts.create import TIERS
+
     if tier is not None:
         for name in tier:
             if name not in TIERS:
@@ -772,12 +776,15 @@ def export(
         return
     try:
         # Only the user may read it: a snapshot holds the text of every exported fact.
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if force else os.O_EXCL)
+        fd = os.open(path, flags, 0o600)
         if os.name == "posix":
             # `os.open` keeps the mode of a file that already exists (`--force`).
             os.chmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
+    except FileExistsError as exc:
+        raise ValidationError(f"{path} already exists. Pass --force to replace it.") from exc
     except OSError as exc:
         raise ValidationError(f"Cannot write {path}: {exc}") from exc
     typer.echo(f"{len(records)} fact(s) exported to {path}.")
@@ -826,6 +833,11 @@ def import_facts(
     if not records:
         typer.echo("No records to import.")
         return
+    from ingatan import facts
+    from ingatan.cli.conflicts import scan_conflicts
+    from ingatan.facts._util import is_closed
+    from ingatan.scope import find_fact
+
     with open_ctx(business=business, agent=agent) as ctx:
         prepared = _validate_import_records(ctx, records, default_tier)
         if dry_run:
@@ -1034,6 +1046,10 @@ def move(
     agent: AgentOption = None,
 ) -> None:
     """Move a misplaced fact from one business database to another."""
+    from ingatan import facts
+    from ingatan.facts._util import fact_dict, is_closed
+    from ingatan.scope import find_fact, open_context, validate_business
+
     dest_name = validate_business(to_business)
     with open_ctx(business=business, agent=agent) as src_ctx:
         if dest_name == src_ctx.scope.business:
@@ -1064,13 +1080,11 @@ def move(
             ):
                 typer.echo("Nothing was moved.")
                 raise typer.Exit(1)
-        dest_scope = Scope(
+        dest_scope = dataclasses.replace(
+            src_ctx.scope,
             business=dest_name,
             agent=str(data["agent"]),
-            home=src_ctx.scope.home,
-            token_budget=src_ctx.scope.token_budget,
             require_approval=False,
-            embeddings=src_ctx.scope.embeddings,
         )
         with open_context(dest_scope) as dst_ctx:
             saved = facts.remember(
@@ -1083,8 +1097,11 @@ def move(
                 category=str(data.get("category") or "fact"),
                 pinned=bool(data.get("pinned", False)),
                 review_after=data["review_after"],
+                review_interval_days=data.get("review_interval_days"),
                 source=data["source"],
                 valid_from=str(data["valid_from"]),
+                basis=data.get("basis"),
+                slot=data.get("slot"),
                 dedup=False,
             )
         if saved.fact_id is None:

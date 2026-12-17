@@ -29,6 +29,8 @@ LAYER_RANK: dict[str, int] = {
     "brief": 10,
     "ingest": 11,
     "extract": 12,
+    "reflect": 12,
+    "studio": 12,
     "mcp": 13,
     "cli": 14,
     "integrations": 14,

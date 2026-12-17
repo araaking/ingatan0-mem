@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,16 +78,20 @@ def inspect_all_integrations(
     cc_det = detected_map["claude-code"]
     cc_health = inspect_capture_health(scope, data_dir, user_home=user_home)
     cc_mcp = False
+    cc_warnings = list(cc_health.warnings)
     claude_json = user_home / ".claude.json"
     if claude_json.is_file():
         import json
 
         try:
             parsed = json.loads(claude_json.read_text(encoding="utf-8"))
-            servers = parsed.get("mcpServers") if isinstance(parsed, dict) else None
-            cc_mcp = isinstance(servers, dict) and isinstance(servers.get("ingatan"), dict)
-        except (OSError, ValueError):
-            pass
+            if not isinstance(parsed, dict):
+                cc_warnings.append(f"{claude_json} is not a JSON object")
+            else:
+                servers = parsed.get("mcpServers")
+                cc_mcp = isinstance(servers, dict) and isinstance(servers.get("ingatan"), dict)
+        except (OSError, ValueError) as exc:
+            cc_warnings.append(f"{claude_json} unreadable or invalid JSON: {exc}")
     cc_hooks = bool(
         (cc_health.user_hooks and cc_health.user_hooks.installed_events)
         or (cc_health.project_hooks and cc_health.project_hooks.installed_events)
@@ -102,7 +107,7 @@ def inspect_all_integrations(
             detected=cc_det.detected,
             configured=cc_mcp or cc_hooks,
             detail=" + ".join(cc_parts) if cc_parts else "not configured",
-            warnings=cc_health.warnings,
+            warnings=tuple(cc_warnings),
         )
     )
 
@@ -178,20 +183,31 @@ def inspect_all_integrations(
 
     # 6. Hermes
     her_det = detected_map["hermes"]
+    source_env = os.environ if env is None else env
+    hermes_home_raw = (source_env.get("HERMES_HOME") or "").strip()
     hermes_cfg_path = (
-        Path(env["HERMES_HOME"]).expanduser() / "config.yaml"
-        if env and env.get("HERMES_HOME")
+        Path(hermes_home_raw).expanduser() / "config.yaml"
+        if hermes_home_raw
         else user_home / ".hermes" / "config.yaml"
     )
     her_configured = False
+    her_warnings: list[str] = []
     if hermes_cfg_path.is_file():
-        her_configured = "ingatan" in hermes_cfg_path.read_text(encoding="utf-8", errors="replace")
+        try:
+            her_text = hermes_cfg_path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            her_warnings.append(f"{hermes_cfg_path} cannot be read: {exc}")
+        else:
+            her_configured = any(
+                "ingatan" in line.split("#", 1)[0] for line in her_text.splitlines()
+            )
     statuses.append(
         HarnessStatus(
             name="hermes",
             detected=her_det.detected,
             configured=her_configured,
             detail="config.yaml" if her_configured else "manual YAML setup",
+            warnings=tuple(her_warnings),
         )
     )
 

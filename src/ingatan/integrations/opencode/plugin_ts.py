@@ -17,12 +17,41 @@ const BASE_ENV = __BASE_ENV__;
 
 type Part = { type?: string; text?: string; messageID?: string; sessionID?: string };
 
-const briefCache = new Map<string, string>();
+const MAX_SESSIONS = 128;
+const MAX_MESSAGES = 512;
+const MAX_TURNS = 512;
+const CONTEXT_TAG_RE = /<\\s*\\/?\\s*ingatan-context\\s*>/gi;
+
+const briefPromises = new Map<string, Promise<string>>();
 const injectedSessions = new Set<string>();
 const lastUserBySession = new Map<string, { text: string; turnKey: string }>();
 const assistantMessageIds = new Set<string>();
 const assistantTextByMsg = new Map<string, { sessionID: string; text: string }>();
 const capturedTurnKeys = new Set<string>();
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function addBounded<T>(set: Set<T>, value: T, limit: number): void {
+  if (set.has(value)) {
+    set.delete(value);
+  } else if (set.size >= limit) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(value);
+}
+
+function neutralizeContextTags(text: string): string {
+  return text.replace(CONTEXT_TAG_RE, "[ingatan-context]");
+}
 
 function childEnv(): NodeJS.ProcessEnv {
   return { ...process.env, ...BASE_ENV };
@@ -42,24 +71,26 @@ function extractTextFromParts(parts: unknown): string {
   return chunks.join("\\n").trim();
 }
 
-async function fetchBrief(cwd: string, sessionID: string): Promise<string> {
-  if (briefCache.has(sessionID)) {
-    return briefCache.get(sessionID) || "";
+function fetchBrief(cwd: string, sessionID: string): Promise<string> {
+  const existing = briefPromises.get(sessionID);
+  if (existing) {
+    return existing;
   }
-  try {
-    const { stdout } = await execFileAsync(
-      INGATAN_CMD,
-      ["brief", "--json", "--offer-episodes"],
-      { cwd, env: childEnv(), timeout: 8000, maxBuffer: 512 * 1024 },
-    );
-    const parsed = JSON.parse(stdout || "{}");
-    const brief = typeof parsed.brief === "string" ? parsed.brief.trim() : "";
-    briefCache.set(sessionID, brief);
-    return brief;
-  } catch {
-    briefCache.set(sessionID, "");
-    return "";
-  }
+  const promise = (async () => {
+    try {
+      const { stdout } = await execFileAsync(
+        INGATAN_CMD,
+        ["brief", "--json", "--offer-episodes"],
+        { cwd, env: childEnv(), timeout: 8000, maxBuffer: 512 * 1024 },
+      );
+      const parsed = JSON.parse(stdout || "{}");
+      return typeof parsed.brief === "string" ? parsed.brief.trim() : "";
+    } catch {
+      return "";
+    }
+  })();
+  setBounded(briefPromises, sessionID, promise, MAX_SESSIONS);
+  return promise;
 }
 
 async function captureEpisode(
@@ -118,7 +149,7 @@ export const IngatanPlugin = async ({ directory }: { directory?: string }) => {
       if (text) {
         turnCounter += 1;
         const turnKey = `${sessionID}:${input?.messageID || output?.message?.id || turnCounter}`;
-        lastUserBySession.set(sessionID, { text, turnKey });
+        setBounded(lastUserBySession, sessionID, { text, turnKey }, MAX_SESSIONS);
       }
     },
 
@@ -128,10 +159,11 @@ export const IngatanPlugin = async ({ directory }: { directory?: string }) => {
     ) => {
       const sessionID = input?.sessionID || "default";
       if (injectedSessions.has(sessionID)) return;
+      addBounded(injectedSessions, sessionID, MAX_SESSIONS);
       const brief = await fetchBrief(cwd, sessionID);
-      injectedSessions.add(sessionID);
       if (!brief || !Array.isArray(output?.system)) return;
-      output.system.push(`<ingatan-context>\\n${brief}\\n</ingatan-context>`);
+      const safeBrief = neutralizeContextTags(brief);
+      output.system.push(`<ingatan-context>\\n${safeBrief}\\n</ingatan-context>`);
     },
 
     event: async ({ event }: { event?: { type?: string; properties?: Record<string, any> } }) => {
@@ -140,7 +172,7 @@ export const IngatanPlugin = async ({ directory }: { directory?: string }) => {
       if (kind === "message.updated") {
         const info = props.info;
         if (info && info.role === "assistant" && typeof info.id === "string") {
-          assistantMessageIds.add(info.id);
+          addBounded(assistantMessageIds, info.id, MAX_MESSAGES);
         }
       } else if (kind === "message.part.updated") {
         const part = props.part as Part | undefined;
@@ -152,7 +184,12 @@ export const IngatanPlugin = async ({ directory }: { directory?: string }) => {
           assistantMessageIds.has(part.messageID)
         ) {
           const sid = typeof part.sessionID === "string" ? part.sessionID : "default";
-          assistantTextByMsg.set(part.messageID, { sessionID: sid, text: part.text.trim() });
+          setBounded(
+            assistantTextByMsg,
+            part.messageID,
+            { sessionID: sid, text: part.text.trim() },
+            MAX_MESSAGES,
+          );
         }
       } else if (kind === "session.idle") {
         const sessionID = typeof props.sessionID === "string" ? props.sessionID : "default";
@@ -163,9 +200,10 @@ export const IngatanPlugin = async ({ directory }: { directory?: string }) => {
           if (entry.sessionID === sessionID && entry.text) {
             reply = entry.text;
             assistantTextByMsg.delete(msgId);
+            assistantMessageIds.delete(msgId);
           }
         }
-        capturedTurnKeys.add(userEntry.turnKey);
+        addBounded(capturedTurnKeys, userEntry.turnKey, MAX_TURNS);
         await captureEpisode(cwd, userEntry.text, reply, sessionID);
       }
     },

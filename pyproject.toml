@@ -54,6 +54,7 @@ dev = [
   "ruff",
   "pyright",
   "pytest",
+  "pytest-xdist",
   # The `vector` extra, so the tests and the type checker see the optional code paths.
   "numpy>=1.24",
   "onnxruntime>=1.17",
@@ -66,7 +67,22 @@ packages = ["src/ingatan"]
 artifacts = ["src/ingatan/db/migrations/*.sql"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
+include = [
+  "/src",
+  "/tests",
+  "/README.md",
+  "/LICENSE",
+  "/NOTICE",
+  "/CHANGELOG.md",
+  "/CONTRIBUTING.md",
+  "/AGENTS.md",
+  "/pyproject.toml",
+  "/docs",
+  "/evals",
+  "/scripts",
+  "/benchmarks",
+  "/assets",
+]
 
 [tool.ruff]
 line-length = 100
