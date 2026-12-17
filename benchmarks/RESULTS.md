@@ -13,7 +13,10 @@ disagree.
 ## What was run
 
 - **2026-12-06** (Windows 11, Python 3.14.3, Ingatan source at git commit `3ce5aa0`): the local-embedding (`-e5`) retrieval runs, `longmemeval-s-turn-rerun`, and the nine Claude question-answering runs.
-- **2026-12-17** (Linux, Python 3.13.5, word-index retrieval tuning on top of `2ec27a4`): the four word-index retrieval runs (`longmemeval-s-turn`, `longmemeval-s-session`, `locomo-turn`, `locomo-session`) and the four `muse-ember-1.1` question-answering runs.
+- **2026-12-17** (Linux, Python 3.13.5):
+  - **v0.4.0 baseline contexts & QA (`2ec27a4` word-index tuning)**: the four `muse-ember-1.1` question-answering runs (`locomo-session-muse-ember`, `locomo-oracle-muse-ember`, `longmemeval-s-turn-muse-ember`, `longmemeval-s-oracle-muse-ember`) remain from the 2026-12-17 v0.4.0 baseline contexts; re-running hosted QA on the improved v0.5 contexts requires `MODEL_API_KEY`.
+  - **v0.5 audit-upgrade retrieval rerun (commit `c43d090`)**: the four word-index retrieval runs (`longmemeval-s-turn`, `longmemeval-s-session`, `locomo-turn`, `locomo-session`), plus refreshed 24,000-char QA contexts showing `+2.6%` / `+3.8%` higher all-gold coverage on LongMemEval-S.
+  - **Offline epistemic & agent-task suites (commit `c43d090`)**: `Ingatan-Epistemic-v1` (60-case bilingual 6-axis suite via `python -m benchmarks epistemic`) and `evals.tasks` v2 (20 action-verified tasks via `python -m evals.tasks`).
 
 | dataset | data file | sha256 | questions |
 |---|---|---|---|
@@ -37,7 +40,7 @@ model grades the answer against the gold answer.
 - **Claude runs (2026-12-06)**: answerer `claude-haiku-5-5` or `claude-sonnet-5-5`, judge `claude-sonnet-5-5`,
   effort medium for both.
 - **Muse Ember runs (2026-12-17)**: answerer `muse-ember-1.1` (`effort=low`) and judge `muse-ember-1.1`
-  (`effort=medium`) via `api.meta.ai` (OpenAI-compatible endpoint) on the 2026-12-17 word-index retrieval contexts.
+  (`effort=medium`) via `api.meta.ai` (OpenAI-compatible endpoint) on the 2026-12-17 v0.4.0 word-index retrieval contexts.
 - No fallback model is ever used.
 - Context: `none` (no context), `ingatan` (the word-index retrieval of the files above, no embedding
   model, whole facts packed up to 24,000 characters), or `oracle` (the full text of the gold evidence
@@ -56,12 +59,12 @@ Answerable questions only. Gold sessions are those the benchmark marks as eviden
 
 | file | n | recall_any@5 | recall_all@5 | coverage@5 | ndcg@5 | recall_any@10 | mrr | unit | embedding model |
 |---|---|---|---|---|---|---|---|---|---|
-| `longmemeval-s-turn` | 470 | 0.962 | 0.832 | 0.907 | 0.882 | 0.985 | 0.911 | turn | none |
+| `longmemeval-s-turn` | 470 | 0.964 | 0.834 | 0.908 | 0.882 | 0.987 | 0.911 | turn | none |
 | `longmemeval-s-turn-rerun` | 470 | 0.955 | 0.830 | 0.901 | 0.859 | 0.977 | 0.882 | turn | none |
-| `longmemeval-s-session` | 470 | 0.966 | 0.855 | 0.922 | 0.896 | 0.989 | 0.921 | session | none |
+| `longmemeval-s-session` | 470 | 0.968 | 0.845 | 0.917 | 0.893 | 0.989 | 0.920 | session | none |
 | `longmemeval-s-turn-e5` | 470 | 0.981 | 0.874 | 0.937 | 0.917 | 0.989 | 0.940 | turn | xenova/multilingual-e5-small |
-| `locomo-turn` | 1536 | 0.895 | 0.781 | 0.835 | 0.766 | 0.951 | 0.781 | turn | none |
-| `locomo-session` | 1536 | 0.920 | 0.804 | 0.859 | 0.791 | 0.964 | 0.805 | session | none |
+| `locomo-turn` | 1536 | 0.895 | 0.780 | 0.834 | 0.764 | 0.951 | 0.778 | turn | none |
+| `locomo-session` | 1536 | 0.919 | 0.804 | 0.859 | 0.787 | 0.964 | 0.799 | session | none |
 | `locomo-turn-e5` | 1536 | 0.890 | 0.777 | 0.831 | 0.743 | 0.947 | 0.750 | turn | xenova/multilingual-e5-small |
 | `locomo-session-e5` | 1536 | 0.870 | 0.755 | 0.810 | 0.714 | 0.945 | 0.724 | session | xenova/multilingual-e5-small |
 
@@ -75,23 +78,23 @@ LongMemEval-S
 
 | file | knowledge-update (72) | multi-session (121) | single-session-assistant (56) | single-session-preference (30) | single-session-user (64) | temporal-reasoning (127) |
 |---|---|---|---|---|---|---|
-| `longmemeval-s-turn` | 1.000 / 0.986 | 0.967 / 0.678 | 1.000 / 1.000 | 0.767 / 0.767 | 0.984 / 0.984 | 0.953 / 0.756 |
+| `longmemeval-s-turn` | 1.000 / 0.986 | 0.967 / 0.678 | 1.000 / 1.000 | 0.800 / 0.800 | 0.984 / 0.984 | 0.953 / 0.756 |
 | `longmemeval-s-turn-rerun` | 1.000 / 0.986 | 0.975 / 0.653 | 1.000 / 1.000 | 0.700 / 0.700 | 1.000 / 1.000 | 0.929 / 0.780 |
-| `longmemeval-s-session` | 1.000 / 0.986 | 0.967 / 0.736 | 1.000 / 1.000 | 0.800 / 0.800 | 0.984 / 0.984 | 0.961 / 0.780 |
+| `longmemeval-s-session` | 1.000 / 0.986 | 0.967 / 0.711 | 1.000 / 1.000 | 0.833 / 0.833 | 0.969 / 0.969 | 0.969 / 0.764 |
 | `longmemeval-s-turn-e5` | 1.000 / 0.986 | 0.983 / 0.736 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 0.945 / 0.795 |
 
 LoCoMo
 
 | file | multi-hop (282) | open-domain (92) | single-hop (841) | temporal (321) |
 |---|---|---|---|---|
-| `locomo-turn` | 0.816 / 0.298 | 0.674 / 0.467 | 0.946 / 0.946 | 0.894 / 0.860 |
-| `locomo-session` | 0.862 / 0.337 | 0.696 / 0.489 | 0.964 / 0.964 | 0.919 / 0.885 |
+| `locomo-turn` | 0.819 / 0.298 | 0.663 / 0.457 | 0.946 / 0.946 | 0.891 / 0.860 |
+| `locomo-session` | 0.858 / 0.337 | 0.685 / 0.478 | 0.964 / 0.964 | 0.922 / 0.888 |
 | `locomo-turn-e5` | 0.791 / 0.284 | 0.674 / 0.457 | 0.938 / 0.938 | 0.913 / 0.879 |
 | `locomo-session-e5` | 0.791 / 0.280 | 0.685 / 0.446 | 0.911 / 0.911 | 0.885 / 0.854 |
 
-Without the model, the weak LongMemEval-S type is single-session-preference (0.767 at 5 for the turn
-unit, 0.800 for the session unit); the 2026-12-06 local-model run lifts it to 1.000. Multi-session
-questions need every gold session, so `recall_all@5` is lowest there (0.678 turn / 0.736 session
+Without the model, the weak LongMemEval-S type is single-session-preference (0.800 at 5 for the turn
+unit, 0.833 for the session unit); the 2026-12-06 local-model run lifts it to 1.000. Multi-session
+questions need every gold session, so `recall_all@5` is lowest there (0.678 turn / 0.711 session
 without the model, 0.736 with the 2026-12-06 local-model run). On LoCoMo, multi-hop has the lowest
 `recall_all@5` (0.298 for turn and 0.337 for session on the 2026-12-17 word index).
 
@@ -110,13 +113,26 @@ tuning:
 - Against that baseline, LongMemEval-S turn-unit `recall_any@5` went from 0.953 to 0.981 and
   `recall_all@5` from 0.830 to 0.874.
 - Against that baseline on LoCoMo, the turn unit went from 0.876 to 0.890 (`recall_all@5` 0.765 to
-  0.777); the 2026-12-17 word-index tuning now reaches 0.895 / 0.781 (turn) and 0.920 / 0.804
+  0.777); the 2026-12-17 word-index tuning now reaches 0.895 / 0.780 (turn) and 0.919 / 0.804
   (session) with no embedding model.
 - On LoCoMo the session unit got worse with the small embedding model: `recall_any@5` 0.893 to 0.870
   (`recall_all@5` 0.779 to 0.755 on the 2026-12-06 baseline). The likely reason is that the small
   model reads only the first part of a long chunk. That is a guess; it was not tested.
 
 The model is optional; the word index alone is the default and needs no download.
+
+## 24k-char QA context coverage (v0.4 vs v0.5)
+
+Packing top-50 retrieved hits into the 24,000-character QA context budget (with MMR session
+diversity, neighbor-turn/sibling-note expansion, and 1–2 hop entity bridge recall) improved
+gold-session coverage on the v0.5 rerun (`c43d090`) prior to QA re-evaluation:
+
+| Retrieval run | n | `any` gold | `all` gold | Mean gold coverage |
+|---|---:|---|---|---|
+| `longmemeval-s-turn` | 470 | 98.7% -> **99.6%** (+0.9%) | 88.7% -> **91.3%** (+2.6%) | 94.5% -> **96.5%** (+2.0%) |
+| `longmemeval-s-session` | 470 | 94.7% -> **94.9%** (+0.2%) | 74.9% -> **78.7%** (+3.8%) | 84.7% -> **87.0%** (+2.3%) |
+| `locomo-session` | 1,536 | — | 84.2% -> **84.2%** (+0.1%) | **89.7%** |
+| `locomo-turn` | 1,536 | **97.9%** | **92.5%** | **95.7%** |
 
 ## Question answering
 
@@ -214,10 +230,10 @@ the four `muse-ember-1.1` runs cost at most $2.65 combined.
     of 94.9% (turn unit). On LongMemEval-S, 67 of the 77 questions between the turn unit and the
     oracle are multi-session (39) and temporal-reasoning (28). On LoCoMo, 75 of the 106 between the
     session unit and the oracle are multi-hop.
-  - With `muse-ember-1.1` on the 2026-12-17 tuned word-index retrieval: LoCoMo 86.0% of 90.9%
+  - With `muse-ember-1.1` on the 2026-12-17 v0.4.0 word-index retrieval contexts: LoCoMo 86.0% of 90.9%
     (session unit; 4.9-point gap, 44 of 76 missed questions are multi-hop; mean context 7.2 facts,
     21,357 characters), LongMemEval-S 81.3% of 95.5% (turn unit; 62 of 67 missed questions are
-    multi-session (42) and temporal-reasoning (20); mean context 17.4 facts, 22,759 characters).
+    multi-session (42) and temporal-reasoning (20); mean context 17.4 facts, 22,759 characters). Re-running hosted QA on the improved v0.5 contexts above requires `MODEL_API_KEY`.
 - **The answering model is not the bottleneck here.** On the same Ingatan context, LoCoMo goes from
   81.2% (`claude-haiku-5-5`) to 82.3% (`claude-sonnet-5-5`), and LongMemEval-S with the session unit
   from 70.9% to 72.1%, at about five times the cost ($6.96 against $38.53, $1.74 against $9.27).
@@ -225,6 +241,42 @@ the four `muse-ember-1.1` runs cost at most $2.65 combined.
   declined 91% to 93% of the 446 LoCoMo adversarial questions and 28 or 29 of the 30 LongMemEval-S
   abstention questions; `muse-ember-1.1` declined 75.8% (338/446) on LoCoMo session, 80.7% (360/446)
   on LoCoMo oracle, and 27 of 30 (90.0%) on both LongMemEval-S runs.
+
+## Multi-axis epistemic & action-verified benchmarks
+
+Alongside public retrieval/QA benchmarks, Ingatan tracks two offline, zero-API-key suites covering
+epistemic correctness, multi-hop entity bridging, token efficiency, privacy isolation, and
+action-verified agent task behavior (run at commit `c43d090` on Linux, Python 3.13.5, 2026-12-17).
+
+### `Ingatan-Epistemic-v1` (60 bilingual cases)
+
+Command: `python -m benchmarks epistemic` · Report: [`results/epistemic/ingatan-epistemic-v1.json`](results/epistemic/ingatan-epistemic-v1.json)
+
+- **Overall:** **60 / 60 PASS (100.0%)** across 6 axes (10 cases each: 5 Indonesian + 5 English)
+- **Leak rate:** **0.0000** · **Forget byte leaks:** **0** · **Mean L0 token saving:** **48.9%**
+
+| Axis | Cases | Pass | Mean latency | Coverage focus |
+|---|---:|---:|---:|---|
+| `multi_hop_bridge` | 10 (5 ID + 5 EN) | 10 / 10 (100%) | 80.3 ms | 2-hop `fact_entities` bridge across sessions with zero hop-2 keyword overlap |
+| `multi_session_diversity` | 10 (5 ID + 5 EN) | 10 / 10 (100%) | 82.2 ms | Flooding session vs 2+ distinct gold sessions in top-5 via smart-seed MMR |
+| `epistemic_conflict_crt` | 10 (5 ID + 5 EN) | 10 / 10 (100%) | 73.8 ms | Stale `volatile`, confidence decay, CRT conflict ordering, SKU/IDF vetoes, `undo` |
+| `temporal_anchoring` | 10 (5 ID + 5 EN) | 10 / 10 (100%) | 71.1 ms | Relative `event_dates`, chronological ordering, future normalization, `as_of` |
+| `token_efficiency_disclosure` | 10 (5 ID + 5 EN) | 10 / 10 (100%) | 70.9 ms | L0 `recall(details=False)` vs L2 full (**48.9%** saving), brief & ledger dedup |
+| `privacy_forget_isolation` | 10 (5 ID + 5 EN) | 10 / 10 (100%) | 105.4 ms | 0.0% cross-agent/business leaks + byte-level `forget` zero-leak verification |
+
+### Action-Verified Agent Tasks v2 (`evals.tasks`)
+
+Command: `python -m evals.tasks` · Report: [`../evals/reports/latest-tasks.md`](../evals/reports/latest-tasks.md)
+
+- **Overall:** **20 / 20 PASS (100.0%)** · **L0 token savings (drilldown tasks):** **46.6%**
+
+| Task family | Tasks | Pass | What is verified |
+|---|---:|---:|---|
+| `recall_proxy` | 2 | 2 / 2 (100%) | Stored fact ranks in top-5 recall for action lookup |
+| `rule_compliance` | 5 | 5 / 5 (100%) | Standing rules survive distractors in `brief()` and `recall()` with 0 duplicates |
+| `epistemic_abstention` | 5 | 5 / 5 (100%) | Stale/conflicting/decayed facts trigger `check first` / `possible conflict` guardrails |
+| `rspm_error_avoidance` | 4 | 4 / 4 (100%) | Recurring `tool_error` receipts distill into procedural rules surfaced by `recall()` |
+| `token_budget_drilldown` | 4 | 4 / 4 (100%) | Compact L0 `recall(details=False)` saves >= 30% tokens (**46.6%** mean) vs full L2 |
 
 ## Limits
 
@@ -254,7 +306,7 @@ LongMemEval-S retrieval, the same 470 answerable questions, `recall_any@5` / `re
 | Uteke v0.24.0, local embedding model | 98.3% | 87.9% |
 | MemPalace, raw mode | 96.6% | 85.7% |
 | agentmemory, BM25 only | 96.2% | 84.7% |
-| Ingatan, word index only (`longmemeval-s-turn`) | 96.2% | 83.2% |
+| Ingatan, word index only (`longmemeval-s-turn`) | 96.4% | 83.4% |
 | Ingatan, with the local model (`longmemeval-s-turn-e5`) | 98.1% | 87.4% |
 
 LoCoMo retrieval, the same 1,536 questions, `recall_any@5` / `recall_all@5`:
@@ -263,7 +315,7 @@ LoCoMo retrieval, the same 1,536 questions, `recall_any@5` / `recall_all@5`:
 |---|---|---|
 | Uteke, default fusion | 0.840 | 0.716 |
 | Uteke, FTS5 only | 0.829 | 0.710 |
-| Ingatan, word index only (`locomo-turn`) | 0.895 | 0.781 |
+| Ingatan, word index only (`locomo-turn`) | 0.895 | 0.780 |
 | Ingatan, with the local model (`locomo-turn-e5`) | 0.890 | 0.777 |
 
 ## Recompute every number

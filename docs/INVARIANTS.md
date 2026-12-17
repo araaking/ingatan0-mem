@@ -72,7 +72,9 @@ note holds only numbers, never the text of other facts.
 - `tests/facts/test_consolidate_pass_fixes.py::test_forget_leaves_no_entity_or_slot_name_in_passes`
 - `tests/facts/test_pin_cap_approve.py::test_pin_cap_note_keeps_no_fact_text_in_the_log_after_forget`
 - `tests/test_stateful_forget.py::test_stateful_forget_leaves_zero_bytes_and_preserves_invariants`
+- `tests/facts/test_delete_fence.py`
 - `tests/ingest/test_ingest.py`
+- `tests/benchmarks/test_epistemic_suite.py`
 
 **Known gaps.**
 - Physical SSD wear-leveling / filesystem journaling beneath SQLite is outside application
@@ -93,6 +95,8 @@ when a remote or shared model is unreachable.
 - `tests/search/test_local_embed.py`
 - `tests/search/test_shared.py`
 - `tests/search/test_shared_spawn.py`
+- `tests/search/test_int8_vectors.py`
+- `tests/search/test_chunk_pooling.py`
 - `tests/facts/test_backfill.py`
 - `tests/facts/test_audit3b_failed_embedding_queue.py`
 - `tests/evals/test_run.py::test_a_scenario_that_needs_embeddings_is_skipped_without_a_model`
@@ -113,8 +117,12 @@ key); conflicts are surfaced for explicit `supersede` or `confirm`.
 - `tests/search/test_phase2_retrieval.py`
 - `tests/search/test_audit3_lexical_conflict.py`
 - `tests/search/test_conflict_order.py`
+- `tests/search/test_entity_bridge.py`
+- `tests/search/test_mmr_diversity.py`
+- `tests/search/test_vocab_idf.py`
 - `tests/search/test_entity_drift.py::test_honorific_drift_hints_without_rewriting`
 - `tests/facts/test_slots.py::test_same_slot_surfaces_first_opens_conflict_and_never_auto_closes`
+- `tests/evals/test_tasks_v2.py`
 - `evals/scenarios/conflict-08-ejaan-entitas-berbeda.json`
 - `evals/scenarios/conflict-09-slot-tiga-nilai.json`
 - `evals/scenarios/conflict-10-konsolidasi-bersihkan-toko.json`
@@ -154,6 +162,7 @@ by default so the default tool schema stays within its size budget.
 - `tests/integrations/test_hook_inject_recall.py::test_user_prompt_injects_hits_skips_short_brief_and_repeats_and_prevents_tag_escape`
 - `tests/integrations/test_multi_harness.py`
 - `tests/cli/test_setup.py`
+- `tests/cli/test_studio_cli.py`
 - `tests/ingest/test_dialogue_chunking.py`
 
 **Known gaps.**

@@ -17,6 +17,9 @@ long enough to be unloaded (300 seconds by default).
 | 2026-11-23 | Windows 11 (AMD64) | 3.14.3 | 2.3.0 | none | 500 | 75.9 | 79.5 | 79.5 |
 | 2026-11-23 | Windows 11 (AMD64) | 3.14.3 | 2.3.0 | local (xenova/multilingual-e5-small) | 500 | 76.0 | 275.0 | 324.1 |
 | 2026-11-23 | Windows 11 (AMD64) | 3.14.3 | 2.3.0 | local (intfloat/multilingual-e5-small) | 500 | 76.1 | 608.6 | 932.9 |
+| 2026-12-02 | Linux 6.18.44-fc-v1098 (x86_64) | 3.13.18 | 2.3.0 | none | 500 | 71.5 | 75.7 | 75.7 |
+| 2026-12-02 | Linux 6.18.44-fc-v1098 (x86_64) | 3.13.18 | 2.3.0 | local (default model) | 500 | 71.5 | 285.9 | 319.8 |
+| 2026-12-17 | Linux 6.12.121+deb13-cloud-amd64 (x86_64) | 3.13.5 | 2.3.0 | none | 500 | 75.5 | 80.3 | 80.3 |
 
 Without a model the server imports neither NumPy nor ONNX Runtime, whether or not they are
 installed.
@@ -90,8 +93,5 @@ standard library: `K32GetProcessMemoryInfo` on Windows, `/proc/<pid>/status` on 
 
 - Windows 11: measured, tables above. The first row is from Python 3.11.16 and the others
   from Python 3.14.3, so the two baselines (70 MB and 76 MB) are not directly comparable.
-- Linux, including the 7.7 GB VPS: **not measured yet.** Run the two commands above there
-  and commit the rows. OQ-19 (the threshold) stays open until then.
+- Linux: measured on two x86_64 hosts (2026-12-02 container with Python 3.13.18, both `none` and `local`; and 2026-12-17 cloud VM with Python 3.13.5, `none`); `local` on the 2026-12-17 VM and `measure_embed_ram.py` on Linux are not measured yet. OQ-19 (the threshold) stays open.
 - macOS: not measured.
-| 2026-12-02 | Linux 6.18.44-fc-v1098 (x86_64) | 3.13.18 | 2.3.0 | none | 500 | 71.5 | 75.7 | 75.7 |
-| 2026-12-02 | Linux 6.18.44-fc-v1098 (x86_64) | 3.13.18 | 2.3.0 | local (default model) | 500 | 71.5 | 285.9 | 319.8 |

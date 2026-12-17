@@ -12,15 +12,15 @@
   },
   "top": 50,
   "limit": null,
-  "shard": "0/4 to 3/4, run as four processes and merged",
+  "shard": null,
   "questions": 500,
   "date_parse_failures": 0,
   "facts_stored": 45263,
   "facts_refused": 19,
-  "ingatan_version": "0.3.0",
-  "git_commit": "2ec27a48d6260aac4b89478c6d0452eb716712a3",
+  "ingatan_version": "0.4.0",
+  "git_commit": "c43d0906808e4be6244156578ecc93ab7d1ed006",
   "python": "3.13.5",
   "platform": "Linux-6.12.121+deb13-cloud-amd64-x86_64-with-glibc2.41",
-  "started": "2026-12-17T06:41:17Z",
-  "ended": "2026-12-17T06:49:48Z"
+  "started": "2026-12-17T19:28:43Z",
+  "ended": "2026-12-17T19:31:42Z"
 }

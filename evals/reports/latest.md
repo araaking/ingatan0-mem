@@ -1,7 +1,7 @@
 # Ingatan eval report
 
 Date: 2026-12-17  
-Result: 90 scenarios: 87 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
+Result: 101 scenarios: 98 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
 
@@ -9,14 +9,14 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 97.9% (94 checks) | over 80% |
-| hit@1 | 91.5% (94 checks) | higher is better |
-| MRR@10 | 0.861 (94 checks) | higher is better |
-| stale rate | 0.0% (123 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 199 results) | 0 |
+| recall@5 | 98.1% (107 checks) | over 80% |
+| hit@1 | 92.5% (107 checks) | higher is better |
+| MRR@10 | 0.848 (107 checks) | higher is better |
+| stale rate | 0.0% (136 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 227 results) | 0 |
 | tokens per brief | mean 84, max 256 (24 briefs) | about 1,000 |
-| tokens per recall | mean 41 (123 recalls) | reported |
-| recall time | p50 3.3 ms, p95 7.3 ms | reported (machine-dependent) |
+| tokens per recall | mean 43 (136 recalls) | reported |
+| recall time | p50 3.1 ms, p95 5.3 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
@@ -24,15 +24,16 @@ Network attempts during the run: 0
 |---|---|---|---|---|
 | accent | 1 | 100.0% | 100.0% | 1.000 |
 | brief | 3 | 100.0% | 100.0% | 1.000 |
-| conflict | 17 | 100.0% | 100.0% | 0.804 |
+| conflict | 18 | 100.0% | 100.0% | 0.800 |
 | dedupe | 2 | 100.0% | 100.0% | 0.750 |
 | filter | 1 | 100.0% | 100.0% | 1.000 |
 | forget | 3 | 100.0% | 100.0% | 1.000 |
-| graph | 1 | 100.0% | 100.0% | 1.000 |
+| graph | 5 | 100.0% | 100.0% | 0.812 |
 | inflection | 10 | 100.0% | 90.0% | 0.933 |
 | leak-agent | 4 | 100.0% | 100.0% | 1.000 |
 | leak-business | 4 | 100.0% | 100.0% | 1.000 |
 | literal | 4 | 100.0% | 100.0% | 1.000 |
+| multisession | 2 | 100.0% | 100.0% | 0.708 |
 | noise | 2 | 100.0% | 100.0% | 1.000 |
 | paraphrase | 2 | 0.0% | 0.0% | 0.000 |
 | partial-word | 4 | 100.0% | 75.0% | 0.875 |
@@ -41,7 +42,7 @@ Network attempts during the run: 0
 | retract | 2 | 100.0% | 100.0% | 1.000 |
 | stale | 9 | 100.0% | 100.0% | 1.000 |
 | supersede | 5 | 100.0% | 100.0% | 0.917 |
-| temporal | 3 | 100.0% | 100.0% | 0.750 |
+| temporal | 9 | 100.0% | 100.0% | 0.789 |
 | usage | 6 | 100.0% | 100.0% | 0.875 |
 
 Definitions are in `evals/README.md`.
@@ -71,6 +72,7 @@ Definitions are in `evals/README.md`.
 | conflict-08-tanggal-dengan-dan-tanpa-tahun | conflict | pattern | PASS |  |
 | conflict-09-slot-tiga-nilai | conflict | pattern | PASS |  |
 | conflict-10-konsolidasi-bersihkan-toko | conflict | pattern | PASS |  |
+| conflict-12-idf-veto | conflict | pattern | PASS |  |
 | conflict-incident-01-entitas-umum-tidak-konflik | conflict | incident | PASS |  |
 | conflict-incident-02-snapshot-beda-tanggal-tidak-konflik | conflict | incident | PASS |  |
 | dedupe-01-duplikat-teks-sama | dedupe | pattern | PASS |  |
@@ -81,6 +83,10 @@ Definitions are in `evals/README.md`.
 | forget-03-fakta-bisnis-dihapus-oleh-user | forget | pattern | PASS |  |
 | graph-01-dua-lompatan | graph | pattern | PASS |  |
 | graph-02-derived-check-first | graph | pattern | PASS |  |
+| graph-03-entity-bridge-id | graph | pattern | PASS |  |
+| graph-04-entity-bridge-en | graph | pattern | PASS |  |
+| graph-05-superhub-guard | graph | pattern | PASS |  |
+| graph-06-auto-entity-dialogue | graph | pattern | PASS |  |
 | inflection-01-kirim-vs-pengiriman | inflection | pattern | PASS |  |
 | inflection-02-pesan-vs-pemesanan | inflection | pattern | PASS |  |
 | inflection-03-tagih-vs-penagihan | inflection | pattern | PASS |  |
@@ -104,6 +110,8 @@ Definitions are in `evals/README.md`.
 | literal-02-camel-case | literal | pattern | PASS |  |
 | literal-03-file-path | literal | pattern | PASS |  |
 | literal-04-quoted-phrase | literal | pattern | PASS |  |
+| multisession-01-ringkasan-3-sesi | multisession | pattern | PASS |  |
+| multisession-02-neighbor-turn | multisession | pattern | PASS |  |
 | noise-01-pertanyaan-di-luar-topik-tanpa-hasil | noise | pattern | PASS |  |
 | noise-incident-01-tabrakan-satu-kata-di-luar-topik | noise | incident | PASS |  |
 | paraphrase-01-jam-tutup-operasional | paraphrase | pattern | XFAIL | step 2 (recall): query 'batas akhir operasional malam': expected in top 5: f1; top 5 was nothing |
@@ -136,6 +144,10 @@ Definitions are in `evals/README.md`.
 | temporal-01-bulan-lalu | temporal | pattern | PASS |  |
 | temporal-02-between-filter | temporal | pattern | PASS |  |
 | temporal-03-hari-dan-pertama-kali | temporal | pattern | PASS |  |
+| temporal-04-kemarin-anchor | temporal | pattern | PASS |  |
+| temporal-05-urutan-kronologis | temporal | pattern | PASS |  |
+| temporal-06-rencana-masa-depan | temporal | pattern | PASS |  |
+| temporal-07-selisih-hari-en | temporal | pattern | PASS |  |
 | usage-01-fakta-populer-yang-salah | usage | pattern | PASS |  |
 | usage-02-pemakaian-memecah-seri | usage | pattern | PASS |  |
 | usage-03-umpan-balik-fakta | usage | pattern | PASS |  |

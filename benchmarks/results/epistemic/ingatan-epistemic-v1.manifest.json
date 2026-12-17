@@ -1,0 +1,16 @@
+{
+  "suite": "ingatan-epistemic-v1",
+  "cases": 60,
+  "passed": 60,
+  "failed": 0,
+  "pass_rate": 1.0,
+  "leak_rate": 0.0,
+  "forget_byte_leaks": 0,
+  "mean_token_saving_pct": 48.91,
+  "ingatan_version": "0.4.0",
+  "git_commit": "c43d0906808e4be6244156578ecc93ab7d1ed006",
+  "python": "3.13.5",
+  "platform": "Linux-6.12.121+deb13-cloud-amd64-x86_64-with-glibc2.41",
+  "started": "2026-12-17T19:43:27Z",
+  "ended": "2026-12-17T19:43:31Z"
+}
