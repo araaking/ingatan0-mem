@@ -19,6 +19,7 @@ from ingatan.facts.consolidate import (
     finish_pass,
     start_pass,
 )
+from ingatan.facts.create import MAX_FIELDS_PER_CALL
 from ingatan.scope import Context
 
 __all__ = ["ConsolidateLlmReport", "consolidate_with_llm"]
@@ -33,6 +34,42 @@ related facts. Rules:
     "entities": ["..."], "derived_from": ["f_..."]}]}
 When no summary is needed, answer {"summaries": []}.
 """
+
+
+def _parse_json_object(answer: str) -> dict[str, Any]:
+    """Decode the JSON object in `answer`, tolerating surrounding prose with `{}`."""
+    stripped = answer.strip()
+    try:
+        parsed: Any = json.loads(stripped)
+    except (ValueError, RecursionError):
+        parsed = None
+    if isinstance(parsed, dict):
+        return parsed  # pyright: ignore[reportUnknownVariableType]
+    decoder = json.JSONDecoder()
+    fallback: dict[str, Any] | None = None
+    pos = 0
+    while (idx := answer.find("{", pos)) != -1:
+        try:
+            obj, end = decoder.raw_decode(answer, idx)
+        except (ValueError, RecursionError):
+            pos = idx + 1
+            continue
+        if isinstance(obj, dict):
+            if "summaries" in obj:
+                return obj  # pyright: ignore[reportUnknownVariableType]
+            if fallback is None:
+                fallback = obj  # pyright: ignore[reportUnknownVariableType]
+        pos = max(end, idx + 1)
+    if fallback is not None:
+        return fallback
+    raise ValueError("no JSON object found in model answer")
+
+
+def _clean_str_list(raw: Any) -> list[str] | None:
+    if not isinstance(raw, list):
+        return None
+    cleaned = [item.strip() for item in raw if isinstance(item, str) and item.strip()]  # pyright: ignore[reportUnknownVariableType]
+    return cleaned[:MAX_FIELDS_PER_CALL] if cleaned else None
 
 
 @dataclass(frozen=True)
@@ -59,37 +96,47 @@ def consolidate_with_llm(
     try:
         if work.groups:
             answer = llm.chat(cfg, _SYSTEM, work.text)
-            start, end = answer.find("{"), answer.rfind("}")
-            payload: Any = json.loads(answer[start : end + 1] if 0 <= start < end else answer)
-            items = payload.get("summaries") if isinstance(payload, dict) else []
+            payload = _parse_json_object(answer)
+            items = payload.get("summaries")
             allowed_ids = {fid for g in work.groups for fid in g.fact_ids}
             for item in items if isinstance(items, list) else []:
                 if not isinstance(item, dict):
                     skipped += 1
                     continue
-                text = str(item.get("text") or "").strip()
-                raw_sources = item.get("derived_from")
+                raw_text = item.get("text")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+                text = raw_text.strip() if isinstance(raw_text, str) else ""
+                raw_sources = item.get("derived_from")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
                 sources = (
-                    [str(s).strip() for s in raw_sources if str(s).strip() in allowed_ids]
+                    list(
+                        dict.fromkeys(
+                            s.strip()
+                            for s in raw_sources
+                            if isinstance(s, str) and s.strip() in allowed_ids
+                        )
+                    )[:MAX_FIELDS_PER_CALL]
                     if isinstance(raw_sources, list)
                     else []
                 )
                 if not text or not sources:
                     skipped += 1
                     continue
-                kws = item.get("keywords") if isinstance(item.get("keywords"), list) else None
-                ents = item.get("entities") if isinstance(item.get("entities"), list) else None
-                res = facts.remember(
-                    ctx,
-                    text,
-                    keywords=[str(k) for k in kws] if kws else None,
-                    entities=[str(e) for e in ents] if ents else None,
-                    tier="business",
-                    derived_from=sources,
-                    source={"consolidated_by": llm.model_label(cfg)},
-                    as_proposal=True,
-                )
-                if res.proposal_id is not None:
+                kws = _clean_str_list(item.get("keywords"))  # pyright: ignore[reportUnknownMemberType]
+                ents = _clean_str_list(item.get("entities"))  # pyright: ignore[reportUnknownMemberType]
+                try:
+                    res = facts.remember(
+                        ctx,
+                        text,
+                        keywords=kws,
+                        entities=ents,
+                        tier="business",
+                        derived_from=sources,
+                        source={"consolidated_by": llm.model_label(cfg)},
+                        as_proposal=True,
+                    )
+                except IngatanError:
+                    skipped += 1
+                    continue
+                if res.proposal_id is not None and not res.already_pending:
                     proposed += 1
                 else:
                     skipped += 1

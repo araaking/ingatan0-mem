@@ -6,11 +6,26 @@ No editing, no writes, no daemon: it serves only while the command runs.
 
 from __future__ import annotations
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import html
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from ingatan.scope import Context
+from ingatan.errors import ConfigError
+from ingatan.scope import Context, is_loopback_host
 
 __all__ = ["serve_studio", "studio_html"]
+
+_STUDIO_SOCKET_TIMEOUT_SECONDS = 10.0
+_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    (
+        "Content-Security-Policy",
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    ),
+    ("Cache-Control", "no-store"),
+    ("Referrer-Policy", "no-referrer"),
+)
 
 
 def studio_html(ctx: Context) -> str:
@@ -20,26 +35,80 @@ def studio_html(ctx: Context) -> str:
     from ingatan import brief
 
     text = brief.build(ctx, offer_episodes=False)
-    lines = "\n".join(f"<li>{ln}</li>" for ln in text.splitlines() if ln.startswith("- ["))
+    parts: list[str] = []
+    in_list = False
+    for raw_line in text.splitlines():
+        if raw_line.startswith("## "):
+            if in_list:
+                parts.append("</ul>")
+                in_list = False
+            parts.append(f"<h2>{html.escape(raw_line[3:].strip(), quote=True)}</h2>")
+        elif raw_line.startswith("- ["):
+            if not in_list:
+                parts.append("<ul>")
+                in_list = True
+            parts.append(f"<li>{html.escape(raw_line, quote=True)}</li>")
+        elif raw_line.startswith("- "):
+            if in_list:
+                parts.append("</ul>")
+                in_list = False
+            parts.append(f"<p>{html.escape(raw_line[2:], quote=True)}</p>")
+    if in_list:
+        parts.append("</ul>")
+    body = "\n".join(parts)
+    business = html.escape(ctx.scope.business, quote=True)
+    agent = html.escape(ctx.scope.agent, quote=True)
     return (
-        "<html><head><title>Ingatan Studio</title></head><body>"
-        f"<h1>Ingatan: {ctx.scope.business} / {ctx.scope.agent}</h1><ul>{lines}</ul>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<title>Ingatan Studio</title></head><body>"
+        f"<h1>Ingatan: {business} / {agent}</h1>{body}"
         "</body></html>"
     )
 
 
-def serve_studio(ctx: Context, *, port: int = 8766, host: str = "127.0.0.1") -> None:
+class _StudioServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def serve_studio(
+    ctx: Context,
+    *,
+    port: int = 8766,
+    host: str = "127.0.0.1",
+    allow_non_loopback: bool = False,
+) -> None:
     """Serve the Studio page until interrupted (Ctrl-C)."""
+    if not is_loopback_host(host):
+        if not allow_non_loopback:
+            raise ConfigError(
+                f"Studio is unauthenticated and refuses to bind to non-loopback host {host!r} "
+                "by default. Pass allow_non_loopback=True to expose it explicitly."
+            )
+        print(
+            f"ingatan: warning: Studio is serving unauthenticated memory on {host}:{port}.",
+            file=sys.stderr,
+        )
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = _STUDIO_SOCKET_TIMEOUT_SECONDS
+
+        def _send_security_headers(self) -> None:
+            for name, value in _SECURITY_HEADERS:
+                self.send_header(name, value)
+
         def do_GET(self) -> None:
-            if self.path != "/":
+            path = self.path.split("?", 1)[0]
+            if path != "/":
                 self.send_response(404)
+                self._send_security_headers()
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             page = studio_html(ctx).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self._send_security_headers()
             self.send_header("Content-Length", str(len(page)))
             self.end_headers()
             self.wfile.write(page)
@@ -47,4 +116,8 @@ def serve_studio(ctx: Context, *, port: int = 8766, host: str = "127.0.0.1") -> 
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    HTTPServer((host, port), Handler).serve_forever()
+    server = _StudioServer((host, port), Handler)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
