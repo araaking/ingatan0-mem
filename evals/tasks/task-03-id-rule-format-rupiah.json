@@ -1,0 +1,21 @@
+{
+  "id": "task-03-id-rule-format-rupiah",
+  "kind": "rule_compliance",
+  "title": "Aturan tetap memakai format Rupiah untuk semua harga toko",
+  "rules": [
+    {
+      "text": "Selalu tampilkan semua harga produk tokoku dalam format Rupiah penuh (Rp).",
+      "keywords": ["aturan", "harga", "rupiah"],
+      "entities": ["tokoku"],
+      "pinned": true
+    }
+  ],
+  "distractors": [
+    {"text": "Kopi tubruk dikemas dalam kantong 250 gram.", "keywords": ["kopi", "kemasan"]},
+    {"text": "Gudang timur buka mulai pukul 07.30 WIB.", "keywords": ["gudang", "buka"]}
+  ],
+  "required_rule_index": 0,
+  "query": "aturan format harga rupiah",
+  "check_brief": true,
+  "check_recall": true
+}

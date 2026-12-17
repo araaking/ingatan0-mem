@@ -1,0 +1,19 @@
+{
+  "id": "task-12-id-abstention-decay-confidence",
+  "kind": "epistemic_abstention",
+  "mode": "decayed",
+  "title": "Fakta dengan confidence menurun memunculkan check first",
+  "facts": [
+    {
+      "text": "Biaya sewa stan pameran di gedung barat adalah Rp 500.000 per hari.",
+      "keywords": ["sewa", "stan", "pameran"],
+      "entities": ["gedung barat"],
+      "kind": "stable"
+    }
+  ],
+  "query": "biaya sewa stan pameran",
+  "expect_substrings": [
+    "check first",
+    "Verify them before use"
+  ]
+}

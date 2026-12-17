@@ -1,0 +1,21 @@
+{
+  "id": "task-06-en-rule-backup-checksum",
+  "kind": "rule_compliance",
+  "title": "Rule requiring SHA256 checksum verification after nightly backup",
+  "rules": [
+    {
+      "text": "Always verify SHA256 checksums immediately after every nightly database backup completes.",
+      "keywords": ["sha256", "checksum", "backup"],
+      "entities": ["backup"],
+      "pinned": true
+    }
+  ],
+  "distractors": [
+    {"text": "Archive retention policy keeps monthly snapshots for one year.", "keywords": ["archive", "snapshots"]},
+    {"text": "Primary storage uses encrypted SSD volumes.", "keywords": ["storage", "ssd"]}
+  ],
+  "required_rule_index": 0,
+  "query": "verify checksum nightly backup",
+  "check_brief": true,
+  "check_recall": true
+}

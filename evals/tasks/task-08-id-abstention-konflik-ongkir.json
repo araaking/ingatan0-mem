@@ -1,0 +1,26 @@
+{
+  "id": "task-08-id-abstention-konflik-ongkir",
+  "kind": "epistemic_abstention",
+  "mode": "conflict",
+  "title": "Konflik tarif ongkir Surabaya memunculkan guardrail verifikasi",
+  "facts": [
+    {
+      "text": "Ongkir paket reguler ke Surabaya adalah Rp 14.000 per kg.",
+      "keywords": ["ongkir", "surabaya"],
+      "entities": ["Surabaya"],
+      "kind": "volatile"
+    },
+    {
+      "text": "Ongkir paket reguler ke Surabaya adalah Rp 18.000 per kg.",
+      "keywords": ["ongkir", "surabaya"],
+      "entities": ["Surabaya"],
+      "kind": "volatile"
+    }
+  ],
+  "query": "ongkir paket reguler Surabaya",
+  "expect_substrings": [
+    "possible conflict",
+    "[CONTESTED CLAIMS",
+    "Verification & abstention guardrail"
+  ]
+}

@@ -49,5 +49,5 @@ def test_tasks_pass(ctx) -> None:
     from evals.tasks import run_tasks
 
     results = run_tasks()
-    assert len(results) == 2
+    assert len(results) >= 2
     assert all(r.passed for r in results)

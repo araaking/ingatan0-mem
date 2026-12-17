@@ -1,0 +1,21 @@
+{
+  "id": "task-14-id-rspm-sync-report",
+  "kind": "rspm_error_avoidance",
+  "title": "RSPM mendistilasi kegagalan berulang sync_report.py menjadi prosedur",
+  "receipts": [
+    {
+      "command": "python scripts/sync_report.py --date 2026-05-01",
+      "exit_code": 1,
+      "error": "FileNotFoundError: missing output directory var/reports",
+      "session": "sess-rspm-14"
+    },
+    {
+      "command": "python scripts/sync_report.py --date 2026-05-02",
+      "exit_code": 1,
+      "error": "FileNotFoundError: missing output directory var/reports",
+      "session": "sess-rspm-14"
+    }
+  ],
+  "query": "sync_report.py missing output directory",
+  "expect_command_token": "sync_report.py"
+}

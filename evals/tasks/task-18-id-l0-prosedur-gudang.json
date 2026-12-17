@@ -1,0 +1,15 @@
+{
+  "id": "task-18-id-l0-prosedur-gudang",
+  "kind": "token_budget_drilldown",
+  "title": "Recall L0 hemat >= 30% token untuk prosedur penerimaan gudang",
+  "facts": [
+    {
+      "text": "Prosedur penerimaan barang gudang barat dimulai dengan pemindaian kode batch setiap palet yang masuk. Petugas wajib mencocokkan surat jalan pemasok dengan daftar pesanan pembelian, menimbang ulang sampel acak, dan mencatat selisih di log harian.",
+      "keywords": ["prosedur", "gudang", "palet"],
+      "entities": ["gudang barat"]
+    }
+  ],
+  "target_index": 0,
+  "query": "prosedur penerimaan gudang barat",
+  "min_saving_pct": 30.0
+}

@@ -24,6 +24,7 @@ from ingatan.cli import (  # noqa: F401  (importing registers every command)
     cmd_semantic,
     cmd_server,
     cmd_sleep,
+    cmd_studio,
     cmd_tokens,
 )
 from ingatan.cli._shared import (

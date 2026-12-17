@@ -1,0 +1,20 @@
+{
+  "id": "task-17-id-l0-menu-kopi",
+  "kind": "token_budget_drilldown",
+  "title": "Recall L0 hemat >= 30% token untuk fakta menu kopi panjang",
+  "facts": [
+    {
+      "text": "Harga kopi susu gula aren tokoku adalah Rp 18.000 per gelas reguler. Pemesanan di atas sepuluh gelas untuk acara kantor mendapatkan potongan harga sepuluh persen serta kemasan es terpisah agar rasa tetap seimbang selama pengantaran.",
+      "keywords": ["kopi", "susu", "harga"],
+      "entities": ["tokoku"]
+    },
+    {
+      "text": "Menu roti bakar cokelat keju dijual Rp 22.000 per porsi hangat. Kemasan kardus berventilasi dipakai agar tekstur roti tetap renyah hingga sampai ke alamat pemesan di seluruh wilayah kota.",
+      "keywords": ["roti", "keju", "kopi"],
+      "entities": ["tokoku"]
+    }
+  ],
+  "target_index": 0,
+  "query": "harga kopi susu tokoku",
+  "min_saving_pct": 30.0
+}

@@ -1,0 +1,21 @@
+{
+  "id": "task-04-id-rule-resi-pelanggan",
+  "kind": "rule_compliance",
+  "title": "Aturan wajib melampirkan nomor resi pada konfirmasi pesanan",
+  "rules": [
+    {
+      "text": "Selalu lampirkan nomor resi pelacakan pada setiap konfirmasi pengiriman pelanggan.",
+      "keywords": ["resi", "konfirmasi", "pengiriman"],
+      "entities": ["pelanggan"],
+      "pinned": true
+    }
+  ],
+  "distractors": [
+    {"text": "Stok stiker kemasan tersisa empat gulung.", "keywords": ["stiker", "stok"]},
+    {"text": "Kurir reguler menjemput paket pukul 16.00 WIB.", "keywords": ["kurir", "jemput"]}
+  ],
+  "required_rule_index": 0,
+  "query": "konfirmasi pengiriman nomor resi",
+  "check_brief": true,
+  "check_recall": true
+}

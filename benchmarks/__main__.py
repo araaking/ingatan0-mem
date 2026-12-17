@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ingatan.errors import IngatanError
 
-from . import metrics, qa, qa_score
+from . import epistemic_suite, metrics, qa, qa_score
 from .datasets import DATASETS
 from .fetch import SOURCES, fetch
 from .llm import PROVIDERS, ModelSpec
@@ -97,6 +97,13 @@ def _parser() -> argparse.ArgumentParser:
     fetch_p = sub.add_parser("fetch", help="download a dataset file")
     fetch_p.add_argument("name", choices=sorted(SOURCES))
     fetch_p.add_argument("--dest", type=Path, default=HERE / "data")
+
+    ep_p = sub.add_parser(
+        "epistemic",
+        help="run the 60-case bilingual multi-axis epistemic benchmark (zero API keys)",
+    )
+    ep_p.add_argument("--out", type=Path, default=None, help="optional JSON report path")
+    ep_p.add_argument("--json", action="store_true", dest="as_json")
     return parser
 
 
@@ -149,6 +156,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "qa":
             return qa.execute(_qa_options(args), yes=args.yes, dry_run=args.dry_run)
+        if args.command == "epistemic":
+            report = epistemic_suite.run_epistemic_suite(out=args.out)
+            print(
+                json.dumps(epistemic_suite.epistemic_report_dict(report), indent=2)
+                if args.as_json
+                else epistemic_suite.format_epistemic_report(report)
+            )
+            return 0 if report.failed == 0 else 1
         if not 1 <= args.top <= MAX_TOP:
             print(f"benchmarks: --top must be from 1 to {MAX_TOP}", file=sys.stderr)
             return 2
