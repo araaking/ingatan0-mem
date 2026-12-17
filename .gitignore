@@ -16,6 +16,7 @@ evals/reports/*
 !evals/reports/latest-semantic.md
 !evals/reports/latest-semantic-defer.md
 !evals/reports/latest-extraction.md
+!evals/reports/latest-tasks.md
 .coverage
 htmlcov/
 .idea/

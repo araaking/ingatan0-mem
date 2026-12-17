@@ -1,8 +1,8 @@
 # Plan perbaikan v2 — dari 16 repo kompetitor
 
 Status (updated 2026-12-17):
-- **Shipped & wired (`v0.4.0`–`v0.5` audit upgrades):** **G1–G3**, **G5–G9**, **G12**, **G14** (`reflect`), **G15** (`evals/tasks/`), migrations `0018`–`0022`, `note_links` extraction/resolution (**G11** core), `ingest/connectors.py` + `ingatan ingest --connector` (**G13** connectors), and schema/core helpers for **G4** (`capture_receipt`, migration `0019`) and **G10** (`SessionStart` compact + `ingatan demo`).
-- **Pending:** **G4** `post-tool-use` hook + RSPM clustering; **G10** `pre-compact` hook; **G11** optional file watcher / bidirectional `--watch` + `export --wiki`; **G13** `ingatan studio` CLI command (library module `src/ingatan/studio.py` exists, CLI wiring deferred).
+- **Shipped & wired (`v0.4.0`–`v0.5` audit upgrades):** **G1–G10**, **G12**, **G13** (`ingest/connectors.py` + `ingatan ingest --connector` + `studio.py` + `ingatan studio` CLI), **G14** (`reflect`), **G15** (`evals/tasks` v2 20 tasks + `ingatan-epistemic-v1` 60-case benchmark), migrations `0018`–`0025`, `note_links` extraction/resolution (**G11** core + 1-hop note companion), `PostToolUse` & `PreCompact` hooks + RSPM `distill_tool_failures` (**G4**), and opt-in `[consolidate] auto_sleep`.
+- **Pending:** **G11** optional file watcher / bidirectional `--watch` + `export --wiki`.
 
 Ditulis 2026-12-11.
 
