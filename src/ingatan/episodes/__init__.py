@@ -140,12 +140,21 @@ def _episode(row: sqlite3.Row) -> Episode:
     )
 
 
+_CONTROLS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+_LINE_BREAKS = re.compile("\r\n?")
+
+
+def _strip_controls(text: str) -> str:
+    """`text` without control or bidi override chars; CRLF/CR become LF."""
+    return _CONTROLS.sub("", _LINE_BREAKS.sub("\n", text))
+
+
 def _clean(text: str, limit: int = TRUNCATE_AT) -> str:
-    # Strip private/injected blocks first, then redact before cutting: a cut in the middle of
-    # a key would hide it from the patterns. Only the part that can be kept, plus a margin,
-    # is redacted at all.
+    # Strip private/injected blocks and control chars first, then redact before cutting:
+    # a cut or control char in the middle of a key would hide it from the patterns.
     stripped, _ = strip_blocks(text)
-    return redact(stripped[: limit + REDACT_MARGIN])[:limit]
+    cleaned = _strip_controls(stripped)
+    return redact(cleaned[: limit + REDACT_MARGIN])[:limit]
 
 
 def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | None = None) -> int:
@@ -157,11 +166,13 @@ def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | 
     """
     stripped_user, user_had_blocks = strip_blocks(user_text)
     stripped_assistant, _ = strip_blocks(assistant_text)
-    if user_had_blocks and not stripped_user.strip():
+    clean_user = _strip_controls(stripped_user)
+    clean_assistant = _strip_controls(stripped_assistant)
+    if user_had_blocks and not clean_user.strip():
         raise ValidationError("The user message is empty after removing private or context blocks.")
-    if not stripped_user.strip() and not stripped_assistant.strip():
+    if not clean_user.strip() and not clean_assistant.strip():
         raise ValidationError("Both messages are empty; there is nothing to record.")
-    signal = detect_signal(stripped_user)
+    signal = detect_signal(clean_user)
     with transaction(ctx.business):
         cursor = ctx.business.execute(
             "INSERT INTO episodes "
@@ -170,8 +181,8 @@ def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | 
             (
                 ctx.scope.agent,
                 None if session is None else _clean(session, SESSION_MAX),
-                redact(stripped_user[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
-                redact(stripped_assistant[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
+                redact(clean_user[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
+                redact(clean_assistant[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
                 timeutil.iso(timeutil.now()),
                 signal,
             ),
@@ -237,38 +248,58 @@ def capture_receipt(
 
     Only verification commands (`test|lint|build|check`) or failures
     (`exit_code != 0`) are stored; anything else returns None. The stored
-    text is `command` + the first 160 chars of `error` (redacted);
-    stdout/stderr beyond that is never kept.
+    text is `command` + the first 160 chars of `error` (redacted, private
+    blocks and control characters stripped); stdout/stderr beyond that is
+    never kept.
     """
-    cmd = (command or "").strip()
-    if not cmd:
+    if getattr(ctx.scope, "read_only", False):
         return None
-    lowered = cmd.casefold()
-    if not any(k in lowered for k in ("test", "lint", "build", "check")) and exit_code == 0:
-        return None
-    err = redact((error or "").strip()[:160])
-    receipt = json.dumps({"command": cmd[:500], "exit_code": exit_code, "error": err})
-    role = "tool" if exit_code == 0 else "tool_error"
-    user_text = f"{cmd} (exit {exit_code})"
-    assistant_text = err[:TRUNCATE_AT] if err else f"exit {exit_code}"
-    with transaction(ctx.business):
-        cursor = ctx.business.execute(
-            "INSERT INTO episodes "
-            "(agent, session, user_text, assistant_text, created_at, status, signal, "
-            "actor_role, verified, receipt) "
-            "VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, 1, ?)",
-            (
-                ctx.scope.agent,
-                None if session is None else _clean(session, SESSION_MAX),
-                redact(user_text[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
-                redact(assistant_text[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
-                timeutil.iso(timeutil.now()),
-                role,
-                receipt,
-            ),
+    try:
+        raw_cmd, _ = strip_blocks(command or "")
+        cmd_clean = _strip_controls(raw_cmd).strip()
+        if not cmd_clean:
+            return None
+        lowered = cmd_clean.casefold()
+        if not any(k in lowered for k in ("test", "lint", "build", "check")) and exit_code == 0:
+            return None
+        raw_err, _ = strip_blocks(error or "")
+        err_clean = _strip_controls(raw_err).strip()
+        signal = (
+            POISON_SIGNAL
+            if (is_poisoning(cmd_clean) is not None or is_poisoning(err_clean) is not None)
+            else None
         )
-    assert cursor.lastrowid is not None
-    return cursor.lastrowid
+        cmd = redact(cmd_clean[: 500 + REDACT_MARGIN])[:500]
+        err = redact(err_clean[: 160 + REDACT_MARGIN])[:160]
+        receipt = json.dumps({"command": cmd, "exit_code": exit_code, "error": err})
+        role = "tool" if exit_code == 0 else "tool_error"
+        user_text = f"{cmd} (exit {exit_code})"
+        assistant_text = err[:TRUNCATE_AT] if err else f"exit {exit_code}"
+        with transaction(ctx.business):
+            cursor = ctx.business.execute(
+                "INSERT INTO episodes "
+                "(agent, session, user_text, assistant_text, created_at, status, signal, "
+                "actor_role, verified, receipt) "
+                "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, 1, ?)",
+                (
+                    ctx.scope.agent,
+                    None if session is None else _clean(session, SESSION_MAX),
+                    redact(user_text[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
+                    redact(assistant_text[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
+                    timeutil.iso(timeutil.now()),
+                    signal,
+                    role,
+                    receipt,
+                ),
+            )
+            pruned = _prune_pending(ctx)
+        if pruned:
+            _checkpoint_once(ctx)
+        assert cursor.lastrowid is not None
+        return cursor.lastrowid
+    except Exception as exc:
+        _log_failure(ctx.scope.home, exc)
+        return None
 
 
 def _log_failure(home: Path | None, exc: BaseException) -> None:
@@ -364,6 +395,7 @@ def pending(ctx: Context, limit: int, *, max_failures: int | None = None) -> lis
     """
     rows = ctx.business.execute(
         "SELECT * FROM episodes WHERE agent = :agent AND status = 'pending' "
+        "AND (signal IS NULL OR signal != 'poisoned') "
         "AND (:max IS NULL OR extract_failures < :max) "
         "ORDER BY CASE WHEN signal = 'correction' THEN 0 ELSE 1 END, id ASC LIMIT :limit",
         {"agent": ctx.scope.agent, "max": max_failures, "limit": max(limit, 0)},

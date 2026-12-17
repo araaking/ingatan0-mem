@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from ingatan.facts.create import (
     next_review,
     withdrawn_detail,
 )
+from ingatan.facts.links import pin_cap_message, pinned_in_tier
 from ingatan.scope import Context, find_fact
 from ingatan.search import embed as embed_store
 from ingatan.search.trust import apply_outcome
@@ -196,6 +198,9 @@ def _promote_and_supersede(
         "similar": [],
     }
     now = now_iso()
+    if payload.get("valid_from") and str(payload["valid_from"]) > now:
+        fields["valid_from"] = str(payload["valid_from"])
+    pin_note = ""
     with transaction(ctx.business), transaction(old_conn), transaction(ctx.glob):
         # Read again under the write lock: another process may have closed either fact.
         old_row = reload_open(old_conn, str(old_row["id"]))
@@ -216,6 +221,18 @@ def _promote_and_supersede(
                 f"Not promoted: this statement was {withdrawn_detail(tombstone)}. "
                 f"{old_row['id']} is left as it is. If it is true after all, tell the user."
             )
+        # Enforce `max_pinned` on the destination shared tier (excluding `old_row`, which
+        # is closed in the same transaction below).
+        if fields["pinned"]:
+            dest_tier = str(old_row["tier"])
+            current_pins = [
+                r for r in pinned_in_tier(ctx, dest_tier) if str(r["id"]) != str(old_row["id"])
+            ]
+            if len(current_pins) >= ctx.scope.max_pinned:
+                fields["pinned"] = False
+                pin_note = pin_cap_message(
+                    dest_tier, current_pins, ctx.scope.max_pinned, saved_unpinned=True
+                )
         # Other open facts holding the slot get a conflict pair, as `remember` opens one
         # (the fact being replaced is closed just below, so it is not one of them).
         fields["similar"] = [
@@ -236,7 +253,7 @@ def _promote_and_supersede(
             embed_store.store_fact_embedding(
                 old_conn, promoted_id, text, ctx.scope.embeddings, vector=vec
             )
-        elif deferred:
+        elif embeddings_on:
             backfill.enqueue(old_conn, promoted_id, check_conflicts=False)
         old_conn.execute(
             "UPDATE facts SET valid_to = ?, superseded_by = ?, pending_proposal = NULL "
@@ -268,7 +285,7 @@ def _promote_and_supersede(
             },
             after=after_entry,
         )
-    if deferred and not vec:
+    if embeddings_on and not vec:
         backfill.notify(ctx.scope)
     derived_ids = derived.visible
     derived_note = (
@@ -280,6 +297,7 @@ def _promote_and_supersede(
         True,
         None,
         f"{old_row['id']} is closed and replaced by promoted {old_row['tier']} fact {promoted_id}."
+        + pin_note
         + derived_note,
     )
 
@@ -349,9 +367,10 @@ def _queue_change(
     """FR-59: a business or global fact is never closed by an agent, only by approval."""
     old_id = str(old["id"])
     after: dict[str, Any]
-    with transaction(conn):
+    lock_business = new_fact is not None and new_fact[0] is ctx.business and conn is not ctx.business
+    with (transaction(ctx.business) if lock_business else nullcontext()), transaction(conn):
         # Everything is checked under the write lock, so two agents cannot both queue a
-        # change for the same fact.
+        # change for the same fact, and a private source fact cannot be forgotten mid-queue.
         old = reload_open(conn, old_id)
         # A change waits when the fact is marked with it, and also when the mark was cleared
         # by `confirm` while the proposal itself still waits: approving it closes the fact.
@@ -384,7 +403,7 @@ def _queue_change(
             after = {"pending_proposal": proposal_id}
         else:
             assert new_fact is not None
-            source_row = new_fact[1]
+            source_row = reload_open(new_fact[0], new_id)
             if source_row["tier"] == old["tier"]:
                 # Already-approved shared fact: queue a retire-only proposal without duplicating.
                 content: dict[str, Any] = {
@@ -399,11 +418,26 @@ def _queue_change(
                 after = {"pending_proposal": proposal_id, "proposal_from_fact": new_id}
             elif source_row["tier"] == "agent":
                 payload = fact_dict(source_row)
+                cleaned_text = clean_text(str(payload["text"]))
+                cleaned_entities = clean_list(payload["entities"])
+                tombstone = _find_withdrawn(
+                    ctx,
+                    conn,
+                    tier=str(old["tier"]),
+                    category=str(payload["category"]),
+                    clean_text=cleaned_text,
+                    entities=cleaned_entities,
+                )
+                if tombstone is not None:
+                    raise ValidationError(
+                        f"Not promoted: this statement was {withdrawn_detail(tombstone)}. "
+                        f"{old_id} is left as it is. If it is true after all, tell the user."
+                    )
                 content = {
                     # Cleaned again: a row written before control characters were removed
                     # at write time may still hold some.
-                    "text": clean_text(str(payload["text"])),
-                    "entities": clean_list(payload["entities"]),
+                    "text": cleaned_text,
+                    "entities": cleaned_entities,
                     "keywords": clean_list(payload["keywords"]),
                     "kind": payload["kind"],
                     "category": payload["category"],
@@ -413,6 +447,8 @@ def _queue_change(
                     "source": payload["source"],
                     "origin_fact": new_id,  # lets forget find this copy of the text
                 }
+                if payload.get("valid_from") and str(payload["valid_from"]) > now_iso():
+                    content["valid_from"] = str(payload["valid_from"])
                 if payload.get("slot"):
                     content["slot"] = payload["slot"]
                 if payload.get("basis") and payload["basis"] != "stated":
@@ -492,9 +528,9 @@ def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = Fals
         row = reload_open(conn, fact_id)
         new_review = row["review_after"]
         new_mark = None
-        old_sources_changed = (
-            row["sources_changed_at"] if "sources_changed_at" in tuple(row.keys()) else None
-        )
+        row_keys = set(row.keys())
+        old_sources_changed = row["sources_changed_at"] if "sources_changed_at" in row_keys else None
+        old_evidence = str(row["evidence"]) if "evidence" in row_keys and row["evidence"] else None
         new_sources_changed = old_sources_changed if settle_only else None
         if settle_only:
             new_mark = row["pending_proposal"]
@@ -510,9 +546,7 @@ def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = Fals
             apply_outcome(
                 conn,
                 ctx.scope.agent,
-                str(row["category"])
-                if "category" in set(row.keys()) and row["category"]
-                else "fact",
+                str(row["category"]) if "category" in row_keys and row["category"] else "fact",
                 positive=True,
             )
         resolved = resolve_conflicts(ctx, fact_id, "confirm", only_with=named)
@@ -526,6 +560,9 @@ def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = Fals
             "reason": clean_reason,
             "resolved_conflicts": resolved,
         }
+        if not settle_only and old_evidence is not None:
+            before_confirm["evidence"] = old_evidence
+            after_confirm["evidence"] = "user_confirmed"
         if old_sources_changed is not None:
             before_confirm["sources_changed_at"] = old_sources_changed
             after_confirm["sources_changed_at"] = new_sources_changed

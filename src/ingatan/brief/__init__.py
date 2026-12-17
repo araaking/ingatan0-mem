@@ -183,17 +183,48 @@ def _facts(ctx: Context) -> tuple[list[_Item], dict[str, list[_Item]], int]:
     return check, tiers, omitted_pins
 
 
+def _profile_items(ctx: Context) -> list[_Item]:
+    """Top 5 non-doubted stable rules/preferences as clippable `_Item`s."""
+    try:
+        from ingatan.brief.rules_file import render_rules
+
+        rule_lines = [ln for ln in render_rules(ctx).splitlines() if ln.startswith("- [")][:5]
+    except sqlite3.Error:
+        return []
+    items: list[_Item] = []
+    for idx, line in enumerate(rule_lines):
+        sep = line.find("] ")
+        if sep == -1:
+            prefix, body = "", line
+        else:
+            prefix, body = line[: sep + 2], line[sep + 2 :]
+        items.append(
+            _Item(
+                rank=(0, 0, "", 0, 0, "", -idx, prefix),
+                line=line,
+                prefix=prefix,
+                body=body,
+                suffix="",
+            )
+        )
+    return items
+
+
 def _core(
     header: str,
     check: list[_Item],
     omitted: int,
     tiers: dict[str, list[_Item]],
     hidden: int = 0,
+    profile: list[_Item] | None = None,
 ) -> str:
     """The core sections. `hidden` facts left out of the tiers are counted in a last line."""
-    if check or any(tiers.values()) or omitted or hidden:
+    profile_items = profile or []
+    if profile_items or check or any(tiers.values()) or omitted or hidden:
         header = f"{header}\n{_DATA_WARNING}"
     blocks = [header]
+    if profile_items:
+        blocks.append("\n".join(["## Stable profile", *(i.line for i in profile_items)]))
     if check or omitted:
         lines = ["## Check first", _CHECK_INTRO, *(i.line for i in check)]
         if omitted:
@@ -244,6 +275,7 @@ def _fit_core(
     tiers: dict[str, list[_Item]],
     limit: int,
     omitted_pins: int = 0,
+    profile: list[_Item] | None = None,
 ) -> str:
     """The core sections cut down to at most `limit` characters."""
     # No line may take more than a share of the brief: one very long fact must not push out
@@ -251,21 +283,36 @@ def _fit_core(
     cap = max(int(limit * FACT_LINE_SHARE), MIN_FACT_LINE_CHARS)
     tiers = {name: [i.clipped(cap) for i in items] for name, items in tiers.items()}
     check = [i.clipped(cap) for i in check]
+    shown_profile = [i.clipped(cap) for i in (profile or [])]
     has_normal = any(tiers.values())
     n_facts = _count(tiers)
     total = n_facts + omitted_pins  # pins cut by `max_pinned` count as hidden everywhere
+    empty_tiers: dict[str, list[_Item]] = {name: [] for name in tiers}
+
+    # Cap `## Stable profile` so standing rules never starve check-first or normal tiers.
+    base_header_len = len(header) + 1 + len(_DATA_WARNING)
+    avail_after_header = max(0, limit - base_header_len)
+    if shown_profile and (has_normal or check):
+        profile_limit = base_header_len + int(avail_after_header * 0.35)
+        while shown_profile and len(_core(header, [], 0, empty_tiers, 0, shown_profile)) > profile_limit:
+            shown_profile.pop()
 
     # Reserve room for normal facts (pinned rules, global, business, agent) so a backlog of
-    # overdue `check first` items can never starve the rest of the brief.
+    # overdue `check first` items can never starve the rest of the brief. Measure against the
+    # room remaining after `header` (and `profile`) so a long header never drops all check items.
     shown_check = list(check)
     if has_normal and shown_check:
         if len(shown_check) > CHECK_FIRST_MAX_ITEMS:
             shown_check = shown_check[:CHECK_FIRST_MAX_ITEMS]
-        empty_tiers: dict[str, list[_Item]] = {name: [] for name in tiers}
-        check_limit = int(limit * (1.0 - MIN_TIERS_SHARE))
+        overhead_len = len(_core(header, [], 0, empty_tiers, 0, shown_profile))
+        remaining = max(0, limit - overhead_len)
+        check_limit = overhead_len + int(remaining * (1.0 - MIN_TIERS_SHARE))
         while shown_check:
             omitted_now = len(check) - len(shown_check)
-            if len(_core(header, shown_check, omitted_now, empty_tiers)) <= check_limit:
+            if (
+                len(_core(header, shown_check, omitted_now, empty_tiers, 0, shown_profile))
+                <= check_limit
+            ):
                 break
             shown_check.pop()
     omitted_check = len(check) - len(shown_check)
@@ -290,7 +337,9 @@ def _fit_core(
         name: [item for item in items if id(item) in kept_objs] for name, items in tiers.items()
     }
     while True:
-        text = _core(header, shown_check, omitted_check, tiers, total - _count(tiers))
+        text = _core(
+            header, shown_check, omitted_check, tiers, total - _count(tiers), shown_profile
+        )
         if len(text) <= limit and (n_facts == 0 or _count(tiers) > 0):
             return text
         victims = [(items[-1], name) for name, items in tiers.items() if items]
@@ -307,15 +356,26 @@ def _fit_core(
         if position not in kept:  # past the coarse cut: bounds the work for huge stores
             continue
         first_fit[name].append(item)
-        text = _core(header, shown_check, omitted_check, first_fit, total - _count(first_fit))
+        text = _core(
+            header, shown_check, omitted_check, first_fit, total - _count(first_fit), shown_profile
+        )
         if len(text) > limit:
             first_fit[name].pop()
     if any(first_fit.values()):
-        return _core(header, shown_check, omitted_check, first_fit, total - _count(first_fit))
+        return _core(
+            header, shown_check, omitted_check, first_fit, total - _count(first_fit), shown_profile
+        )
     tiers = first_fit
-    text = _core(header, shown_check, omitted_check, tiers, total)
+    text = _core(header, shown_check, omitted_check, tiers, total, shown_profile)
     if len(text) <= limit:
         return text  # no fact fits, but the check-first list and the note do
+
+    # Trim `## Stable profile` before trimming `check first`.
+    while shown_profile and len(text) > limit:
+        shown_profile.pop()
+        text = _core(header, shown_check, omitted_check, tiers, total, shown_profile)
+    if len(text) <= limit:
+        return text
 
     # Header and "check first" alone are too big: trim that list from the least used.
     shown = list(shown_check)
@@ -330,7 +390,7 @@ def _fit_core(
         cut = len(shown)
     shown = shown[:cut]
     while True:
-        text = _core(header, shown, len(check) - len(shown), tiers, total)
+        text = _core(header, shown, len(check) - len(shown), tiers, total, shown_profile)
         if len(text) <= limit or not shown:
             break
         shown.pop()
@@ -344,6 +404,7 @@ def _peek_episodes(ctx: Context, limit: int) -> list[episodes.Episode]:
     """The episodes `episodes.offer` would return next, without counting an offer."""
     rows = ctx.business.execute(
         "SELECT * FROM episodes WHERE agent = ? AND status = 'pending' "
+        "AND (signal IS NULL OR signal != 'poisoned') "
         "ORDER BY CASE WHEN signal = 'correction' THEN 0 ELSE 1 END, id ASC LIMIT ?",
         (ctx.scope.agent, limit),
     ).fetchall()
@@ -423,16 +484,6 @@ def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = Non
         f"# Ingatan brief: {ctx.scope.business} / {ctx.scope.agent}\n"
         f"Pending proposals waiting for the user: {proposals.pending_count(ctx)}"
     )
-    # G12: stable profile — top stable rules the agent should obey (supermemory ~50ms).
-    try:
-        from ingatan.brief.rules_file import render_rules
-
-        _rules = render_rules(ctx).splitlines()
-        _profile_lines = [ln for ln in _rules if ln.startswith("- [")][:5]
-        if _profile_lines:
-            header += "\n\n## Stable profile\n" + "\n".join(_profile_lines)
-    except sqlite3.Error:
-        pass
     if ctx.scope.consolidate.enabled and not ctx.scope.read_only:
         from ingatan.facts.consolidate import is_due
 
@@ -441,10 +492,12 @@ def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = Non
             if due_status.due:
                 header += f"\n{due_status.brief_line()}"
     limit = _char_limit(effective_budget)
+    # G12: stable profile — top stable rules rendered *after* `_DATA_WARNING` and budgeted.
+    profile = _profile_items(ctx)
     check, tiers, omitted_pins = _facts(ctx)
-    text = _core(header, check, 0, tiers, omitted_pins)
+    text = _core(header, check, 0, tiers, omitted_pins, profile)
     if len(text) > limit:
-        text = _fit_core(header, check, tiers, limit, omitted_pins)
+        text = _fit_core(header, check, tiers, limit, omitted_pins, profile)
 
     if offer_episodes:
         found = _peek_episodes(ctx, episodes.MAX_OFFER)
@@ -456,7 +509,7 @@ def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = Non
                 len(_EPISODES_HEAD) + 1 + len(_episode_block(found[0], None, None)),
                 int(limit * share),
             )
-            smaller = _fit_core(header, check, tiers, limit - room, omitted_pins)
+            smaller = _fit_core(header, check, tiers, limit - room, omitted_pins, profile)
             _, count = _with_episodes(smaller, found, limit)
             if count:
                 text = smaller
