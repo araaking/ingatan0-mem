@@ -68,11 +68,19 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _REFUSED_REQUEST = (400, 413, 422)
 
 
-class Unreachable(IngatanError):
+class _LlmError(IngatanError):
+    """LLM error carrying a safe remote-facing message without internal URLs or OS errors."""
+
+    def __init__(self, message: str, *, remote_message: str | None = None) -> None:
+        super().__init__(message)
+        self.remote_message = remote_message
+
+
+class Unreachable(_LlmError):
     """The endpoint gave no answer, for a reason that has nothing to do with the text."""
 
 
-class TimedOut(IngatanError):
+class TimedOut(_LlmError):
     """The request was sent and no answer came within `[llm] timeout`."""
 
 
@@ -186,29 +194,37 @@ def chat(cfg: LlmConfig, system: str, user: str) -> str:
             f"The {cfg.provider} model {model} at {base} answered with a redirect "
             f"(HTTP {exc.code} to {exc.target}). Ingatan does not follow redirects, so neither "
             "the key nor the text goes to a host you did not configure: set [llm] api_base "
-            "to the final address."
+            "to the final address.",
+            remote_message="The configured LLM endpoint rejected the request.",
         ) from exc
     except urllib.error.HTTPError as exc:
         if exc.code in _REFUSED_REQUEST:
-            raise IngatanError(
+            raise _LlmError(
                 f"The {cfg.provider} model {model} at {base} refused the request "
-                f"(HTTP {exc.code}). The text may be too long for it."
+                f"(HTTP {exc.code}). The text may be too long for it.",
+                remote_message="The configured LLM endpoint refused the request.",
             ) from exc
         raise Unreachable(
-            f"The {cfg.provider} model {model} at {base} did not answer: HTTP {exc.code}"
+            f"The {cfg.provider} model {model} at {base} did not answer: HTTP {exc.code}",
+            remote_message="The configured LLM endpoint could not be reached.",
         ) from exc
     except TimeoutError as exc:
         # Not wrapped in URLError: urllib wraps what fails while connecting and sending, so
         # a bare timeout is one that ran out while waiting for the answer.
         raise TimedOut(
-            f"The {cfg.provider} model {model} at {base} did not finish within {cfg.timeout:g} s."
+            f"The {cfg.provider} model {model} at {base} did not finish within {cfg.timeout:g} s.",
+            remote_message="The configured LLM endpoint timed out.",
         ) from exc
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         raise Unreachable(
             f"The {cfg.provider} model {model} at {base} did not answer: "
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}: {exc}",
+            remote_message="The configured LLM endpoint could not be reached.",
         ) from exc
     answer = _content(cfg.provider, data)
     if not answer:
-        raise IngatanError(f"The {cfg.provider} model {model} returned an empty answer.")
+        raise _LlmError(
+            f"The {cfg.provider} model {model} returned an empty answer.",
+            remote_message="The configured LLM returned an empty answer.",
+        )
     return answer

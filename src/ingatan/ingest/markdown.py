@@ -10,10 +10,22 @@ __all__ = ["HEADING_SEPARATOR", "Section", "extract_wikilinks", "split_sections"
 # Joins the headings of a section's ancestors: `Toko B > Ongkir`.
 HEADING_SEPARATOR = " > "
 
-_HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
-_CLOSING_HASHES = re.compile(r"(?:^|[ \t]+)#+$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _WIKILINK = re.compile(r"\[\[([^\[\]\n]{1,200})\]\]")
+
+
+def _strip_closing_hashes(title: str) -> str:
+    """Strip optional CommonMark closing `#` sequence in O(N) without regex backtracking."""
+    stripped = title.strip()
+    if not stripped.endswith("#"):
+        return stripped
+    without_hashes = stripped.rstrip("#")
+    if not without_hashes:
+        return ""
+    if without_hashes[-1] in (" ", "\t"):
+        return without_hashes.rstrip(" \t")
+    return stripped
 
 
 def extract_wikilinks(text: str) -> list[str]:
@@ -68,13 +80,18 @@ def split_sections(markdown: str, fallback_heading: str) -> list[Section]:
             body.append(line)
             continue
         if fence_match:
-            fence = fence_match.group(1)
+            opener = fence_match.group(1)
+            rest = line[fence_match.end() :]
+            # CommonMark: a backtick fence's info string cannot contain backticks
+            # (e.g. ```inline``` is an inline code span, not an opening fence).
+            if opener[0] != "`" or "`" not in rest:
+                fence = opener
             body.append(line)
             continue
         heading_match = _HEADING.match(line)
         if heading_match:
             flush()
-            title = _CLOSING_HASHES.sub("", (heading_match.group(2) or "").strip()).strip()
+            title = _strip_closing_hashes(heading_match.group(2) or "")
             level = len(heading_match.group(1))
             while trail and trail[-1][0] >= level:
                 trail.pop()

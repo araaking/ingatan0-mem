@@ -105,9 +105,10 @@ _TOO_LARGE = "too large (over 10 MiB, skipped)"
 def _files(target: Path) -> tuple[list[Path], list[Skipped]]:
     """The `.md` files under `target` (sorted), and the links that point out of it."""
     if not target.is_dir():
-        return [target], []
+        return [target.resolve()], []
     root = target.resolve()
     found: list[Path] = []
+    seen_resolved: set[Path] = set()
     outside: list[Skipped] = []
     for dirpath, dirnames, filenames in os.walk(target):
         # Not followed into linked folders either (os.walk's default).
@@ -132,22 +133,37 @@ def _files(target: Path) -> tuple[list[Path], list[Skipped]]:
                         Skipped(candidate.as_posix(), "link to a file outside the folder")
                     )
                     continue
-            found.append(candidate)
+                target_file = resolved
+            else:
+                try:
+                    target_file = candidate.resolve(strict=True)
+                except (OSError, RuntimeError):
+                    target_file = candidate
+            if target_file in seen_resolved:
+                continue
+            seen_resolved.add(target_file)
+            found.append(target_file)
     return sorted(found), outside
 
 
 def _read(file: Path, *, max_bytes: int = MAX_INGEST_BYTES) -> bytes | str:
     """The bytes of a regular file of at most `max_bytes`, or why it is skipped.
 
-    Opened without blocking and checked on the open handle: a FIFO or a device named
-    `*.md` is never read from, and a file that grows after the check is still cut off.
+    Opened without blocking and without following symlinks (`O_NOFOLLOW`) and checked on the
+    open handle: a FIFO, a swapped symlink, or a device named `*.md` is never read from, and
+    a file that grows after the check is still cut off.
     """
     too_large = (
         _TOO_LARGE
         if max_bytes == MAX_INGEST_BYTES
         else f"too large (over {max_bytes // 1024} KiB, skipped)"
     )
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         fd = os.open(file, flags)
     except OSError as exc:
