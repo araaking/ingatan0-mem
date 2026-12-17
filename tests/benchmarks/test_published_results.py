@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -80,3 +81,18 @@ def test_readme_table_figures_are_in_results(half: str) -> None:
     assert len(figures) == 16  # 8 retrieval figures and 8 accuracy figures
     for figure in figures:
         assert figure.replace(",", ".") in RESULTS_TEXT
+
+
+def test_benchmark_charts_match_results() -> None:
+    mod = runpy.run_path(
+        str(ROOT / "scripts" / "render_benchmark_charts.py"),
+        run_name="render_benchmark_charts",
+    )
+    charts: dict[str, str] = mod["render_all"](RESULTS)
+    assets = ROOT / "assets"
+    for name, expected in charts.items():
+        path = assets / name
+        assert path.is_file(), f"missing chart {name}; run scripts/render_benchmark_charts.py"
+        assert path.read_text(encoding="utf-8") == expected, (
+            f"stale chart {name}; run scripts/render_benchmark_charts.py"
+        )

@@ -29,6 +29,37 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 > **Early release (0.4.0).** Core MCP stdio usage has been exercised in real sessions. The Claude Code hooks were exercised in real headless sessions on 0.1.1, and the `SessionStart` brief runs in real interactive sessions on 0.3.0 builds; the other hook changes since then (chat directives, the Stop hook fix) and the setup for the other harnesses are covered by tests so far; the Hermes memory-provider plugin and HTTP behind a reverse proxy or private network are not yet verified end to end (`scripts/smoke_http.py` runs 7 checks against a real `ingatan serve --http` process on a loopback socket). Read [Status](#en-status) before you rely on it.<br>
 > **Rilis awal (0.4.0).** Pemakaian inti MCP stdio sudah dijalankan di sesi nyata. Hook Claude Code dijalankan di sesi headless nyata pada 0.1.1, dan brief `SessionStart` berjalan di sesi interaktif nyata pada build 0.3.0; perubahan hook lain sejak itu (chat directive, perbaikan hook Stop) dan setup untuk harness lain sejauh ini baru tercakup oleh tes. Plugin memory-provider Hermes dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (`scripts/smoke_http.py` menjalankan 7 pemeriksaan terhadap proses `ingatan serve --http` yang nyata di socket loopback). Baca [Status](#id-status) sebelum mengandalkannya.
 
+## Benchmarks · Ringkasan Benchmark
+
+**SQLite + FTS5 only (zero embeddings, zero API keys)** on raw uncurated conversations — every Ingatan number below is recomputed from [`benchmarks/results/`](https://github.com/araaking/ingatan0-mem/tree/main/benchmarks/results) and verified in CI (full methodology, per-type breakdowns, and costs in [benchmarks/RESULTS.md](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/RESULTS.md)).<br>
+**SQLite + FTS5 saja (tanpa embedding, tanpa API key)** pada percakapan mentah tanpa kurasi — semua angka Ingatan di bawah dihitung ulang dari [`benchmarks/results/`](https://github.com/araaking/ingatan0-mem/tree/main/benchmarks/results) dan diverifikasi otomatis di CI (metodologi lengkap, rincian per jenis pertanyaan, dan biaya di [benchmarks/RESULTS.md](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/RESULTS.md)).
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/benchmark-retrieval-dark.svg">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/benchmark-retrieval-light.svg" width="720" alt="Public retrieval benchmarks on LongMemEval-S and LoCoMo: Ingatan word index reaches 96.6% / 96.2% recall_any@5 on LongMemEval-S and 92.0% / 89.5% on LoCoMo with zero embeddings.">
+</picture>
+</p>
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/benchmark-qa-dark.svg">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/benchmark-qa-light.svg" width="720" alt="End-to-end QA accuracy vs oracle ceiling using Ingatan word index only: LoCoMo 86.0% vs 90.9% oracle and LongMemEval-S 81.3% vs 95.5% oracle on muse-ember-1.1.">
+</picture>
+</p>
+
+| Benchmark / System | Mode / Backend | LongMemEval-S (470 q) | LoCoMo (1,536 q) | Notes · Catatan |
+|---|---|---:|---:|---|
+| **Ingatan (default · bawaan)** | SQLite FTS5 word index, **0 API keys** | **96.6%** `session` / **96.2%** `turn` (`recall_any@5`) | **92.0%** `session` / **89.5%** `turn` (`recall_any@5`) | ~10–12 ms p50 on LoCoMo · 0 embeddings |
+| **Ingatan + local model** | FTS5 + `multilingual-e5-small` (offline) | **98.1%** `turn` (`recall_all@5` 87.4%) | **89.0%** `turn` (2026-12-06 baseline) | Optional local ONNX model |
+| **Ingatan QA (`muse-ember-1.1`)** | Word index only (24k-char budget) | **81.3%** vs 95.5% oracle | **86.0%** vs 90.9% oracle (4.9-pt gap) | Answerer `low` / judge `medium` · 0% without memory |
+| **Ingatan QA (`claude-haiku-5-5`)** | Word index only (2026-12-06 baseline) | **78.5%** vs 94.9% oracle | **81.2%** vs 88.1% oracle | Judge `claude-sonnet-5-5` · 0% without memory |
+| *Uteke v0.24.0*\* | Local embedding / default fusion | *98.3%* (`all@5` 87.9%) | *84.0%* (`all@5` 71.6%) | Self-published orientation figure\* |
+| *MemPalace*\* | Raw mode | *96.6%* (`all@5` 85.7%) | — | Self-published orientation figure\* |
+| *agentmemory*\* | BM25 only | *96.2%* (`all@5` 84.7%) | — | Self-published orientation figure\* |
+
+<sub>*Orientation only (not rerun by us; read from the Uteke comparison tables — harnesses, units, and settings may differ). Offline bilingual eval suite: <b>90 scenarios (87 pass, 2 xfail, 1 skipped, 0 fail)</b> · <code>recall@5</code> <b>97.9%</b> · <code>stale</code> <b>0.0%</b> · <code>leak</code> <b>0.0%</b>.</sub>
+
 ## Architecture · Arsitektur
 
 ```mermaid
