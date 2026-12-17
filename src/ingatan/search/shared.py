@@ -51,13 +51,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ingatan.scope import data_home
+from ingatan.search import local
+
+_fcntl: Any
 try:
     import fcntl as _fcntl
 except ImportError:  # pragma: no cover - Windows
-    _fcntl = None  # type: ignore[assignment]
-
-from ingatan.scope import data_home
-from ingatan.search import local
+    _fcntl = None
 
 __all__ = [
     "HOST",
