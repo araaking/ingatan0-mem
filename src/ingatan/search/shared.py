@@ -46,10 +46,15 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - Windows
+    _fcntl = None  # type: ignore[assignment]
 
 from ingatan.scope import data_home
 from ingatan.search import local
@@ -85,6 +90,9 @@ _OWNERSHIP_CHECK_SECONDS = 1.0
 # thread and a file descriptor for up to `_HANDSHAKE_SECONDS`; past this the process waits
 # for one to finish before it accepts the next, instead of running out of either.
 MAX_PENDING_HANDSHAKES = 32
+# Total concurrent connections (handshake + authenticated payload read / model wait), so
+# post-auth callers cannot spawn unbounded threads or hold unbounded 32 MiB request buffers.
+MAX_ACTIVE_CONNECTIONS = 32
 # How long a process that is leaving waits for the connections it already accepted.
 _DRAIN_SECONDS = _HANDSHAKE_SECONDS + 2 * _REQUEST_SECONDS
 # `accept` errors after which the listener is gone for good. Anything else (no descriptor or
@@ -210,23 +218,61 @@ def _read_state(home: Path | None = None) -> _State | None:
         return None
 
 
+@contextlib.contextmanager
+def _state_dir_lock(folder: Path) -> Iterator[None]:
+    """Serialize state-file replace and shutdown unlink across processes (POSIX flock on dir)."""
+    if _fcntl is None or not folder.is_dir():
+        yield
+        return
+    try:
+        dir_fd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        yield
+        return
+    try:
+        try:
+            _fcntl.flock(dir_fd, _fcntl.LOCK_EX)
+        except OSError:
+            pass
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            _fcntl.flock(dir_fd, _fcntl.LOCK_UN)
+        with contextlib.suppress(OSError):
+            os.close(dir_fd)
+
+
 def _write_state(path: Path, state: _State) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(path.parent, 0o700)
     # A folder someone else can write to would let them swap the file for their own.
     _check_private_folder(path.parent)
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(temporary)  # left by a process that had this pid; never written through
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(temporary, flags, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump(
-            {"v": PROTOCOL, "pid": state.pid, "port": state.port, "token": state.token.hex()},
-            handle,
-        )
-    os.replace(temporary, path)
+    with _state_dir_lock(path.parent):
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)  # left by a process that had this pid; never written through
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(temporary, flags, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "v": PROTOCOL,
+                    "pid": state.pid,
+                    "port": state.port,
+                    "token": state.token.hex(),
+                },
+                handle,
+            )
+        os.replace(temporary, path)
+
+
+def _unlink_if_owned(path: Path, token: bytes) -> None:
+    """Remove `path` only if it still names this process (token + pid) under the folder lock."""
+    with _state_dir_lock(path.parent):
+        if _ownership(token):
+            with contextlib.suppress(OSError):
+                path.unlink()
 
 
 def _ownership(token: bytes) -> bool | None:
@@ -387,7 +433,10 @@ def request(
     dims, count = header.get("dims"), header.get("count")
     if (
         not isinstance(dims, int)
+        or isinstance(dims, bool)
         or not isinstance(count, int)
+        or isinstance(count, bool)
+        or dims <= 0
         or count != len(texts)
         or len(blob) != dims * count * 4
     ):
@@ -401,6 +450,7 @@ def request(
 
 _spawn_lock = threading.Lock()
 _last_spawn = float("-inf")
+_spawn_event: threading.Event | None = None
 
 
 # What the shared process inherits from its caller. Ingatan's own settings and what an
@@ -463,6 +513,7 @@ _PROBE = (
     "('ingatan.cli', 'numpy', 'onnxruntime', 'sentencepiece')) else 1)"
 )
 _PROBE_SECONDS = 15.0
+_probe_lock = threading.Lock()
 _probe_cache: dict[str, bool] = {}
 
 
@@ -488,8 +539,9 @@ def _child_cwd() -> str | None:
 def _interpreter_can_serve(env: Mapping[str, str], cwd: str | None) -> bool | None:
     """True or False when a fresh `sys.executable` can (not) run the serve command with the
     model packages; None when that could not be found out. Asked once per process."""
-    if sys.executable in _probe_cache:
-        return _probe_cache[sys.executable]
+    with _probe_lock:
+        if sys.executable in _probe_cache:
+            return _probe_cache[sys.executable]
     try:
         done = subprocess.run(
             [sys.executable, "-c", _PROBE],
@@ -505,8 +557,10 @@ def _interpreter_can_serve(env: Mapping[str, str], cwd: str | None) -> bool | No
         return None
     if done.returncode not in (0, 1):
         return None
-    _probe_cache[sys.executable] = done.returncode == 0
-    return _probe_cache[sys.executable]
+    result = done.returncode == 0
+    with _probe_lock:
+        _probe_cache[sys.executable] = result
+    return result
 
 
 def _serve_command(idle_unload_seconds: int, env: Mapping[str, str], cwd: str | None) -> list[str]:
@@ -592,9 +646,12 @@ def embed(
     """Vectors for `texts` from the shared process, starting it when it is not there.
 
     One attempt to start it, at most once per `SPAWN_INTERVAL_SECONDS` in this process, a
-    wait of at most `timeout` seconds for it to answer, then one retry. Raises `Unavailable`
-    when that is not enough; the model is never loaded into the calling process instead.
+    wait of at most `timeout` seconds for it to answer, then one retry. Concurrent threads
+    in the same process wait on an in-flight startup instead of failing early. Raises
+    `Unavailable` when that is not enough; the model is never loaded into the calling process
+    instead.
     """
+    global _last_spawn, _spawn_event
     try:
         vectors = request(
             texts, model_name=model_name, model_dir=model_dir, threads=threads, timeout=timeout
@@ -607,13 +664,43 @@ def embed(
         # A process that is there and answers a ping did not fail for want of being started:
         # it is slow, or busy with someone else's texts. Starting another, or sending the
         # same texts again behind the first, would only add to its queue.
-        if status() is not None or not _start_process(idle_unload_seconds):
+        if status() is not None:
             raise
-    deadline = time.monotonic() + timeout
-    while status() is None:
-        if time.monotonic() >= deadline:
-            raise Unavailable("the shared embedding process was started but did not answer")
-        time.sleep(0.05)
+        wait_event: threading.Event | None = None
+        own_event: threading.Event | None = None
+        with _spawn_lock:
+            if _spawn_event is not None:
+                wait_event = _spawn_event
+            else:
+                now = time.monotonic()
+                if now - _last_spawn < SPAWN_INTERVAL_SECONDS:
+                    raise
+                _last_spawn = now
+                own_event = threading.Event()
+                _spawn_event = own_event
+        if wait_event is not None:
+            wait_event.wait(timeout)
+            if status() is None:
+                raise
+        else:
+            assert own_event is not None
+            try:
+                try:
+                    _spawn(idle_unload_seconds)
+                except OSError:
+                    raise Unavailable("could not start the shared embedding process") from None
+                deadline = time.monotonic() + timeout
+                while status() is None:
+                    if time.monotonic() >= deadline:
+                        raise Unavailable(
+                            "the shared embedding process was started but did not answer"
+                        )
+                    time.sleep(0.05)
+            finally:
+                with _spawn_lock:
+                    if _spawn_event is own_event:
+                        _spawn_event = None
+                own_event.set()
     vectors = request(
         texts, model_name=model_name, model_dir=model_dir, threads=threads, timeout=timeout
     )
@@ -665,6 +752,7 @@ class _Server:
         self.token = token
         self.stop = threading.Event()
         self.handshakes = threading.BoundedSemaphore(MAX_PENDING_HANDSHAKES)
+        self.active_slots = threading.BoundedSemaphore(MAX_ACTIVE_CONNECTIONS)
         self._lock = threading.Lock()
         self._settled = threading.Condition(self._lock)  # notified when `_active` drops
         self._model_lock = threading.Lock()  # one forward pass at a time
@@ -685,6 +773,14 @@ class _Server:
         """Count a connection before its thread starts, so `drain` cannot miss it."""
         with self._lock:
             self._active += 1
+
+    def cancel_accepted(self) -> None:
+        """Roll back `accepted()` and both concurrency slots if handler thread start failed."""
+        self.handshakes.release()
+        self.active_slots.release()
+        with self._settled:
+            self._active -= 1
+            self._settled.notify_all()
 
     def drain(self, seconds: float) -> None:
         """Wait (at most `seconds`) until every accepted connection has been closed."""
@@ -727,10 +823,11 @@ class _Server:
                     finally:
                         with self._lock:
                             self._busy -= 1
-                except (OSError, ValueError):
+                except (OSError, ValueError, RecursionError):
                     return
         finally:
             proved()
+            self.active_slots.release()
             with self._settled:
                 self._active -= 1
                 self._settled.notify_all()
@@ -808,15 +905,20 @@ def serve(*, idle_unload_seconds: int) -> None:
                 checked = now
                 if _ownership(token) is False:
                     break
+            if not server.active_slots.acquire(timeout=_TICK_SECONDS):
+                continue  # active connection cap reached
             if not server.handshakes.acquire(timeout=_TICK_SECONDS):
+                server.active_slots.release()
                 continue  # as many callers as allowed are still proving themselves
             try:
                 conn, _address = listener.accept()
             except TimeoutError:
                 server.handshakes.release()
+                server.active_slots.release()
                 continue
             except OSError as exc:
                 server.handshakes.release()
+                server.active_slots.release()
                 if exc.errno in _FATAL_ACCEPT_ERRORS:
                     break
                 # Out of descriptors or memory for a moment (a flood of connections that
@@ -824,13 +926,23 @@ def serve(*, idle_unload_seconds: int) -> None:
                 time.sleep(_TICK_SECONDS)
                 continue
             server.accepted()
-            threading.Thread(
-                target=server.handle, args=(conn,), name="ingatan-shared-handle", daemon=True
-            ).start()
+            try:
+                threading.Thread(
+                    target=server.handle, args=(conn,), name="ingatan-shared-handle", daemon=True
+                ).start()
+            except RuntimeError:
+                with contextlib.suppress(OSError):
+                    conn.close()
+                server.cancel_accepted()
+                time.sleep(_TICK_SECONDS)
+                continue
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    conn.close()
+                server.cancel_accepted()
+                raise
     finally:
         listener.close()
-        if _ownership(token):
-            with contextlib.suppress(OSError):
-                _state_path().unlink()
+        _unlink_if_owned(_state_path(), token)
         server.drain(_DRAIN_SECONDS)
         local.unload()

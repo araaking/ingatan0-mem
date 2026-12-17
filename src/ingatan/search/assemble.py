@@ -284,8 +284,7 @@ def assemble_recall(
     level = 0  # 0 = full, 1 = compact, 2 = id_only
 
     # Reserve a small allowance for the "also matched: ..." line if any hit spills over.
-    for idx, hit in enumerate(candidates):
-        rest_count = len(candidates) - idx
+    for hit in candidates:
         if level == 0:
             full_str = format_full(hit)
             # Reserve ~18 chars per remaining id in case later hits spill to id_only.
@@ -306,17 +305,25 @@ def assemble_recall(
             level = 2
 
         # Level 2: id-only line ("also matched: f_a, f_b").
-        id_cost = len(hit.id) + (len("\nalso matched: ") if not id_only and not dup_ids else 2)
+        id_cost = len(hit.id) + (len("\nalso matched: ") if not id_only else 2)
         if used + id_cost <= facts_budget or (
-            not full_hits and not compact_hits and rest_count > 0
+            not full_hits and not compact_hits and not id_only
         ):
             id_only.append(hit.id)
             used += id_cost
 
     if dup_ids:
-        # Duplicates are already counted as ids only; append them to the same line.
-        # They cost almost nothing, so they are not charged against the budget again.
-        id_only.extend(dup_ids)
+        # Append duplicate ids only while they fit within `facts_budget` (unless nothing was
+        # placed yet and a duplicate is all we have).
+        for dup_id in dup_ids:
+            dup_cost = len(dup_id) + (len("\nalso matched: ") if not id_only else 2)
+            if used + dup_cost <= facts_budget or (
+                not full_hits and not compact_hits and not id_only
+            ):
+                id_only.append(dup_id)
+                used += dup_cost
+            else:
+                break
 
     return AssembledRecall(
         full=tuple(full_hits),

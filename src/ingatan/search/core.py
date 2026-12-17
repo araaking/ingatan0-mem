@@ -333,16 +333,53 @@ def _only_superseded_sql(alias: str = "f") -> str:
 
 
 def _has_superseded(ctx: Context) -> bool:
-    """True when any visible fact is superseded (an index lookup, so cheap when none is)."""
-    for conn in ctx.connections():
+    """True when any visible fact is superseded (cached per DB change marker)."""
+    conns = tuple(ctx.connections())
+    key = (
+        tuple(id(conn) for conn in conns),
+        tuple(_change_marker(conn) for conn in conns),
+        ctx.scope.agent,
+    )
+    with _cache_lock:
+        cached = _has_superseded_cache.get(key)
+        if cached is not None and all(a is b for a, b in zip(cached[0], conns, strict=True)):
+            _has_superseded_cache.move_to_end(key)
+            return cached[1]
+    found = False
+    for conn in conns:
         row = conn.execute(
             "SELECT 1 FROM facts f WHERE f.superseded_by IS NOT NULL AND f.retracted_at IS NULL "
             f"AND {ctx.visible_sql(conn, alias='f')} LIMIT 1",
             ctx.params,
         ).fetchone()
         if row is not None:
-            return True
-    return False
+            found = True
+            break
+    with _cache_lock:
+        _has_superseded_cache[key] = (conns, found)
+        _has_superseded_cache.move_to_end(key)
+        while len(_has_superseded_cache) > _GENERIC_CACHE_MAX:
+            _has_superseded_cache.popitem(last=False)
+    return found
+
+
+def _cached_aliases(ctx: Context) -> tuple[tuple[str, str], ...]:
+    """Cached `(term, canonical)` rows from `ctx.business.aliases`, invalidated on DB writes."""
+    conn = ctx.business
+    marker = _change_marker(conn)
+    with _cache_lock:
+        cached = _aliases_cache.get(id(conn))
+        if cached is not None and cached[0] is conn and cached[1] == marker:
+            _aliases_cache.move_to_end(id(conn))
+            return cached[2]
+    rows = conn.execute("SELECT term, canonical FROM aliases").fetchall()
+    pairs = tuple((str(r["term"]), str(r["canonical"])) for r in rows)
+    with _cache_lock:
+        _aliases_cache[id(conn)] = (conn, marker, pairs)
+        _aliases_cache.move_to_end(id(conn))
+        while len(_aliases_cache) > _GENERIC_CACHE_MAX:
+            _aliases_cache.popitem(last=False)
+    return pairs
 
 
 def _now() -> str:
@@ -759,26 +796,44 @@ def _competition_ranks(values: Mapping[str, float]) -> dict[str, int]:
     return ranks
 
 
-def _derived_source_ids(ctx: Context, fact_id: str) -> tuple[str, ...]:
-    """Visible `derived_from` source ids for `fact_id`."""
+def _derived_source_ids_batch(
+    ctx: Context, fact_ids: Sequence[str]
+) -> dict[str, tuple[str, ...]]:
+    """Batch-load visible `derived_from` source ids for all `fact_ids` in 1+N_db queries."""
+    ids = list(dict.fromkeys(fact_ids))
+    if not ids:
+        return {}
     rows = ctx.business.execute(
-        "SELECT dst_id FROM edges WHERE src_id = ? AND relation = 'derived_from' ORDER BY id ASC",
-        (fact_id,),
+        "SELECT src_id, dst_id FROM edges "
+        "WHERE src_id IN (SELECT value FROM json_each(:ids)) AND relation = 'derived_from' "
+        "ORDER BY id ASC",
+        {"ids": json.dumps(ids)},
     ).fetchall()
     if not rows:
-        return ()
-    out: list[str] = []
+        return {}
+    all_dsts = list(dict.fromkeys(str(r["dst_id"]) for r in rows))
+    visible: set[str] = set()
+    dst_payload = json.dumps(all_dsts)
+    for conn in ctx.connections():
+        visible.update(
+            str(r["id"])
+            for r in conn.execute(
+                "SELECT id FROM facts WHERE id IN (SELECT value FROM json_each(:ids)) "
+                f"AND {ctx.visible_sql(conn)}",
+                {"ids": dst_payload, **ctx.params},
+            )
+        )
+    grouped: dict[str, list[str]] = {}
     for edge in rows:
         dst_id = str(edge["dst_id"])
-        for conn in ctx.connections():
-            seen = conn.execute(
-                f"SELECT 1 FROM facts WHERE id = :id AND {ctx.visible_sql(conn)}",
-                {"id": dst_id, **ctx.params},
-            ).fetchone()
-            if seen is not None:
-                out.append(dst_id)
-                break
-    return tuple(out)
+        if dst_id in visible:
+            grouped.setdefault(str(edge["src_id"]), []).append(dst_id)
+    return {fid: tuple(dsts) for fid, dsts in grouped.items()}
+
+
+def _derived_source_ids(ctx: Context, fact_id: str) -> tuple[str, ...]:
+    """Visible `derived_from` source ids for `fact_id`."""
+    return _derived_source_ids_batch(ctx, [fact_id]).get(fact_id, ())
 
 
 def _hit(
@@ -789,6 +844,7 @@ def _hit(
     open_conflicts: set[str] | None = None,
     misleading_ids: set[str] | None = None,
     replaces: str | None = None,
+    derived_by_id: Mapping[str, tuple[str, ...]] | None = None,
 ) -> FactHit:
     row = cand.row
     source = _json_dict(row["source"])
@@ -798,7 +854,14 @@ def _hit(
     basis = str(row["basis"]) if "basis" in keys and row["basis"] else "stated"
     sources_changed = bool("sources_changed_at" in keys and row["sources_changed_at"] is not None)
     slot = str(row["slot"]) if "slot" in keys and row["slot"] else None
-    derived_from = _derived_source_ids(ctx, str(row["id"])) if basis == "inferred" else ()
+    if basis == "inferred":
+        derived_from = (
+            derived_by_id.get(str(row["id"]), ())
+            if derived_by_id is not None
+            else _derived_source_ids(ctx, str(row["id"]))
+        )
+    else:
+        derived_from = ()
     status = (
         "valid (as of)"
         if as_of is not None
@@ -990,12 +1053,27 @@ def _open_conflict_ids(ctx: Context) -> set[str]:
     other fact of the pair is still valid and visible to the caller. Pairs live in the
     business file; the facts they name may be in either file.
     """
-    pairs = [
-        (str(row["fact_a"]), str(row["fact_b"]))
-        for row in ctx.business.execute(
-            "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL"
+    biz = ctx.business
+    marker = _change_marker(biz)
+    with _cache_lock:
+        cached_pairs = _open_conflicts_pairs_cache.get(id(biz))
+        if cached_pairs is not None and cached_pairs[0] is biz and cached_pairs[1] == marker:
+            _open_conflicts_pairs_cache.move_to_end(id(biz))
+            pairs = cached_pairs[2]
+        else:
+            pairs = None
+    if pairs is None:
+        pairs = tuple(
+            (str(row["fact_a"]), str(row["fact_b"]))
+            for row in biz.execute(
+                "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL"
+            )
         )
-    ]
+        with _cache_lock:
+            _open_conflicts_pairs_cache[id(biz)] = (biz, marker, pairs)
+            _open_conflicts_pairs_cache.move_to_end(id(biz))
+            while len(_open_conflicts_pairs_cache) > _GENERIC_CACHE_MAX:
+                _open_conflicts_pairs_cache.popitem(last=False)
     if not pairs:
         return set()
     named = json.dumps(sorted({fact_id for pair in pairs for fact_id in pair}))
@@ -1120,6 +1198,7 @@ def _related_hits(
     as_of: str | None = None,
     limit: int = MAX_RELATED,
     open_conflicts: set[str] | None = None,
+    reference: datetime | None = None,
 ) -> list[FactHit]:
     """Valid visible facts linked to the top `hits`, up to `MAX_HOPS` links away.
 
@@ -1132,7 +1211,7 @@ def _related_hits(
     if not hits or limit <= 0:
         return []
     seen = {h.id for h in hits}
-    related: list[FactHit] = []
+    collected: list[tuple[sqlite3.Connection, sqlite3.Row]] = []
     frontier = [h.id for h in hits]
     for _hop in range(MAX_HOPS):
         neighbors = _neighbor_map(ctx, frontier)
@@ -1150,17 +1229,44 @@ def _related_hits(
                 found = rows.get(other)
                 if found is None:
                     continue
-                conn, row = found
-                related.append(
-                    _hit(ctx, _Candidate(row, conn), as_of=as_of, open_conflicts=open_conflicts)
-                )
+                collected.append(found)
                 reached.append(other)
-                if len(related) >= limit:
-                    return related
+                if len(collected) >= limit:
+                    break
+            if len(collected) >= limit:
+                break
+        if len(collected) >= limit:
+            break
         frontier = reached
         if not frontier:
             break
-    return related
+    if not collected:
+        return []
+    rel_ids = [str(row["id"]) for _, row in collected]
+    rel_misleading: set[str] | None = None
+    if as_of is None:
+        rel_misleading = {
+            fid
+            for fid, summary in feedback_for_facts(ctx, rel_ids, reference=reference).items()
+            if summary.needs_check
+        }
+    inferred_ids = [
+        str(row["id"])
+        for _, row in collected
+        if "basis" in row.keys() and row["basis"] == "inferred"
+    ]
+    derived_by_id = _derived_source_ids_batch(ctx, inferred_ids) if inferred_ids else {}
+    return [
+        _hit(
+            ctx,
+            _Candidate(row, conn),
+            as_of=as_of,
+            open_conflicts=open_conflicts,
+            misleading_ids=rel_misleading,
+            derived_by_id=derived_by_id,
+        )
+        for conn, row in collected
+    ]
 
 
 _MENTION_OVERLAP_SQL = (
@@ -1180,17 +1286,17 @@ def _window_membership(pool: Mapping[str, _Candidate], window: DateWindow) -> di
     A fact is in the window when its `valid_from` lies in the UTC bounds or any `fact_dates`
     mention overlaps the calendar dates. Decided for exactly the ids given, so a window with
     more than CANDIDATES_PER_SIGNAL facts in it never loses one. The score prefers a date
-    mention over the creation time, then recency (so `_competition_ranks` is deterministic)."""
+    mention over the creation time, then recency across all connections (so
+    `_competition_ranks` is deterministic across business and global files)."""
     by_conn: dict[int, tuple[sqlite3.Connection, list[str]]] = {}
     for fid, cand in pool.items():
         by_conn.setdefault(id(cand.conn), (cand.conn, []))[1].append(fid)
-    scores: dict[str, float] = {}
+    matched: list[tuple[int, str, str]] = []
     for conn, ids in by_conn.values():
         rows = conn.execute(
             f"SELECT f.id, f.valid_from, {_MENTION_OVERLAP_SQL} AS mention_hit "
             "FROM facts f WHERE f.id IN (SELECT value FROM json_each(:ids)) "
-            f"AND {_IN_WINDOW_SQL} "
-            "ORDER BY mention_hit DESC, f.valid_from DESC, f.id ASC",
+            f"AND {_IN_WINDOW_SQL}",
             {
                 "ids": json.dumps(ids),
                 "w_start": window.start,
@@ -1199,9 +1305,16 @@ def _window_membership(pool: Mapping[str, _Candidate], window: DateWindow) -> di
                 "d_end": window.end_date,
             },
         ).fetchall()
-        for idx, row in enumerate(rows):
-            scores[str(row["id"])] = 1000.0 + (100.0 if int(row["mention_hit"]) else 0.0) - idx
-    return scores
+        for row in rows:
+            matched.append((int(row["mention_hit"]), str(row["valid_from"]), str(row["id"])))
+    # Global order across all connections: mention_hit DESC, valid_from DESC, id ASC.
+    matched.sort(key=lambda item: item[2])
+    matched.sort(key=lambda item: item[1], reverse=True)
+    matched.sort(key=lambda item: item[0], reverse=True)
+    return {
+        fid: 1_000_000.0 + (100_000.0 if mention_hit else 0.0) - float(idx)
+        for idx, (mention_hit, _vf, fid) in enumerate(matched)
+    }
 
 
 def _date_window_matches(
@@ -1213,12 +1326,12 @@ def _date_window_matches(
     *,
     limit: int = CANDIDATES_PER_SIGNAL,
 ) -> dict[str, tuple[sqlite3.Connection, sqlite3.Row, float]]:
-    """Up to `limit` visible facts in `window`, newest first: fills the pool of a purely
-    temporal query. It is not the membership test (see `_window_membership`).
+    """Up to `limit` visible facts in `window`, newest first across all files: fills the
+    pool of a purely temporal query. It is not the membership test (see `_window_membership`).
 
     Returns `{fact_id: (conn, row, score)}`."""
     cat_sql = " AND f.category = :category" if category is not None else ""
-    found: dict[str, tuple[sqlite3.Connection, sqlite3.Row, float]] = {}
+    combined: list[tuple[int, str, str, sqlite3.Connection, sqlite3.Row]] = []
     for conn in ctx.connections():
         where = ctx.visible_sql(conn, alias="f")
         params: dict[str, Any] = {
@@ -1239,11 +1352,20 @@ def _date_window_matches(
             "ORDER BY mention_hit DESC, f.valid_from DESC, f.id ASC LIMIT :lim",
             params,
         ).fetchall()
-        for idx, row in enumerate(rows):
-            fid = str(row["id"])
-            # Score: explicit date mention slightly preferred over creation time, then recency.
-            mention_bonus = 1.0 if int(row["mention_hit"]) else 0.0
-            found[fid] = (conn, row, 1000.0 + mention_bonus * 100.0 - float(idx))
+        for row in rows:
+            combined.append(
+                (int(row["mention_hit"]), str(row["valid_from"]), str(row["id"]), conn, row)
+            )
+    combined.sort(key=lambda item: item[2])
+    combined.sort(key=lambda item: item[1], reverse=True)
+    combined.sort(key=lambda item: item[0], reverse=True)
+    found: dict[str, tuple[sqlite3.Connection, sqlite3.Row, float]] = {}
+    for idx, (mention_hit, _vf, fid, conn, row) in enumerate(combined[:limit]):
+        found[fid] = (
+            conn,
+            row,
+            1_000_000.0 + (100_000.0 if mention_hit else 0.0) - float(idx),
+        )
     return found
 
 
@@ -1341,6 +1463,7 @@ def _swap_superseded(
     *,
     category: str | None,
     details: dict[str, dict[str, SignalDetail]] | None,
+    explain_maps: Sequence[dict[str, float] | None] = (),
 ) -> tuple[list[str], dict[str, str], list[str]]:
     """`ordered` with every superseded fact replaced, at its place, by its live successor.
 
@@ -1385,6 +1508,9 @@ def _swap_superseded(
             added.append(succ)
             if details is not None and fid in details:
                 details[succ] = dict(details[fid])
+            for m in explain_maps:
+                if m is not None and fid in m:
+                    m[succ] = m[fid]
         replaces[succ] = fid
         result.append(succ)
         placed.add(succ)
@@ -1483,8 +1609,12 @@ def recall(
     bigrams = _bigram_phrases(search_query)
     qualifiers = _qualifier_phrases(search_query)
 
-    # Project alias glossary expansion (deterministic, 0 ms).
-    alias_phrases = expand_query_with_aliases(ctx, search_query) if search_query else []
+    # Project alias glossary expansion (deterministic, 0 ms; cached per DB change marker).
+    alias_phrases = (
+        expand_query_with_aliases(ctx, search_query, aliases=_cached_aliases(ctx))
+        if search_query
+        else []
+    )
     # Each expansion is matched as the phrase it is: "bayar di tempat" is not the three words
     # "bayar", "di" and "tempat" (an OR of them would match every fact holding "di").
     alias_terms = [p for p in alias_phrases if _WORD.search(p)][:MAX_QUERY_TOKENS]
@@ -1586,30 +1716,39 @@ def recall(
             embed.embed_text(ctx.scope.embeddings, sem_query, is_query=True) if sem_query else None
         )
         if query_vec:
-            sem_scores, sem_rows = embed.semantic_fact_scores(
-                ctx,
-                sem_query,
-                validity_sql=validity_sql,
-                time_param=time_param,
-                query_vec=query_vec,
-                category=category,
-            )
-            for fid, (conn, row) in sem_rows.items():
-                pool.setdefault(fid, _Candidate(row, conn))
             if superseded_in_play:
-                signal_scores["semantic"] = (sem_scores, None)
-                dead_scores, dead_sem_rows = embed.semantic_fact_scores(
-                    ctx,
-                    sem_query,
-                    validity_sql=_only_superseded_sql("f"),
-                    time_param=time_param,
-                    query_vec=query_vec,
-                    category=category,
+                sem_scores, sem_rows, dead_scores, dead_sem_rows = (
+                    embed.semantic_fact_scores_split(
+                        ctx,
+                        sem_query,
+                        live_sql=validity_sql,
+                        superseded_sql=_only_superseded_sql("f"),
+                        time_param=time_param,
+                        query_vec=query_vec,
+                        category=category,
+                        window=between_window,
+                        superseded_top_k=SUPERSEDED_CANDIDATES_PER_SIGNAL,
+                    )
                 )
+                for fid, (conn, row) in sem_rows.items():
+                    pool.setdefault(fid, _Candidate(row, conn))
+                signal_scores["semantic"] = (sem_scores, None)
                 best_dead = sorted(dead_scores.items(), key=lambda item: (-item[1], item[0]))
                 for fid, sim in best_dead[:SUPERSEDED_CANDIDATES_PER_SIGNAL]:
                     sup_rows.setdefault(fid, (dead_sem_rows[fid][1], dead_sem_rows[fid][0]))
                     sup_signals.setdefault(fid, {})["semantic"] = sim
+            else:
+                sem_scores, sem_rows = embed.semantic_fact_scores(
+                    ctx,
+                    sem_query,
+                    validity_sql=validity_sql,
+                    time_param=time_param,
+                    query_vec=query_vec,
+                    category=category,
+                    window=between_window,
+                )
+                for fid, (conn, row) in sem_rows.items():
+                    pool.setdefault(fid, _Candidate(row, conn))
             if sem_scores:
                 anchor_floor = embed.similarity_profile(ctx.scope.embeddings).conflict
                 anchor_seeds = [
@@ -1625,6 +1764,7 @@ def recall(
                         validity_sql=validity_sql,
                         time_param=time_param,
                         category=category,
+                        window=between_window,
                     )
                     for fid, (conn, row) in prf_rows.items():
                         pool.setdefault(fid, _Candidate(row, conn))
@@ -1828,6 +1968,7 @@ def recall(
                 or fid in sem_scores
                 or fid in alias_word_bm
                 or fid in alias_tri_bm
+                or (window is not None and fid in date_scores)
                 for fid in pool
             )
             if not has_strong_signal:
@@ -1854,6 +1995,7 @@ def recall(
                     or fid in sem_scores
                     or fid in alias_word_bm
                     or fid in alias_tri_bm
+                    or (window is not None and fid in date_scores)
                     or lexical_strength.get(fid, 0.0) >= LEXICAL_TAIL_RATIO
                 )
             }
@@ -1918,19 +2060,31 @@ def recall(
                 scores[fact_id] += delta
                 _record(fact_id, "temporal", None, align, TEMPORAL_SOFT_WEIGHT, delta)
 
+    # For superseded candidates that will swap to their live successor, evaluate metadata
+    # boosts & multipliers (role, freshness, overdue, usage, feedback, recency tie-break) on
+    # the live successor row itself rather than the closed predecessor.
+    def _effective_row(fid: str, cand: _Candidate) -> sqlite3.Row:
+        end = live_ends.get(fid)
+        return end[0] if end is not None else cand.row
+
+    def _effective_id(fid: str) -> str:
+        end = live_ends.get(fid)
+        return str(end[0]["id"]) if end is not None else fid
+
     # Gentle priority boost for pinned facts, rules, and procedures.
     role_boosts: dict[str, float] | None = {} if explain else None
     for fact_id, cand in pool.items():
-        keys = cand.row.keys()
-        is_pinned = bool(cand.row["pinned"]) if "pinned" in keys else False
-        cat = str(cand.row["category"]) if "category" in keys else "fact"
+        eff_row = _effective_row(fact_id, cand)
+        keys = eff_row.keys()
+        is_pinned = bool(eff_row["pinned"]) if "pinned" in keys else False
+        cat = str(eff_row["category"]) if "category" in keys else "fact"
         if is_pinned or cat in ("rule", "procedure"):
             scores[fact_id] += ROLE_BOOST
             if role_boosts is not None:
                 role_boosts[fact_id] = ROLE_BOOST
         evidence = (
-            str(cand.row["evidence"])
-            if "evidence" in keys and cand.row["evidence"]
+            str(eff_row["evidence"])
+            if "evidence" in keys and eff_row["evidence"]
             else "unverified"
         )
         if evidence in ("user_confirmed", "tool_verified"):
@@ -1941,15 +2095,16 @@ def recall(
     freshness: dict[str, float] | None = {} if explain else None
     overdue_factors: dict[str, float] | None = {} if explain else None
     for fact_id, cand in pool.items():
-        factor = _freshness_factor(cand.row, reference)
+        eff_row = _effective_row(fact_id, cand)
+        factor = _freshness_factor(eff_row, reference)
         if freshness is not None:
             freshness[fact_id] = factor
         scores[fact_id] *= factor
         if (
             resolved_as_of is None
-            and cand.row["kind"] == "volatile"
-            and cand.row["review_after"] is not None
-            and cand.row["review_after"] < time_param
+            and eff_row["kind"] == "volatile"
+            and eff_row["review_after"] is not None
+            and eff_row["review_after"] < time_param
         ):
             if overdue_factors is not None:
                 overdue_factors[fact_id] = OVERDUE_FACTOR
@@ -1962,58 +2117,90 @@ def recall(
     # open pairs instead of one lookup per fact shown.
     doubted = _open_conflict_ids(ctx) if resolved_as_of is None and pool else None
     usage_factors: dict[str, float] | None = {} if explain else None
-    if doubted is not None and any(int(c.row["use_count"] or 0) > 0 for c in pool.values()):
+    if doubted is not None and any(
+        int(_effective_row(fid, c)["use_count"] or 0) > 0 for fid, c in pool.items()
+    ):
         for fact_id, cand in pool.items():
-            if fact_id not in doubted:
-                factor = _usage_factor(cand.row, reference)
+            eff_id = _effective_id(fact_id)
+            if eff_id not in doubted:
+                factor = _usage_factor(_effective_row(fact_id, cand), reference)
                 if usage_factors is not None:
                     usage_factors[fact_id] = factor
                 scores[fact_id] *= factor
 
     # Feedback (F12): bounded identically to usage; positive requires >=2 distinct sessions.
+    eff_ids_for_feedback = [_effective_id(fid) for fid in pool]
     feedback_summaries = (
-        feedback_for_facts(ctx, list(pool), reference=reference)
+        feedback_for_facts(ctx, eff_ids_for_feedback, reference=reference)
         if resolved_as_of is None and pool
         else {}
     )
     misleading_ids = {fid for fid, s in feedback_summaries.items() if s.needs_check}
     feedback_factors: dict[str, float] | None = {} if explain else None
     if feedback_summaries:
-        for fact_id, summary in feedback_summaries.items():
+        for fact_id in pool:
+            eff_id = _effective_id(fact_id)
+            summary = feedback_summaries.get(eff_id)
+            if summary is None:
+                continue
             ff = _compute_feedback_factor(
-                summary, doubted=(doubted is not None and fact_id in doubted)
+                summary, doubted=(doubted is not None and eff_id in doubted)
             )
             if feedback_factors is not None:
                 feedback_factors[fact_id] = ff
             scores[fact_id] *= ff
 
     # ISO strings sort as text, so map them to ordinals for the tie-break below.
-    stamps = sorted({c.row["valid_from"] for c in pool.values()})
+    eff_rows = {fid: _effective_row(fid, c) for fid, c in pool.items()}
+    stamps = sorted({row["valid_from"] for row in eff_rows.values()})
     ordinal = {stamp: float(i) for i, stamp in enumerate(stamps)}
-    recency = {i: ordinal[c.row["valid_from"]] for i, c in pool.items()}
+    recency = {i: ordinal[eff_rows[i]["valid_from"]] for i in pool}
 
     # Ties on score fall back to the newest fact, then scope and write order, then the id.
     ordered = sorted(
         pool,
-        key=lambda i: (-round(scores[i], 12), -recency[i], *_write_order(pool[i].row), i),
+        key=lambda i: (-round(scores[i], 12), -recency[i], *_write_order(eff_rows[i]), i),
     )
     replaces: dict[str, str] = {}
     if live_ends:
         ordered, replaces, added = _swap_superseded(
-            ordered, pool, scores, live_ends, category=category, details=details
+            ordered,
+            pool,
+            scores,
+            live_ends,
+            category=category,
+            details=details,
+            explain_maps=(
+                coverage_bonuses,
+                role_boosts,
+                freshness,
+                overdue_factors,
+                usage_factors,
+                feedback_factors,
+            ),
         )
         if added:
-            misleading_ids.update(
-                fid
-                for fid, summary in feedback_for_facts(ctx, added, reference=reference).items()
-                if summary.needs_check
-            )
+            missing_fb = [fid for fid in added if fid not in feedback_summaries]
+            if missing_fb:
+                misleading_ids.update(
+                    fid
+                    for fid, summary in feedback_for_facts(
+                        ctx, missing_fb, reference=reference
+                    ).items()
+                    if summary.needs_check
+                )
     moved: set[str] = set()
     if doubted:
         ordered, moved = _newer_of_a_pair_first(ctx, ordered, pool, doubted)
     ordered = ordered[:limit]
     for fact_id in ordered:
         pool[fact_id].score = scores[fact_id]
+    inferred_ordered = [
+        i
+        for i in ordered
+        if "basis" in pool[i].row.keys() and pool[i].row["basis"] == "inferred"
+    ]
+    derived_by_id = _derived_source_ids_batch(ctx, inferred_ordered) if inferred_ordered else {}
     hits = [
         _hit(
             ctx,
@@ -2022,6 +2209,7 @@ def recall(
             open_conflicts=doubted,
             misleading_ids=misleading_ids,
             replaces=replaces.get(i),
+            derived_by_id=derived_by_id,
         )
         for i in ordered
     ]
@@ -2035,6 +2223,7 @@ def recall(
             time_param,
             as_of=resolved_as_of,
             open_conflicts=doubted,
+            reference=reference,
         )
         if include_related and hits
         else []
@@ -2050,6 +2239,7 @@ def recall(
             trigram_tokens,
             extra,
             alias_terms,
+            alias_tri,
             qualifiers,
             effective_notes,
             query_vec,
@@ -2156,6 +2346,7 @@ def _notes(
     trigram_tokens: list[str],
     extra: list[str],
     alias_terms: list[str],
+    alias_tri: list[str],
     qualifiers: list[str],
     limit: int,
     query_vec: list[float] | None,
@@ -2163,24 +2354,25 @@ def _notes(
     conn = ctx.business
     rows: dict[int, sqlite3.Row] = {}
     scores: dict[int, float] = {}
-    # Each exact-signal hit's BM25 as a share of the best hit of the same index.
+    # Each lexical-signal hit's BM25 as a share of the best hit of the same index.
     strength: dict[int, float] = {}
     alias_note_ids: set[int] = set()  # notes that hold an alias phrase
     bigrams = _bigram_phrases(query)
     signals = (
-        ("notes_fts", tokens, 1.0),
-        ("notes_tri", trigram_tokens, 1.0),
-        ("notes_fts", bigrams, BIGRAM_PHRASE_WEIGHT),
-        ("notes_fts", alias_terms, ALIAS_WEIGHT),
-        ("notes_fts", qualifiers, QUALIFIER_WEIGHT),
-        ("notes_fts", extra, EXPANDED_WEIGHT),
-        ("notes_tri", extra, EXPANDED_WEIGHT),
+        ("notes_fts", tokens, 1.0, True, False),
+        ("notes_tri", trigram_tokens, 1.0, True, False),
+        ("notes_fts", bigrams, BIGRAM_PHRASE_WEIGHT, False, False),
+        ("notes_fts", alias_terms, ALIAS_WEIGHT, False, True),
+        ("notes_tri", alias_tri, ALIAS_WEIGHT, False, True),
+        ("notes_fts", qualifiers, QUALIFIER_WEIGHT, False, False),
+        ("notes_fts", extra, EXPANDED_WEIGHT, True, False),
+        ("notes_tri", extra, EXPANDED_WEIGHT, True, False),
     )
     weights_by_table = {
         "notes_fts": _NOTE_FTS_WEIGHTS,
         "notes_tri": _NOTE_TRI_WEIGHTS,
     }
-    for table, toks, weight in signals:
+    for table, toks, weight, tracks_strength, is_alias in signals:
         if not toks:
             continue
         col_weights = weights_by_table[table]
@@ -2191,14 +2383,19 @@ def _notes(
             {"q": _match(toks), "lim": CANDIDATES_PER_SIGNAL},
         ).fetchall()
         top = max((abs(float(row["bm"])) for row in found), default=0.0)
-        for rank, row in enumerate(found, start=1):
-            nid = row["id"]
+        shares: dict[str, float] = {}
+        for row in found:
+            nid = int(row["id"])
             rows.setdefault(nid, row)
-            scores[nid] = scores.get(nid, 0.0) + weight / (RRF_K + rank)
-            if toks is alias_terms:
+            share = abs(float(row["bm"])) / top if top > 0.0 else 1.0
+            shares[str(nid)] = share
+            if is_alias:
                 alias_note_ids.add(nid)
-            if weight >= 1.0 and top > 0.0:
-                strength[nid] = max(strength.get(nid, 0.0), abs(float(row["bm"])) / top)
+            if tracks_strength:
+                strength[nid] = max(strength.get(nid, 0.0), share)
+        for nid_str, rank in _competition_ranks(shares).items():
+            nid = int(nid_str)
+            scores[nid] = scores.get(nid, 0.0) + weight / (RRF_K + rank)
 
     sem_note_ids: set[int] = set()
     if query_vec:
@@ -2226,7 +2423,7 @@ def _notes(
                 _fold(f"{row['heading']} {row['text']} {date_toks}"), non_noise, extra
             )
             note_matched[nid] = idx_n
-            if nid in sem_note_ids or (exact_n + root_n) >= 1:
+            if nid in sem_note_ids or nid in alias_note_ids or (exact_n + root_n) >= 1:
                 filtered.append(nid)
         kept_ids = filtered
         if (
@@ -2245,7 +2442,9 @@ def _notes(
         kept_ids = [
             nid
             for nid in kept_ids
-            if nid in sem_note_ids or strength.get(nid, 0.0) >= NOTE_TAIL_RATIO
+            if nid in sem_note_ids
+            or nid in alias_note_ids
+            or strength.get(nid, 0.0) >= NOTE_TAIL_RATIO
         ]
 
     if kept_ids and _is_first_person_user_query(query):
@@ -2270,8 +2469,21 @@ _cache_lock = threading.Lock()
 _entity_counts_cache: OrderedDict[
     tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], dict[str, tuple[str, int]]]
 ] = OrderedDict()
+# Exact validity interval `(floor_ts, ceil_ts)` for each key in `_entity_counts_cache`:
+# `floor_ts <= stamp < ceil_ts` guarantees no fact became valid or expired since computation.
+_entity_counts_bounds: dict[tuple[object, ...], tuple[str, str]] = {}
 # Backwards-compatible alias for tests inspecting the entity cache directly.
 _generic_cache = _entity_counts_cache
+# Auxiliary per-connection caches keyed on `_change_marker` (excluding `_touch` writes).
+_aliases_cache: OrderedDict[
+    int, tuple[sqlite3.Connection, tuple[int, int], tuple[tuple[str, str], ...]]
+] = OrderedDict()
+_has_superseded_cache: OrderedDict[
+    tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], bool]
+] = OrderedDict()
+_open_conflicts_pairs_cache: OrderedDict[
+    int, tuple[sqlite3.Connection, tuple[int, int], tuple[tuple[str, str], ...]]
+] = OrderedDict()
 # Rows `_touch` changed, per connection (the connection is kept so its id is not reused).
 _usage_writes: OrderedDict[int, tuple[sqlite3.Connection, int]] = OrderedDict()
 
@@ -2286,15 +2498,29 @@ def drop_connection_caches(conn: sqlite3.Connection) -> None:
         entry = _usage_writes.get(id(conn))
         if entry is not None and entry[0] is conn:
             _usage_writes.pop(id(conn), None)
+        alias_entry = _aliases_cache.get(id(conn))
+        if alias_entry is not None and alias_entry[0] is conn:
+            _aliases_cache.pop(id(conn), None)
+        conf_entry = _open_conflicts_pairs_cache.get(id(conn))
+        if conf_entry is not None and conf_entry[0] is conn:
+            _open_conflicts_pairs_cache.pop(id(conn), None)
         for key in list(_entity_counts_cache):
             if conn in _entity_counts_cache[key][0]:
                 _entity_counts_cache.pop(key, None)
+                _entity_counts_bounds.pop(key, None)
+        for key in list(_has_superseded_cache):
+            if conn in _has_superseded_cache[key][0]:
+                _has_superseded_cache.pop(key, None)
 
 
 def clear_caches() -> None:
-    """Drop both caches (call on server shutdown)."""
+    """Drop all connection caches (call on server shutdown)."""
     with _cache_lock:
         _entity_counts_cache.clear()
+        _entity_counts_bounds.clear()
+        _aliases_cache.clear()
+        _has_superseded_cache.clear()
+        _open_conflicts_pairs_cache.clear()
         _usage_writes.clear()
 
 
@@ -2321,8 +2547,8 @@ def entity_counts(ctx: Context, now: str | None = None) -> dict[str, tuple[str, 
     """Cached `{casefold_entity: (most_common_spelling, valid_fact_count)}` for `ctx`.
 
     Counted inside SQLite so no fact row is read into Python, and cached until a file
-    changes (excluding `_touch` usage writes). Shared by `_generic_entities` and F10
-    entity-drift hints.
+    changes (excluding `_touch` usage writes) or a fact crosses a `valid_from`/`valid_to`
+    boundary. Shared by `_generic_entities` and F10 entity-drift hints.
     """
     stamp = now if now is not None else _now()
     conns = tuple(ctx.connections())
@@ -2330,15 +2556,22 @@ def entity_counts(ctx: Context, now: str | None = None) -> dict[str, tuple[str, 
         tuple(id(conn) for conn in conns),
         tuple(_change_marker(conn) for conn in conns),
         ctx.scope.agent,
-        stamp[:16],
     )
     with _cache_lock:
         cached = _entity_counts_cache.get(key)
-        if cached is not None and all(a is b for a, b in zip(cached[0], conns, strict=True)):
+        bounds = _entity_counts_bounds.get(key)
+        if (
+            cached is not None
+            and bounds is not None
+            and bounds[0] <= stamp < bounds[1]
+            and all(a is b for a, b in zip(cached[0], conns, strict=True))
+        ):
             _entity_counts_cache.move_to_end(key)
             return cached[1]
     # Track exact spelling counts per casefolded entity so we return the canonical spelling.
     per_cf: dict[str, dict[str, int]] = {}
+    floor_ts = ""
+    ceil_ts = "\uffff"
     for conn in conns:
         rows = conn.execute(
             "SELECT j.value AS entity, count(DISTINCT f.seq) AS n "
@@ -2353,6 +2586,25 @@ def entity_counts(ctx: Context, now: str | None = None) -> dict[str, tuple[str, 
             if cf:
                 bucket = per_cf.setdefault(cf, {})
                 bucket[raw_name] = bucket.get(raw_name, 0) + int(row["n"])
+        b_row = conn.execute(
+            "SELECT "
+            "  max(CASE WHEN f.valid_from <= :now THEN f.valid_from END) AS max_vf_past, "
+            "  max(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to <= :now "
+            "    THEN f.valid_to END) AS max_vt_past, "
+            "  min(CASE WHEN f.valid_from > :now THEN f.valid_from END) AS min_vf_future, "
+            "  min(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to > :now "
+            "    THEN f.valid_to END) AS min_vt_future "
+            f"FROM facts f WHERE f.superseded_by IS NULL AND f.retracted_at IS NULL "
+            f"AND {ctx.visible_sql(conn, alias='f')}",
+            {"now": stamp, **ctx.params},
+        ).fetchone()
+        if b_row is not None:
+            for past_val in (b_row["max_vf_past"], b_row["max_vt_past"]):
+                if past_val is not None and str(past_val) > floor_ts:
+                    floor_ts = str(past_val)
+            for fut_val in (b_row["min_vf_future"], b_row["min_vt_future"]):
+                if fut_val is not None and str(fut_val) < ceil_ts:
+                    ceil_ts = str(fut_val)
     result: dict[str, tuple[str, int]] = {}
     for cf, spellings in per_cf.items():
         total_n = sum(spellings.values())
@@ -2360,9 +2612,11 @@ def entity_counts(ctx: Context, now: str | None = None) -> dict[str, tuple[str, 
         result[cf] = (best_spelling, total_n)
     with _cache_lock:
         _entity_counts_cache[key] = (conns, result)
+        _entity_counts_bounds[key] = (floor_ts, ceil_ts)
         _entity_counts_cache.move_to_end(key)
         while len(_entity_counts_cache) > _GENERIC_CACHE_MAX:
-            _entity_counts_cache.popitem(last=False)
+            evicted_key, _ = _entity_counts_cache.popitem(last=False)
+            _entity_counts_bounds.pop(evicted_key, None)
     return result
 
 
