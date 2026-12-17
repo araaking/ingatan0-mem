@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shlex
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -16,6 +15,7 @@ from ingatan.integrations._shared import (
     merge_json_file,
     merge_toml_sections,
     resolve_ingatan_command,
+    shell_command as _shell_command,
 )
 
 if sys.version_info >= (3, 11):
@@ -36,13 +36,6 @@ def codex_home(home_dir: Path | None = None, env: Mapping[str, str] | None = Non
         return Path(raw).expanduser()
     user_home = home_dir if home_dir is not None else Path.home()
     return user_home / ".codex"
-
-
-def _shell_command(cmd: str, *args: str) -> str:
-    if os.name == "nt":
-        quoted_cmd = f'"{cmd}"' if any(ch.isspace() for ch in cmd) else cmd
-        return " ".join([quoted_cmd, *args])
-    return " ".join([shlex.quote(cmd), *(shlex.quote(a) for a in args)])
 
 
 def _runs_ingatan_codex_hook(entry: Any) -> bool:

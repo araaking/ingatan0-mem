@@ -7,6 +7,7 @@ import difflib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -25,7 +26,10 @@ else:  # pragma: no cover - Python 3.10 fallback
     import tomli as tomllib
 
 __all__ = [
+    "ERROR_LOG_MAX_BYTES",
+    "ERROR_LOG_NAME",
     "ConfigChange",
+    "append_capped_log",
     "check_change",
     "diff_lines",
     "ensure_managed_text_file",
@@ -35,12 +39,18 @@ __all__ = [
     "merge_managed_markdown",
     "merge_toml_sections",
     "resolve_ingatan_command",
+    "shell_command",
     "write_change",
 ]
+
+ERROR_LOG_NAME = "capture-errors.log"
+ERROR_LOG_MAX_BYTES = 256 * 1024
 
 _FIRST_INDENT = re.compile(r"^([ \t]+)\S", re.MULTILINE)
 _TOML_SECTION_RE = re.compile(r"^\s*\[([^\[\]\r\n]+)\]\s*(?:#.*)?$")
 _TOML_ARRAY_TABLE_RE = re.compile(r"^\s*\[\[([^\[\]\r\n]+)\]\]\s*(?:#.*)?$")
+_WIN_META_CHARS = frozenset('&|<>^()%"')
+_WARNED_EPHEMERAL: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -158,7 +168,8 @@ def resolve_ingatan_command() -> str:
         found_path = _absolute(found) if found else ""
     if not found_path:
         return "ingatan"
-    if is_ephemeral_command(found_path):
+    if is_ephemeral_command(found_path) and found_path not in _WARNED_EPHEMERAL:
+        _WARNED_EPHEMERAL.add(found_path)
         print(
             f"ingatan: warning: {found_path} is inside a package-manager cache and may stop "
             "working after a cache clean. Install ingatan permanently (for example "
@@ -166,6 +177,68 @@ def resolve_ingatan_command() -> str:
             file=sys.stderr,
         )
     return found_path
+
+
+def _quote_windows_arg(arg: str) -> str:
+    """Quote one Windows command-line token when empty or carrying spaces/cmd.exe metachars."""
+    needs_quote = not arg or any(ch.isspace() or ch in _WIN_META_CHARS for ch in arg)
+    if not needs_quote:
+        return arg
+    # Escape backslashes preceding a double quote, embedded quotes, and trailing backslashes
+    # (Windows CreateProcess/CommandLineToArgvW rules).
+    out: list[str] = ['"']
+    backslashes = 0
+    for ch in arg:
+        if ch == "\\":
+            backslashes += 1
+        elif ch == '"':
+            out.append("\\" * (backslashes * 2 + 1))
+            out.append('"')
+            backslashes = 0
+        else:
+            if backslashes:
+                out.append("\\" * backslashes)
+                backslashes = 0
+            out.append(ch)
+    if backslashes:
+        out.append("\\" * (backslashes * 2))
+    out.append('"')
+    return "".join(out)
+
+
+def shell_command(cmd: str, *args: str, is_windows: bool | None = None) -> str:
+    """Format a hook command string safely for the host shell (POSIX shlex or Windows quoting)."""
+    use_windows = (os.name == "nt") if is_windows is None else is_windows
+    if use_windows:
+        return " ".join([_quote_windows_arg(cmd), *(_quote_windows_arg(a) for a in args)])
+    return " ".join([shlex.quote(cmd), *(shlex.quote(a) for a in args)])
+
+
+def append_capped_log(path: Path, line: str, *, max_bytes: int = ERROR_LOG_MAX_BYTES) -> None:
+    """Append `line` to `path`, dropping the oldest complete lines past `max_bytes`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        path.parent.chmod(0o700)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(line)
+    with contextlib.suppress(OSError):
+        path.chmod(0o600)
+        if path.stat().st_size > max_bytes:
+            data = path.read_bytes()
+            tail = data[-max_bytes:]
+            nl = tail.find(b"\n")
+            if nl != -1 and len(data) > max_bytes:
+                tail = tail[nl + 1 :]
+            fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=".errlog-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    out.write(tail)
+                with contextlib.suppress(OSError):
+                    os.chmod(temp_name, 0o600)
+                os.replace(temp_name, path)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(temp_name)
 
 
 def managed_env(agent: str, *, env: Mapping[str, str] | None = None) -> dict[str, str]:

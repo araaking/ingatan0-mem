@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from ingatan import proposals
 from ingatan.cli._shared import (
     AgentOption,
     BusinessOption,
@@ -14,10 +13,9 @@ from ingatan.cli._shared import (
 )
 from ingatan.cli.render import one_line, safe, shorten
 from ingatan.errors import ValidationError
-from ingatan.scope import (
-    Context,
-    find_fact,
-)
+
+if TYPE_CHECKING:
+    from ingatan.scope import Context
 
 # ---- proposals, forget ---------------------------------------------------------------
 
@@ -34,6 +32,9 @@ def _replaced_text(ctx: Context, fact_id: str) -> str | None:
 @cli_command
 def proposals_list(business: BusinessOption = None, agent: AgentOption = None) -> None:
     """List pending proposals from every agent of this business and of the global tier."""
+    from ingatan import proposals
+    from ingatan.scope import find_fact
+
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         pending = proposals.pending(ctx)
         if not pending:
@@ -62,6 +63,8 @@ def proposals_list(business: BusinessOption = None, agent: AgentOption = None) -
 
 
 def _echo_skipped_links(ctx: Context, fact_id: str) -> None:
+    from ingatan import proposals
+
     for target in proposals.skipped_links(ctx, fact_id):
         typer.echo(
             f"  Not linked to {target}: that fact is closed or gone, or the new fact is a "
@@ -70,6 +73,8 @@ def _echo_skipped_links(ctx: Context, fact_id: str) -> None:
 
 
 def _echo_pin_capped(ctx: Context, fact_id: str) -> None:
+    from ingatan import proposals
+
     note = proposals.pin_capped(ctx, fact_id)
     if note:
         typer.echo(f"  {note}")
@@ -94,6 +99,8 @@ def proposals_approve(
     if not approve_all_flag and not ids:
         raise ValidationError("Pass at least one proposal id, or use --all.")
     with open_ctx(business=business, agent=agent) as ctx:
+        from ingatan import proposals
+
         if approve_all_flag:
             pending_items = proposals.pending(ctx)
             if not pending_items:
@@ -143,6 +150,8 @@ def proposals_reject(
     if not reject_all_flag and not ids:
         raise ValidationError("Pass at least one proposal id, or use --all.")
     with open_ctx(business=business, agent=agent) as ctx:
+        from ingatan import proposals
+
         if reject_all_flag:
             pending_items = proposals.pending(ctx)
             if not pending_items:
@@ -187,6 +196,8 @@ def proposals_purge(
         typer.echo("Nothing was purged.")
         raise typer.Exit(1)
     with open_ctx(business=business, agent=agent) as ctx:
+        from ingatan import proposals
+
         if purge_all_flag:
             done = proposals.purge_rejected(ctx)
             if not done:

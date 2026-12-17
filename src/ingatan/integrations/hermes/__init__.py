@@ -31,6 +31,7 @@ import importlib
 import json
 import os
 import re
+import tempfile
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -511,6 +512,7 @@ class IngatanProvider(_Base):
         deliberately not mirrored — Ingatan keeps its audit trail and only
         the CLI/MCP `forget` (by id) deletes bytes. Never raises.
         """
+        scope: Any = None
         try:
             verb = str(action or "").strip().casefold()
             view = str(target or "").strip().casefold()
@@ -545,7 +547,7 @@ class IngatanProvider(_Base):
             finally:
                 ctx.close()
         except Exception as exc:
-            self._log(None, exc, "on_memory_write")
+            self._log(scope, exc, "on_memory_write")
         return None
 
     def on_delegation(self, *args: Any, **kwargs: Any) -> None:
@@ -583,6 +585,7 @@ class IngatanProvider(_Base):
         """Record one turn. Hermes calls this on its own background worker, so the write is
         done inline. Only the two strings are stored: `messages` (which may hold tool output)
         is never read."""
+        scope: Any = None
         try:
             if not self._primary:
                 return
@@ -603,7 +606,7 @@ class IngatanProvider(_Base):
 
             episodes.capture(scope, user, reply, session=session_id or self._session_id or None)
         except Exception as exc:
-            self._log(None, exc, "sync_turn")
+            self._log(scope, exc, "sync_turn")
 
     # ------------------------------------------------------------------ setup
 
@@ -649,15 +652,20 @@ class IngatanProvider(_Base):
             raise ValueError("A Hermes home directory is required to save Ingatan setup.")
         home.mkdir(parents=True, exist_ok=True)
         path = home / SETUP_FILE
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps({"business": business, "agent": agent}, indent=2) + "\n", encoding="utf-8"
-        )
-        with contextlib.suppress(OSError):
-            tmp.chmod(0o600)
-        tmp.replace(path)
-        with contextlib.suppress(OSError):
-            path.chmod(0o600)
+        body = json.dumps({"business": business, "agent": agent}, indent=2) + "\n"
+        fd, temp_name = tempfile.mkstemp(dir=home, prefix=f".{SETUP_FILE}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(body)
+            with contextlib.suppress(OSError):
+                os.chmod(temp_name, 0o600)
+            os.replace(temp_name, path)
+            with contextlib.suppress(OSError):
+                path.chmod(0o600)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name)
+            raise
         return None
 
     def read_config_fields(self, hermes_home: str = "", **kwargs: Any) -> dict[str, Any]:
@@ -699,18 +707,19 @@ class IngatanProvider(_Base):
     def _log(scope: Any, exc: BaseException, where: str) -> None:
         try:
             from ingatan import timeutil
+            from ingatan.integrations._shared import ERROR_LOG_NAME, append_capped_log
             from ingatan.redact import redact
             from ingatan.scope import data_home
 
             home = scope.home if scope is not None else data_home()
-            home.mkdir(parents=True, exist_ok=True)
-            with contextlib.suppress(OSError):
-                home.chmod(0o700)
-            message = redact(f"hermes {where}: {type(exc).__name__}: {exc}").replace("\n", " ")
-            with (home / "capture-errors.log").open("a", encoding="utf-8") as handle:
-                handle.write(f"{timeutil.iso(timeutil.now())}\t{message}\n")
-            with contextlib.suppress(OSError):
-                (home / "capture-errors.log").chmod(0o600)
+            message = (
+                redact(f"hermes {where}: {type(exc).__name__}: {exc}")
+                .replace("\r", " ")
+                .replace("\n", " ")
+            )
+            append_capped_log(
+                home / ERROR_LOG_NAME, f"{timeutil.iso(timeutil.now())}\t{message}\n"
+            )
         except Exception:
             pass
 
