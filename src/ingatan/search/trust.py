@@ -13,6 +13,7 @@ from __future__ import annotations
 import sqlite3
 
 from ingatan import timeutil
+from ingatan.db import transaction
 
 __all__ = [
     "CRT_TAU",
@@ -75,32 +76,49 @@ def load_trust(conn: sqlite3.Connection, agent: str, category: str) -> float:
 def apply_outcome(conn: sqlite3.Connection, agent: str, category: str, *, positive: bool) -> None:
     """Record a verified success / poisoning or failure in `agent_trust`.
 
+    Decays any existing stored score to `now` before applying the update so inactivity
+    never causes a positive outcome to lower effective trust or a failure to raise it.
     Success: `next = clamp(cur + 0.12*(1-cur))`; failure:
     `next = clamp(cur - 0.20*cur)`. No-op when the table is absent
     (pre-0019 database during a rolling upgrade).
     """
-    now = timeutil.iso(timeutil.now())
+    now_dt = timeutil.now()
+    now = timeutil.iso(now_dt)
     try:
-        row = conn.execute(
-            "SELECT score FROM agent_trust WHERE agent = ? AND category = ?",
-            (agent, category),
-        ).fetchone()
+        with transaction(conn):
+            row = conn.execute(
+                "SELECT score, updated_at FROM agent_trust WHERE agent = ? AND category = ?",
+                (agent, category),
+            ).fetchone()
+            if row is not None:
+                raw = float(row["score"])
+                try:
+                    updated = timeutil.parse(str(row["updated_at"]))
+                    age = max(0.0, (now_dt - updated).total_seconds() / 86400.0)
+                    cur = effective_trust(raw, age)
+                except Exception:
+                    cur = TRUST_BASELINE
+            else:
+                cur = TRUST_BASELINE
+            if positive:
+                nxt = _clamp(cur + 0.12 * (1.0 - cur))
+                conn.execute(
+                    "INSERT INTO agent_trust "
+                    "(agent, category, score, verified, failures, updated_at) "
+                    "VALUES (?, ?, ?, 1, 0, ?) ON CONFLICT(agent, category) DO UPDATE SET "
+                    "score = excluded.score, verified = verified + 1, "
+                    "updated_at = excluded.updated_at",
+                    (agent, category, nxt, now),
+                )
+            else:
+                nxt = _clamp(cur - 0.20 * cur)
+                conn.execute(
+                    "INSERT INTO agent_trust "
+                    "(agent, category, score, verified, failures, updated_at) "
+                    "VALUES (?, ?, ?, 0, 1, ?) ON CONFLICT(agent, category) DO UPDATE SET "
+                    "score = excluded.score, failures = failures + 1, "
+                    "updated_at = excluded.updated_at",
+                    (agent, category, nxt, now),
+                )
     except sqlite3.OperationalError:
         return
-    cur = float(row["score"]) if row is not None else TRUST_BASELINE
-    if positive:
-        nxt = _clamp(cur + 0.12 * (1.0 - cur))
-        conn.execute(
-            "INSERT INTO agent_trust (agent, category, score, verified, failures, updated_at) "
-            "VALUES (?, ?, ?, 1, 0, ?) ON CONFLICT(agent, category) DO UPDATE SET "
-            "score = excluded.score, verified = verified + 1, updated_at = excluded.updated_at",
-            (agent, category, nxt, now),
-        )
-    else:
-        nxt = _clamp(cur - 0.20 * cur)
-        conn.execute(
-            "INSERT INTO agent_trust (agent, category, score, verified, failures, updated_at) "
-            "VALUES (?, ?, ?, 0, 1, ?) ON CONFLICT(agent, category) DO UPDATE SET "
-            "score = excluded.score, failures = failures + 1, updated_at = excluded.updated_at",
-            (agent, category, nxt, now),
-        )

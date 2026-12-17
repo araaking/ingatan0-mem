@@ -33,7 +33,7 @@ _MONTH_ALT = "|".join(sorted(MONTH_MAP, key=len, reverse=True))
 # Ordered from most specific to least specific so multi-word phrases win cleanly.
 _ISO_DATE_RE = re.compile(r"\b(20\d{2})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])\b")
 _DAY_MONTH_RE = re.compile(
-    rf"\b(\d{{1,2}})(?:\s*[-–]\s*(\d{{1,2}}))?\s+({_MONTH_ALT})\b(?:\s+(20\d{{2}}))?",
+    rf"\b(\d{{1,2}})(?:\s*[-–]\s*(\d{{1,2}}))?\s+({_MONTH_ALT})\b(?:,?\s+(20\d{{2}}))?",
     re.IGNORECASE,
 )
 _MONTH_DAY_RE = re.compile(
@@ -140,15 +140,13 @@ def parse_query_date_window(
         return window, _strip_span(query, span[0], span[1])
 
     # 1. Explicit ISO date
-    m = _ISO_DATE_RE.search(query)
-    if m:
+    for m in _ISO_DATE_RE.finditer(query):
         d = _safe_date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         if d is not None:
             return _finish(d, d, m.span())
 
     # 2. Day Month [Year]
-    m = _DAY_MONTH_RE.search(query)
-    if m:
+    for m in _DAY_MONTH_RE.finditer(query):
         d1 = int(m.group(1))
         d2 = int(m.group(2)) if m.group(2) else d1
         month = MONTH_MAP[m.group(3).casefold()]
@@ -159,8 +157,7 @@ def parse_query_date_window(
             return _finish(s_d, e_d, m.span())
 
     # 3. Month Day [Year]
-    m = _MONTH_DAY_RE.search(query)
-    if m:
+    for m in _MONTH_DAY_RE.finditer(query):
         month = MONTH_MAP[m.group(1).casefold()]
         d1 = int(m.group(2))
         d2 = int(m.group(3)) if m.group(3) else d1
@@ -188,8 +185,7 @@ def parse_query_date_window(
         return _finish(s_d, e_d, m.span())
 
     # 6. ISO week with a year (W47 2026, 2026-W47, minggu ke-47 2026)
-    m = _WEEK_RE.search(query)
-    if m:
+    for m in _WEEK_RE.finditer(query):
         week = int(m.group(1) or m.group(2) or m.group(5))
         year = int(m.group(3) or m.group(4))
         if 1 <= week <= 53:
@@ -200,8 +196,7 @@ def parse_query_date_window(
                 pass
 
     # 7. Relative "<N> <unit> lalu/ago"
-    m = _N_AGO_RE.search(query)
-    if m:
+    for m in _N_AGO_RE.finditer(query):
         n = int(m.group(1) or m.group(3))
         unit = (m.group(2) or m.group(4)).casefold()
         if 0 < n <= 3650:
