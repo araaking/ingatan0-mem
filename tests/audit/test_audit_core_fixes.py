@@ -49,3 +49,66 @@ def test_undo_pass_handles_null_ord(tmp_path: Path) -> None:
         res = audit.undo_pass(ctx, 7)
         assert res.undone == []
         assert res.skipped == {"propose": 1}
+
+
+def test_undo_confirm_verifies_and_restores_confidence_and_evidence(tmp_path: Path) -> None:
+    from ingatan.db import transaction
+
+    scope = Scope(business="tokoku", agent="asisten", home=tmp_path)
+    with open_context(scope) as ctx:
+        r1 = remember(ctx, "Jadwal kirim tiap Senin pagi", tier="business")
+        assert r1.fact_id is not None
+        row = ctx.business.execute("SELECT * FROM facts WHERE id = ?", (r1.fact_id,)).fetchone()
+        assert row is not None
+        old_conf = float(row["confidence"])
+        new_conf = old_conf * 0.85
+
+        with transaction(ctx.business):
+            ctx.business.execute(
+                "UPDATE facts SET confidence = ?, evidence = 'user_confirmed' WHERE id = ?",
+                (new_conf, r1.fact_id),
+            )
+            decay_log_id = audit.write(
+                ctx.business,
+                agent="asisten",
+                op="confirm",
+                fact_id=r1.fact_id,
+                tier="business",
+                owner="asisten",
+                before={
+                    "review_after": row["review_after"],
+                    "pending_proposal": row["pending_proposal"],
+                    "confidence": old_conf,
+                    "evidence": "unverified",
+                },
+                after={
+                    "review_after": row["review_after"],
+                    "pending_proposal": row["pending_proposal"],
+                    "confidence": new_conf,
+                    "evidence": "user_confirmed",
+                    "reason": "sleep decay: idle 30+ days",
+                    "resolved_conflicts": [],
+                },
+            )
+
+        # If confidence drifted since the confirm entry, undo must refuse.
+        with transaction(ctx.business):
+            ctx.business.execute(
+                "UPDATE facts SET confidence = ? WHERE id = ?", (0.5, r1.fact_id)
+            )
+        with pytest.raises(ValidationError, match="changed since the confirm"):
+            audit.undo(ctx, decay_log_id)
+
+        # Restore expected post-confirm state, then undo restores confidence & evidence.
+        with transaction(ctx.business):
+            ctx.business.execute(
+                "UPDATE facts SET confidence = ? WHERE id = ?", (new_conf, r1.fact_id)
+            )
+        audit.undo(ctx, decay_log_id)
+        after_undo = ctx.business.execute(
+            "SELECT confidence, evidence FROM facts WHERE id = ?", (r1.fact_id,)
+        ).fetchone()
+        assert after_undo is not None
+        assert float(after_undo["confidence"]) == old_conf
+        assert str(after_undo["evidence"]) == "unverified"
+
