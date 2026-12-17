@@ -6,9 +6,8 @@ import os
 import sqlite3
 import stat
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -95,7 +94,7 @@ def test_extract_fact_dates_treats_naive_reference_as_utc() -> None:
     # 2025-12-31T20:00:00Z is already 2026-01-01 in Asia/Jakarta (+07:00).
     naive = datetime(2025, 12, 31, 20, 0, 0)
     aware = datetime(2025, 12, 31, 20, 0, 0, tzinfo=timezone.utc)
-    zone = ZoneInfo("Asia/Jakarta")
+    zone = timezone(timedelta(hours=7))
     assert extract_fact_dates("Rapat 5 Jan", reference=naive, tz=zone) == extract_fact_dates(
         "Rapat 5 Jan", reference=aware, tz=zone
     )

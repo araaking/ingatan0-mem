@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -80,7 +81,9 @@ def test_rules_file_excludes_conflicted_dedups_text_and_ignores_tmp_symlink(
     target = rules_path(ctx)
     target.parent.mkdir(parents=True, exist_ok=True)
     stray_tmp = target.with_suffix(".tmp")
-    stray_tmp.symlink_to(victim)
+    # Windows without symlink privilege cannot create symlinks; suppress OSError there.
+    with contextlib.suppress(OSError):
+        stray_tmp.symlink_to(victim)
     out_path = sync_rules_file(ctx)
     assert out_path == target
     assert victim.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
