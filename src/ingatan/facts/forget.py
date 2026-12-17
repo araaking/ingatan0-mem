@@ -285,17 +285,23 @@ def _scrub_proposals(
         ).fetchall()
     touched = False
     for p in rows:
-        if p["id"] in twins or fact_id in (p["fact_id"], p["origin"], p["retire_to"], p["retract"]):
+        is_retire_for_fact = p["supersedes"] == fact_id and bool(p["retire_to"])
+        if (
+            p["id"] in twins
+            or fact_id in (p["fact_id"], p["origin"], p["retire_to"], p["retract"])
+            or is_retire_for_fact
+        ):
             # This proposal holds a copy of the text (it created the fact, or it was copied
-            # from it, or it says the same), it would retire another fact in favour of this
-            # one, which is gone, or it would retract this fact and holds the reason why.
+            # from it, or it says the same), it would retire this or another fact in favour
+            # of one that is gone, or it would retract this fact and holds the reason why.
             # Empty the payload, close it if pending and let go of its target.
             conn.execute(
                 "UPDATE proposals SET payload = '{}', "
+                "supersedes = CASE WHEN supersedes = ? THEN NULL ELSE supersedes END, "
                 "status = CASE WHEN status = 'pending' THEN 'rejected' ELSE status END, "
                 "decided_at = CASE WHEN status = 'pending' THEN ? ELSE decided_at END "
                 "WHERE id = ?",
-                (now_iso(), p["id"]),
+                (fact_id, now_iso(), p["id"]),
             )
             audit.scrub(conn, p["id"])
             if p["supersedes"]:
@@ -308,6 +314,7 @@ def _scrub_proposals(
         elif p["supersedes"] == fact_id:
             # A pending proposal that wanted to replace this fact keeps no dangling link.
             conn.execute("UPDATE proposals SET supersedes = NULL WHERE id = ?", (p["id"],))
+            touched = True
     return touched
 
 

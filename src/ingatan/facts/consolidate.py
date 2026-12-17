@@ -50,6 +50,7 @@ CHARS_PER_TOKEN = 4
 GROUP_MIN_FACTS = 3
 MAX_ABANDONED_HOLDS = 3
 MAX_CARRY_GROUPS = 50
+MAX_DISPLAY_IDS = 10
 
 
 @dataclass(frozen=True)
@@ -463,6 +464,13 @@ def is_due(ctx: Context) -> DueStatus:
     )
 
 
+def _format_ids(ids: tuple[str, ...]) -> str:
+    if len(ids) <= MAX_DISPLAY_IDS:
+        return ", ".join(ids)
+    shown = ", ".join(ids[:MAX_DISPLAY_IDS])
+    return f"{shown} (+{len(ids) - MAX_DISPLAY_IDS} more)"
+
+
 def render_work_list(
     pass_id: int | None,
     conflicts: list[ConflictWorkItem],
@@ -542,7 +550,7 @@ def render_work_list(
         [
             (
                 t,
-                f"- {t.label}: {', '.join(t.fact_ids)} — {_flat(t.texts[0], 100)}",
+                f"- {_flat(t.label, 60)}: {_format_ids(t.fact_ids)} — {_flat(t.texts[0], 100)}",
             )
             for t in twins
         ],
@@ -562,14 +570,20 @@ def render_work_list(
         [
             (
                 g,
-                f"- {g.kind} '{g.label}' ({len(g.fact_ids)} facts: {', '.join(g.fact_ids)}): "
+                f"- {g.kind} '{_flat(g.label, 60)}' ({len(g.fact_ids)} facts: "
+                f"{_format_ids(g.fact_ids)}): "
                 + "; ".join(_flat(t, 60) for t in g.texts[:3]),
             )
             for g in groups
         ],
     )
     if not (kept_conflicts or kept_check or kept_twins or kept_corr or kept_groups):
-        lines.append("\nNo consolidation work is pending.")
+        if truncated:
+            lines.append(
+                "\n(Work list truncated to token budget; remaining items wait for next pass.)"
+            )
+        else:
+            lines.append("\nNo consolidation work is pending.")
     elif truncated:
         lines.append("\n(Work list truncated to token budget; remaining items wait for next pass.)")
     return (
@@ -820,22 +834,57 @@ def apply_decay(ctx: Context) -> int:
 
     A fact is idle when it was not recalled for 30+ days
     (`COALESCE(last_used, created_at)`). Rules/procedures/pinned facts
-    are never decayed. Returns the number of rows updated. Fail-open
-    when the `confidence` column is absent (pre-0020 open).
+    are never decayed. Only facts visible to `ctx` are touched and each
+    update is written to the audit log. Returns the number of rows updated.
+    Fail-open when the `confidence` column is absent (pre-0020 open).
     """
+    if ctx.scope.read_only:
+        return 0
     now = now_iso()
     try:
         with transaction(ctx.business):
-            cur = ctx.business.execute(
-                "UPDATE facts SET confidence = confidence * 0.85 "
+            rows = ctx.business.execute(
+                "SELECT id, tier, agent, confidence, review_after, pending_proposal "
+                "FROM facts "
                 "WHERE confidence > 0.35 "
                 "AND category NOT IN ('rule', 'procedure') "
                 "AND pinned = 0 "
-                "AND superseded_by IS NULL AND valid_to IS NULL "
-                "AND julianday(?) - julianday(COALESCE(last_used, created_at)) >= 30",
-                (now,),
-            )
-            return cur.rowcount or 0
+                "AND superseded_by IS NULL AND valid_to IS NULL AND retracted_at IS NULL "
+                f"AND {ctx.visible_sql(ctx.business)} "
+                "AND julianday(:now) - julianday(COALESCE(last_used, created_at)) >= 30",
+                {"now": now, **ctx.params},
+            ).fetchall()
+            if not rows:
+                return 0
+            for row in rows:
+                old_conf = float(row["confidence"])
+                new_conf = old_conf * 0.85
+                ctx.business.execute(
+                    "UPDATE facts SET confidence = ? WHERE id = ?",
+                    (new_conf, row["id"]),
+                )
+                audit.write(
+                    ctx.business,
+                    agent=ctx.scope.agent,
+                    **audit.pass_kwargs(ctx),
+                    op="confirm",
+                    fact_id=str(row["id"]),
+                    tier=str(row["tier"]),
+                    owner=str(row["agent"]),
+                    before={
+                        "review_after": row["review_after"],
+                        "pending_proposal": row["pending_proposal"],
+                        "confidence": old_conf,
+                    },
+                    after={
+                        "review_after": row["review_after"],
+                        "pending_proposal": row["pending_proposal"],
+                        "confidence": new_conf,
+                        "reason": "sleep decay: idle 30+ days",
+                        "resolved_conflicts": [],
+                    },
+                )
+            return len(rows)
     except Exception:
         return 0
 
@@ -844,39 +893,46 @@ def fold_day_notes(ctx: Context, date: str) -> int:
     """Fold same-day episodic facts sharing an entity into one summary (G9).
 
     Mutates via the public `remember`/`supersede` so every write is
-    logged and undoable. Groups with <3 facts are untouched. Returns
-    the number of groups folded. Pinned/rule/procedure are never folded.
+    logged and undoable. Groups strictly within the same tier and owner so
+    private agent facts never leak into shared business summaries or across
+    agents. Groups with <3 facts are untouched. Returns the number of groups
+    folded. Pinned/rule/procedure are never folded.
     """
     from ingatan.facts.change import supersede as _supersede
     from ingatan.facts.create import remember as _remember
 
     if ctx.scope.read_only:
         return 0
+    now = now_iso()
     try:
         rows = ctx.business.execute(
-            "SELECT id, text, entities, tier, category FROM facts "
-            "WHERE substr(valid_from, 1, 10) = ? AND superseded_by IS NULL "
+            "SELECT id, text, entities, tier, agent, category FROM facts "
+            f"WHERE substr(valid_from, 1, 10) = :date AND {is_valid_sql()} "
+            f"AND {ctx.visible_sql(ctx.business)} "
             "AND category = 'fact' AND pinned = 0 "
             "ORDER BY seq ASC LIMIT 200",
-            (date,),
+            {"date": date, "now": now, **ctx.params},
         ).fetchall()
     except Exception:
         return 0
-    # Group by first entity (casefolded); entity-free facts group by day only.
-    groups: dict[str, list[dict]] = {}
+    # Group strictly by (tier, owner_if_agent, first entity); entity-free facts group by day.
+    groups: dict[tuple[str, str, str], list[dict[str, str]]] = {}
     for row in rows:
+        tier = str(row["tier"])
+        owner = str(row["agent"]) if tier == "agent" else ""
         ents = loads_list(str(row["entities"]))
         key = ents[0].casefold() if ents else f"__day_{date}"
-        groups.setdefault(key, []).append(
-            {"id": str(row["id"]), "text": str(row["text"]), "tier": str(row["tier"])}
+        groups.setdefault((tier, owner, key), []).append(
+            {"id": str(row["id"]), "text": str(row["text"]), "tier": tier}
         )
     folded = 0
-    for key, members in groups.items():
+    for (tier, _owner, key), members in groups.items():
         if len(members) < 3 or len(members) > 20:
             continue
-        tier = members[0]["tier"]
-        if tier == "global":
-            continue  # global files are consolidated from their own business context
+        if tier not in ("agent", "business"):
+            continue
+        if tier != "agent" and ctx.scope.require_approval:
+            continue
         first_lines = " ".join(m["text"][:80] for m in members[:3])
         summary = f"Ringkasan {len(members)} catatan {date} ({key}): {first_lines}"
         try:
@@ -885,18 +941,18 @@ def fold_day_notes(ctx: Context, date: str) -> int:
                 summary,
                 keywords=["ringkasan"],
                 entities=[key] if not key.startswith("__") else [],
-                tier=tier,  # type: ignore[arg-type]
+                tier=tier,
                 category="fact",
                 derived_from=[m["id"] for m in members],
                 check_conflicts=False,
             )
         except Exception:
             continue
-        assert result.fact_id is not None
+        if result.fact_id is None:
+            continue
         for member in members:
-            with_ctx = ctx
             try:
-                _supersede(with_ctx, member["id"], result.fact_id)
+                _supersede(ctx, member["id"], result.fact_id)
             except Exception:
                 continue
         folded += 1

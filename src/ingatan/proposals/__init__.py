@@ -14,7 +14,7 @@ from typing import Any
 from ingatan import audit
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
-from ingatan.facts import RELATIONS, create_fact, link_facts
+from ingatan.facts import RELATIONS, backfill, create_fact
 from ingatan.facts._util import (
     is_closed,
     mark_derived_sources_changed,
@@ -240,7 +240,6 @@ def approve(ctx: Context, proposal_id: str) -> str:
     ]
 
     extracted = bool(dict(proposal.payload.get("source") or {}).get("extracted_by"))
-    wanted_links, skipped_links = _split_links(ctx, proposal, merged_similar, extracted)
 
     with transaction(ctx.business), transaction(conn), transaction(ctx.glob):
         _claim(conn, proposal_id)
@@ -263,10 +262,6 @@ def approve(ctx: Context, proposal_id: str) -> str:
         ]
         if delta:
             merged_similar = list(dict.fromkeys([*delta, *merged_similar]))
-            if extracted:
-                keep = [(t, r) for t, r in wanted_links if t not in delta]
-                skipped_links.extend(t for t, _r in wanted_links if t in delta)
-                wanted_links = keep
         fields: dict[str, Any] = dict(proposal.payload)
         fields.pop("origin_fact", None)
         fields.pop("links", None)
@@ -279,11 +274,16 @@ def approve(ctx: Context, proposal_id: str) -> str:
         new_fact_id = new_id("f_")
         fields["id"] = new_fact_id
         _close_target(ctx, conn, proposal, new_fact_id, now, extra)
+        # Split links *inside* the write transaction after closing `supersedes`, so any
+        # target closed or forgotten since queuing is skipped instead of failing approve.
+        wanted_links, skipped_links = _split_links(ctx, proposal, merged_similar, extracted)
         if wanted_links or skipped_links:
             extra["links"] = {
                 "created": [[target_id, relation] for target_id, relation in wanted_links],
                 "skipped": skipped_links,
             }
+        if wanted_links:
+            fields["_inline_links"] = wanted_links
         if fields.get("pinned"):
             current_pins = pinned_in_tier(ctx, proposal.tier)
             if len(current_pins) >= ctx.scope.max_pinned:
@@ -296,16 +296,18 @@ def approve(ctx: Context, proposal_id: str) -> str:
                 }
         fields["_extra"] = extra
         create_fact(conn, ctx, fields, op="approve")
-        for target_id, relation in wanted_links:
-            link_facts(ctx, new_fact_id, target_id, relation=relation, _audit=False)
-        if embeddings_on:
+        if vector:
             embed_store.store_fact_embedding(
-                conn, new_fact_id, text, ctx.scope.embeddings, vector=vector or []
+                conn, new_fact_id, text, ctx.scope.embeddings, vector=vector
             )
+        elif embeddings_on:
+            backfill.enqueue(conn, new_fact_id, check_conflicts=True)
         conn.execute(
             "UPDATE proposals SET status = 'approved', decided_at = ?, fact_id = ? WHERE id = ?",
             (now, new_fact_id, proposal_id),
         )
+    if embeddings_on and not vector:
+        backfill.notify(ctx.scope)
     return new_fact_id
 
 
@@ -441,7 +443,7 @@ def approve_all(
     for p in pending(ctx):
         try:
             done.append((p.id, approve(ctx, p.id)))
-        except ValidationError as exc:
+        except (ValidationError, NotFoundError) as exc:
             if skipped is not None:
                 skipped.append((p.id, str(exc)))
     return done
@@ -451,7 +453,10 @@ def reject_all(ctx: Context) -> list[str]:
     """Reject every pending proposal in creation order. Returns rejected proposal ids."""
     done: list[str] = []
     for p in pending(ctx):
-        reject(ctx, p.id)
+        try:
+            reject(ctx, p.id)
+        except (ValidationError, NotFoundError):
+            continue
         done.append(p.id)
     return done
 
