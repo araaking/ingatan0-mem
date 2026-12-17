@@ -22,11 +22,12 @@ T0 = datetime(2026, 11, 1, 9, 0, 0, tzinfo=timezone.utc)
 
 
 def _scope(home: Path, agent: str = "claude-a", **cfg: Any) -> Scope:
+    opts: dict[str, Any] = {"min_new_facts": 1, "min_hours": 0, **cfg}
     return Scope(
         "tokoku",
         agent,
         home,
-        consolidate=ConsolidateConfig(enabled=True, **({"min_new_facts": 1, "min_hours": 0} | cfg)),
+        consolidate=ConsolidateConfig(enabled=True, **opts),
     )
 
 

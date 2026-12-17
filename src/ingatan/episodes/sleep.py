@@ -29,6 +29,7 @@ class SleepReport:
     acquired_lease: bool
     decayed: int = 0
     folded: int = 0
+    distilled: int = 0
 
 
 def _pid_alive(pid: int) -> bool:
@@ -124,15 +125,17 @@ def run_once(ctx: Context) -> SleepReport:
         return SleepReport(acquired_lease=False)
     decayed = 0
     folded = 0
+    distilled = 0
     try:
-        from ingatan.facts.consolidate import apply_decay, fold_day_notes
+        from ingatan.facts.consolidate import apply_decay, distill_tool_failures, fold_day_notes
 
         date = timeutil.now().strftime("%Y-%m-%d")
         decayed = apply_decay(ctx)
         folded = fold_day_notes(ctx, date)
+        distilled = distill_tool_failures(ctx)
     except Exception:
-        return SleepReport(acquired_lease=True, decayed=decayed, folded=folded)
+        return SleepReport(acquired_lease=True, decayed=decayed, folded=folded, distilled=distilled)
     finally:
         with contextlib.suppress(Exception):
             release_lease(ctx)
-    return SleepReport(acquired_lease=True, decayed=decayed, folded=folded)
+    return SleepReport(acquired_lease=True, decayed=decayed, folded=folded, distilled=distilled)

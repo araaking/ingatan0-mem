@@ -172,7 +172,7 @@ def _purge_all(targets: list[sqlite3.Connection]) -> None:
 
 
 def _delete_episodes(ctx: Context, row: sqlite3.Row, by_user: bool) -> bool:
-    """Delete the episode this fact was digested from (its `source.episode`). True if any.
+    """Delete every episode this fact was digested from (`source.episode` and `source.episodes`).
 
     An episode id numbers the rows of one business file. It is only looked up in the file
     of the business it came from (`source.episode_business`): a global fact forgotten from
@@ -184,8 +184,16 @@ def _delete_episodes(ctx: Context, row: sqlite3.Row, by_user: bool) -> bool:
         return False
     if not isinstance(source, dict):
         return False
+    ep_ids: list[int] = []
     episode = source.get("episode")  # pyright: ignore[reportUnknownMemberType]
-    if isinstance(episode, bool) or not isinstance(episode, int):
+    if not isinstance(episode, bool) and isinstance(episode, int):
+        ep_ids.append(episode)
+    raw_episodes = source.get("episodes")  # pyright: ignore[reportUnknownMemberType]
+    if isinstance(raw_episodes, list):
+        for item in raw_episodes:  # pyright: ignore[reportUnknownVariableType]
+            if not isinstance(item, bool) and isinstance(item, int) and item not in ep_ids:
+                ep_ids.append(item)
+    if not ep_ids:
         return False
     origin = source.get("episode_business")  # pyright: ignore[reportUnknownMemberType]
     if origin is None:
@@ -195,13 +203,16 @@ def _delete_episodes(ctx: Context, row: sqlite3.Row, by_user: bool) -> bool:
             return False
     elif origin != ctx.scope.business:
         return False
-    if by_user:
-        cursor = ctx.business.execute("DELETE FROM episodes WHERE id = ?", (episode,))
-    else:
-        cursor = ctx.business.execute(
-            "DELETE FROM episodes WHERE id = ? AND agent = ?", (episode, ctx.scope.agent)
-        )
-    return cursor.rowcount > 0
+    deleted = 0
+    for ep_id in ep_ids:
+        if by_user:
+            cursor = ctx.business.execute("DELETE FROM episodes WHERE id = ?", (ep_id,))
+        else:
+            cursor = ctx.business.execute(
+                "DELETE FROM episodes WHERE id = ? AND agent = ?", (ep_id, ctx.scope.agent)
+            )
+        deleted += cursor.rowcount
+    return deleted > 0
 
 
 def _delete_episodes_by_text(ctx: Context, row: sqlite3.Row, by_user: bool) -> bool:

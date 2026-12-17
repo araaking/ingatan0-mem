@@ -292,12 +292,22 @@ def _source(
     # model read out of a conversation keeps saying so, also after it was approved.
     # `consolidated_by` does the same for a summary a model wrote in a consolidation pass; it
     # is a separate key because `extracted_by` also changes how links are treated.
-    for key in ("session", "document", "extracted_by", "consolidated_by"):
+    for key in ("session", "document", "extracted_by", "consolidated_by", "kind"):
         value = extra.get(key)
         if value:
             cleaned = _clean_text(str(value))
             if cleaned:
                 out[key] = cleaned
+    raw_episodes = extra.get("episodes")
+    if isinstance(raw_episodes, (list, tuple)):
+        ep_list = [
+            int(item)
+            for item in raw_episodes  # pyright: ignore[reportUnknownVariableType]
+            if not isinstance(item, bool) and isinstance(item, int) and item > 0
+        ]
+        if ep_list:
+            out["episodes"] = list(dict.fromkeys(ep_list))
+            out["episode_business"] = ctx.scope.business
     if episode is not None:
         # Lets `forget` delete the captured turn this fact was digested from (US-9). An
         # episode id counts rows of one business file, so the business is kept with it: a
