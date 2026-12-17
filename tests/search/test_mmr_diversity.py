@@ -348,3 +348,72 @@ def test_mmr_limit_50_preserves_tail_order_and_is_fast(ctx: Context) -> None:
     expected_tail = [fid for fid in fids if fid not in head_set]
     assert picked[MMR_MAX_RERANK:] == expected_tail
     assert elapsed_ms < 50.0, f"select_mmr took {elapsed_ms:.2f} ms (expected < 50 ms)"
+
+
+def test_mmr_preserves_high_score_multi_turn_evidence_over_weak_distractors(
+    ctx: Context,
+) -> None:
+    assert MMR_MAX_RERANK == 5
+    assert SMART_SEED_HIGH_RATIO == 0.70
+    assert SMART_SEED_FLOOR_RATIO == 0.62
+
+    gold_specs = [
+        ("gold-s1", 1.00, "Pembelian proyek pertama tercatat 4 unit perangkat jaringan."),
+        ("gold-s1", 0.96, "Pembelian proyek kedua tercatat 3 unit server cadangan."),
+        ("gold-s1", 0.94, "Pembelian proyek ketiga tercatat 2 unit switch rak."),
+        ("gold-s1", 0.88, "Pembelian proyek keempat tercatat 5 unit kabel serat."),
+        ("gold-s2", 0.84, "Ringkasan pembelian proyek cabang berjumlah 6 unit router."),
+        ("gold-s1", 0.78, "Pembelian proyek kelima tercatat 1 unit panel daya."),
+    ]
+    distractor_specs = [
+        ("dist-s3", 0.52, "Catatan jadwal piket kebersihan gudang timur."),
+        ("dist-s4", 0.50, "Daftar menu rapat mingguan divisi administrasi."),
+        ("dist-s5", 0.48, "Arsip kunjungan tamu kantor bulan lalu."),
+        ("dist-s6", 0.46, "Pengumuman pemeliharaan pendingin ruangan lantai dua."),
+        ("dist-s7", 0.45, "Notulen diskusi pengadaan alat tulis kantor."),
+    ]
+
+    gold_ids: list[str] = []
+    distractor_ids: list[str] = []
+    sessions_by_id: dict[str, str] = {}
+    scores: dict[str, float] = {}
+
+    for sess, score, text in gold_specs:
+        fid = facts.remember(
+            ctx,
+            text,
+            tier="business",
+            source={"session": sess},
+            check_conflicts=False,
+        ).fact_id
+        assert fid
+        gold_ids.append(fid)
+        sessions_by_id[fid] = sess
+        scores[fid] = score
+
+    for sess, score, text in distractor_specs:
+        fid = facts.remember(
+            ctx,
+            text,
+            tier="business",
+            source={"session": sess},
+            check_conflicts=False,
+        ).fact_id
+        assert fid
+        distractor_ids.append(fid)
+        sessions_by_id[fid] = sess
+        scores[fid] = score
+
+    ordered = sorted([*gold_ids, *distractor_ids], key=lambda fid: scores[fid], reverse=True)
+    rows = {
+        r["id"]: _Candidate(r, ctx.business)
+        for r in ctx.business.execute("SELECT * FROM facts").fetchall()
+    }
+
+    picked = select_mmr(ordered, rows, scores, limit=len(ordered), mmr_lambda=MMR_LAMBDA)
+
+    top5_sessions = {sessions_by_id[fid] for fid in picked[:5]}
+    assert {"gold-s1", "gold-s2"}.issubset(top5_sessions)
+    assert set(picked[:6]) == set(gold_ids)
+    assert set(picked[6:]) == set(distractor_ids)
+    assert picked[6:] == distractor_ids
