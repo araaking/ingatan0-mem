@@ -8,12 +8,14 @@ the one new value, nothing is written and the user is told what to put in by han
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -148,13 +150,28 @@ def apply(path: Path, section: str, key: str, value: str | int | bool) -> bool:
         raise ConfigError(f"{path}: {exc.message}") from exc
     if exists and new_text == text:
         return False
+    temp_name: str | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_bytes(new_text.encode("utf-8"))
+        fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(new_text.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
         if exists:
-            shutil.copymode(path, temporary)
-        os.replace(temporary, path)
+            shutil.copymode(path, temp_name)
+        else:
+            with contextlib.suppress(OSError):
+                os.chmod(temp_name, 0o600)
+        os.replace(temp_name, path)
     except OSError as exc:
+        if temp_name is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name)
         raise ConfigError(f"Cannot write {path}: {exc}") from exc
+    except BaseException:
+        if temp_name is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name)
+        raise
     return True

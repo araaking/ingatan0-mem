@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sqlite3
 import time
@@ -47,8 +48,14 @@ class Migration:
     sql: str
 
 
+_MIGRATIONS_CACHE: tuple[Migration, ...] | None = None
+
+
 def load_migrations() -> list[Migration]:
-    """Read the numbered `.sql` files shipped inside the package, in order."""
+    """Read the numbered `.sql` files shipped inside the package, in order (cached)."""
+    global _MIGRATIONS_CACHE
+    if _MIGRATIONS_CACHE is not None:
+        return list(_MIGRATIONS_CACHE)
     folder = resources.files("ingatan.db").joinpath("migrations")
     found: list[Migration] = []
     for item in folder.iterdir():
@@ -61,7 +68,8 @@ def load_migrations() -> list[Migration]:
     versions = [m.version for m in found]
     if versions != list(range(1, len(versions) + 1)):
         raise SchemaError(f"Migration files are not numbered 0001, 0002, ...: {versions}")
-    return found
+    _MIGRATIONS_CACHE = tuple(found)
+    return list(_MIGRATIONS_CACHE)
 
 
 LATEST_VERSION: int = len(load_migrations())
@@ -272,40 +280,37 @@ def backfill_fact_dates(conn: sqlite3.Connection, batch: int = 500) -> int:
     # Mentions are calendar dates; the zone only decides the year of a mention without one.
     tz = timeutil.resolve_timezone("")
     while True:
-        rows = conn.execute(
-            "SELECT f.seq, f.text, f.valid_from FROM facts f "
-            "WHERE f.seq > ? "
-            "AND NOT EXISTS (SELECT 1 FROM fact_dates fd WHERE fd.fact_seq = f.seq) "
-            "ORDER BY f.seq LIMIT ?",
-            (last_seq, batch),
-        ).fetchall()
-        if not rows:
-            return inserted
-        last_seq = int(rows[-1][0])
-        to_insert: list[tuple[int, str, str]] = []
-        for row in rows:
-            seq = int(row[0])
-            text = str(row[1])
-            ref_raw = str(row[2] or "")
-            try:
-                ref_dt = timeutil.parse(ref_raw) if ref_raw else timeutil.now()
-            except Exception:
-                ref_dt = timeutil.now()
-            for d_start, d_end in extract_fact_dates(text, reference=ref_dt, tz=tz):
-                to_insert.append((seq, d_start, d_end))
-        if to_insert:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
+        # Read and insert inside one write transaction (joining any outer transaction from
+        # `_ensure_fact_dates`) so two concurrent openers cannot observe the same unbackfilled
+        # rows and insert duplicates into `fact_dates`.
+        with transaction(conn):
+            rows = conn.execute(
+                "SELECT f.seq, f.text, f.valid_from FROM facts f "
+                "WHERE f.seq > ? "
+                "AND NOT EXISTS (SELECT 1 FROM fact_dates fd WHERE fd.fact_seq = f.seq) "
+                "ORDER BY f.seq LIMIT ?",
+                (last_seq, batch),
+            ).fetchall()
+            if not rows:
+                return inserted
+            last_seq = int(rows[-1][0])
+            to_insert: list[tuple[int, str, str]] = []
+            for row in rows:
+                seq = int(row[0])
+                text = str(row[1])
+                ref_raw = str(row[2] or "")
+                try:
+                    ref_dt = timeutil.parse(ref_raw) if ref_raw else timeutil.now()
+                except Exception:
+                    ref_dt = timeutil.now()
+                for d_start, d_end in extract_fact_dates(text, reference=ref_dt, tz=tz):
+                    to_insert.append((seq, d_start, d_end))
+            if to_insert:
                 conn.executemany(
                     "INSERT INTO fact_dates (fact_seq, d_start, d_end) VALUES (?, ?, ?)",
                     to_insert,
                 )
-                conn.execute("COMMIT")
                 inserted += len(to_insert)
-            except BaseException:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
 
 
 # Marker in the SQLite header (`PRAGMA application_id`, otherwise unused by Ingatan) written only
@@ -316,8 +321,11 @@ _FACT_DATES_DONE = 0x49474401
 def _ensure_fact_dates(conn: sqlite3.Connection) -> None:
     if int(conn.execute("PRAGMA application_id").fetchone()[0]) == _FACT_DATES_DONE:
         return
-    backfill_fact_dates(conn)
-    conn.execute(f"PRAGMA application_id = {_FACT_DATES_DONE}")
+    with transaction(conn):
+        if int(conn.execute("PRAGMA application_id").fetchone()[0]) == _FACT_DATES_DONE:
+            return
+        backfill_fact_dates(conn)
+        conn.execute(f"PRAGMA application_id = {_FACT_DATES_DONE}")
 
 
 def _harden_file(path: Path) -> None:
@@ -330,6 +338,21 @@ def _harden_file(path: Path) -> None:
     if path.exists():
         with suppress(OSError):
             path.chmod(0o600)
+
+
+def _ensure_private_file(path: Path) -> None:
+    """Create `path` with mode 0600 if missing, and ensure 0600 on existing files (POSIX)."""
+    if os.name != "nt":
+        with suppress(OSError):
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            os.close(fd)
+    _harden_file(path)
+
+
+def _harden_db_files(path: Path) -> None:
+    """Ensure the database file and any WAL/SHM sidecars are owner-only (0600)."""
+    for suffix in ("", "-wal", "-shm"):
+        _harden_file(path.with_name(path.name + suffix))
 
 
 def connect(path: str | Path, *, read_only: bool = False) -> sqlite3.Connection:
@@ -370,8 +393,8 @@ def connect(path: str | Path, *, read_only: bool = False) -> sqlite3.Connection:
     target.parent.mkdir(parents=True, exist_ok=True)
     with suppress(OSError):
         target.parent.chmod(0o700)
+    _ensure_private_file(target)
     conn = sqlite3.connect(str(target), isolation_level=None, check_same_thread=False)
-    _harden_file(target)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 10000")
@@ -383,6 +406,7 @@ def connect(path: str | Path, *, read_only: bool = False) -> sqlite3.Connection:
         _ensure_fact_dates(conn)
         if target.stem == "global":
             _seed_global_log_ids(conn)
+        _harden_db_files(target)
     except BaseException:
         conn.close()
         raise

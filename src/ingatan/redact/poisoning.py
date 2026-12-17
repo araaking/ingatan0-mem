@@ -31,18 +31,22 @@ POISON_PHRASES: tuple[str, ...] = (
 )
 
 
+_WS_RE = re.compile(r"\s+")
+_POISON_RE = re.compile(
+    r"(?<!\w)(?:" + "|".join(re.escape(phrase) for phrase in POISON_PHRASES) + r")(?!\w)"
+)
+
+
 def is_poisoning(text: str) -> str | None:
     """Return the matched poisoning phrase (lowercase), or None when clean.
 
-    Matching is case-insensitive, word-boundaried and linear in the length of
-    the text (one alternation scan, not one pattern per position). Phrase
-    substrings that are part of larger prose are still matched — the caller
-    decides to reject, not this helper. Empty/short text never matches.
+    Matching is case-insensitive, whitespace-normalized, word-boundaried and linear in
+    the length of the text (one precompiled alternation scan). Phrase substrings that
+    are part of larger prose are still matched — the caller decides to reject, not this
+    helper. Empty/short text never matches.
     """
     if not text or len(text) < 8:
         return None
-    haystack = text.casefold()
-    for phrase in POISON_PHRASES:
-        if phrase in haystack and re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", haystack):
-            return phrase
-    return None
+    haystack = _WS_RE.sub(" ", text).casefold()
+    match = _POISON_RE.search(haystack)
+    return match.group(0) if match is not None else None

@@ -56,8 +56,29 @@ class BackupManifest:
 
 
 def _private_file(path: Path) -> None:
-    with contextlib.suppress(OSError):
-        path.chmod(0o600)
+    if path.exists():
+        with contextlib.suppress(OSError):
+            path.chmod(0o600)
+
+
+def _private_db_files(path: Path) -> None:
+    for suffix in _SUFFIXES:
+        _private_file(_with_suffix(path, suffix))
+
+
+def _precreate_private(path: Path, *, exclusive: bool) -> None:
+    """Create `path` with mode 0600 before SQLite writes to it, avoiding a 0644 window."""
+    if os.name == "nt":
+        if exclusive and path.exists():
+            raise ValidationError(f"{path} already exists.")
+        return
+    flags = os.O_CREAT | os.O_RDWR | (os.O_EXCL if exclusive else 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileExistsError as exc:
+        raise ValidationError(f"{path} already exists.") from exc
+    os.close(fd)
+    _private_file(path)
 
 
 def _open_read_only(path: Path) -> sqlite3.Connection:
@@ -105,20 +126,23 @@ def remove_database_files(path: Path) -> None:
 
 def backup_database(source: Path, target: Path) -> None:
     """Write a consistent copy of the database `source` to the new file `target`."""
-    if target.exists():
-        raise ValidationError(f"{target} already exists.")
-    src = _open_read_only(source)
+    _precreate_private(target, exclusive=True)
     try:
-        dst = sqlite3.connect(target)
+        src = _open_read_only(source)
         try:
-            src.backup(dst)
-            # One self-contained file: no -wal or -shm beside it.
-            dst.execute("PRAGMA journal_mode = DELETE")
+            dst = sqlite3.connect(target)
+            try:
+                src.backup(dst)
+                # One self-contained file: no -wal or -shm beside it.
+                dst.execute("PRAGMA journal_mode = DELETE")
+            finally:
+                dst.close()
         finally:
-            dst.close()
-    finally:
-        src.close()
-    _private_file(target)
+            src.close()
+    except BaseException:
+        remove_database_files(target)
+        raise
+    _private_db_files(target)
 
 
 def check_database(path: Path) -> None:
@@ -162,6 +186,7 @@ def restore_database(source: Path, target: Path) -> None:
     caches of what it read before.
     """
     check_database(source)
+    _precreate_private(target, exclusive=False)
     src = _open_read_only(source)
     try:
         dst = sqlite3.connect(target)
@@ -173,7 +198,7 @@ def restore_database(source: Path, target: Path) -> None:
             dst.close()
     finally:
         src.close()
-    _private_file(target)
+    _private_db_files(target)
 
 
 def write_manifest(folder: Path, manifest: BackupManifest) -> None:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import calendar
 import re
-from datetime import date, datetime, timedelta, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 
 from ingatan import timeutil
 
@@ -116,6 +116,8 @@ def extract_fact_dates(
         return []
     zone = tz if tz is not None else timeutil.resolve_timezone("")
     ref_utc = reference if reference is not None else timeutil.now()
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=timezone.utc)
     ref_local = ref_utc.astimezone(zone)
     ref_year = ref_local.year
 

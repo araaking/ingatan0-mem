@@ -10,8 +10,10 @@ from __future__ import annotations
 import contextlib
 import http.client
 import ipaddress
+import math
 import socket
 import threading
+import time
 import urllib.parse
 import urllib.request
 from types import TracebackType
@@ -102,12 +104,29 @@ class Deadline:
     """
 
     def __init__(self, seconds: float) -> None:
-        self.seconds = seconds
+        if (
+            isinstance(seconds, bool)
+            or not isinstance(seconds, (int, float))
+            or not math.isfinite(seconds)
+            or seconds <= 0
+        ):
+            raise ValueError(
+                f"Deadline must be a positive finite number of seconds, got {seconds!r}."
+            )
+        self.seconds = float(seconds)
         self.expired = False
+        self._end: float | None = None
         self._sockets: list[socket.socket] = []
         self._lock = threading.Lock()
-        self._timer = threading.Timer(seconds, self._expire)
+        self._timer = threading.Timer(self.seconds, self._expire)
         self._timer.daemon = True
+
+    def remaining(self) -> float:
+        if self.expired:
+            return 0.0
+        if self._end is None:
+            return self.seconds
+        return max(0.0, self._end - time.monotonic())
 
     def watch(self, sock: socket.socket) -> None:
         with self._lock:
@@ -122,6 +141,7 @@ class Deadline:
                 _shut(sock)
 
     def __enter__(self) -> Deadline:
+        self._end = time.monotonic() + self.seconds
         self._timer.start()
         return self
 
@@ -140,10 +160,54 @@ def _shut(sock: socket.socket) -> None:
 
 
 def _watched(base: type[http.client.HTTPConnection], deadline: Deadline) -> Any:
-    """`base` with its socket handed to `deadline` as soon as it is connected."""
+    """`base` with its socket handed to `deadline` before TCP connect and TLS handshake."""
+
+    def _create_watched_connection(
+        address: tuple[str, int],
+        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,  # pyright: ignore[reportPrivateUsage]
+        source_address: tuple[str, int] | None = None,
+    ) -> socket.socket:
+        rem = deadline.remaining()
+        if deadline.expired or rem <= 0:
+            raise TimeoutError("request deadline expired")
+        host, port = address
+        err: OSError | None = None
+        for res in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+            af, socktype, proto, _canonname, sa = res
+            sock: socket.socket | None = None
+            try:
+                sock = socket.socket(af, socktype, proto)
+                deadline.watch(sock)
+                if deadline.expired:
+                    raise TimeoutError("request deadline expired")
+                eff = deadline.remaining()
+                if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+                    eff = min(float(timeout), eff)
+                if eff <= 0:
+                    raise TimeoutError("request deadline expired")
+                sock.settimeout(eff)
+                if source_address is not None:
+                    sock.bind(source_address)
+                sock.connect(sa)
+                err = None
+                return sock
+            except OSError as exc:
+                err = exc
+                if sock is not None:
+                    with contextlib.suppress(OSError):
+                        sock.close()
+        if err is not None:
+            raise err
+        raise OSError("getaddrinfo returns an empty list")
 
     class Watched(base):  # type: ignore[valid-type, misc]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._create_connection = _create_watched_connection
+
         def connect(self) -> None:
+            if deadline.expired or deadline.remaining() <= 0:
+                raise TimeoutError("request deadline expired")
             super().connect()
             if self.sock is not None:
                 deadline.watch(self.sock)
