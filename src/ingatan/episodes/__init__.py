@@ -324,6 +324,7 @@ def capture(
     assistant_text: str,
     *,
     session: str | None = None,
+    borrowed: bool = False,
 ) -> bool:
     """Record a turn without ever raising. Returns False (and logs) on any failure."""
     stripped_user, user_had_blocks = strip_blocks(user_text)
@@ -342,7 +343,7 @@ def capture(
         home = scope.home
         if getattr(scope, "read_only", False):
             return False
-        ctx = open_context(scope)
+        ctx = open_context(scope, borrowed=borrowed)
         try:
             record(ctx, stripped_user, stripped_assistant, session=session)
         finally:

@@ -291,7 +291,7 @@ class IngatanProvider(_Base):
             from ingatan.redact.tags import wrap_context
             from ingatan.scope import open_context
 
-            ctx = open_context(scope)
+            ctx = open_context(scope, borrowed=True)
             try:
                 # Subagents, cron runs and resumed sessions get the facts but no digest offer.
                 offer = self._primary and not self._resumed
@@ -317,7 +317,7 @@ class IngatanProvider(_Base):
             from ingatan import search
             from ingatan.scope import open_context
 
-            ctx = open_context(scope)
+            ctx = open_context(scope, borrowed=True)
             try:
                 result = search.recall(
                     ctx,
@@ -531,7 +531,7 @@ class IngatanProvider(_Base):
             from ingatan.scope import open_context
 
             entities = self._mirror_entities(text, metadata)
-            ctx = open_context(scope)
+            ctx = open_context(scope, borrowed=True)
             try:
                 facts.remember(
                     ctx,
@@ -604,7 +604,9 @@ class IngatanProvider(_Base):
                 return
             from ingatan import episodes
 
-            episodes.capture(scope, user, reply, session=session_id or self._session_id or None)
+            episodes.capture(
+                scope, user, reply, session=session_id or self._session_id or None, borrowed=True
+            )
         except Exception as exc:
             self._log(scope, exc, "sync_turn")
 

@@ -159,3 +159,22 @@ by default so the default tool schema stays within its size budget.
 **Known gaps.**
 - Hook latency on Windows (process startup + SQLite open) is measured manually during real
   sessions rather than gated in unit tests.
+
+## 8. Borrowed-DB Opening & Fail-Open Hook Deadlines
+
+**Invariant.** Short-lived hook processes open databases with `borrowed=True`: brand-new empty
+files (`PRAGMA user_version == 0`) migrate normally, existing databases at
+`1 <= user_version < LATEST_VERSION` stay at their current `user_version` without running
+migrations or backfills ahead of a running MCP server, and databases newer than the running code
+(`user_version > LATEST_VERSION`) raise `SchemaError`, which hooks log to `capture-errors.log`
+and handle fail-open (returning `0` with `noop` output). Hook execution runs under a
+cross-platform wall-clock deadline (`[hooks] deadline_ms` / `INGATAN_HOOK_DEADLINE_MS`, default
+`1800` ms, clamped to `[100, 10000]`) that exits `0` with zero bytes written to stdout and logs
+one `hook-timeout` breadcrumb before stdout is ever flushed.
+
+**Guarded by.**
+- `tests/integrations/test_hook_deadline_and_borrowed_db.py`
+
+**Known gaps.**
+- POSIX main-thread deadlines use `SIGALRM` + `setitimer`; non-main threads and Windows fall back
+  to a daemon `threading.Timer`, which cannot interrupt a blocked C-level syscall.

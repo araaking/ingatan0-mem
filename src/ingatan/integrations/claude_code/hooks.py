@@ -38,7 +38,8 @@ from typing import TYPE_CHECKING, Any
 
 from ingatan import episodes, search, timeutil
 from ingatan.episodes.directives import detect_directive
-from ingatan.errors import ConfigError
+from ingatan.errors import ConfigError, SchemaError
+from ingatan.integrations._deadline import hook_deadline, resolve_deadline_ms
 from ingatan.integrations._hooks import (
     HOOK_HARNESSES,
     format_hook_output,
@@ -264,7 +265,7 @@ def _inject_recall_for_prompt(scope: Scope, session_id: str, prompt: str) -> str
 
     word_scope = _replace(scope, embeddings=EmbeddingConfig(provider="none"))
     served = set(_load_served(scope, session_id))
-    ctx = open_context(word_scope)
+    ctx = open_context(word_scope, borrowed=True)
     try:
         res = search.recall(
             ctx,
@@ -353,7 +354,7 @@ def _save_directive(scope: Scope, session_id: str, prompt: str) -> str | None:
         embeddings = EmbeddingConfig(provider="none")
     else:
         embeddings = replace(scope.embeddings, defer=True)
-    ctx = open_context(replace(scope, embeddings=embeddings))
+    ctx = open_context(replace(scope, embeddings=embeddings), borrowed=True)
     try:
         result = facts.remember(
             ctx,
@@ -391,7 +392,7 @@ def _session_start(
 
     norm = normalize_hook_payload(payload, harness)
     offer = norm.source not in NO_OFFER_SOURCES
-    ctx = open_context(scope)
+    ctx = open_context(scope, borrowed=True)
     try:
         # Build once, with the largest budget whose brief fits the cap inside the wrapper:
         # a second build would count the episodes as offered a second time, and a build
@@ -472,6 +473,8 @@ def _user_prompt(
     if scope.directives and not scope.read_only:
         try:
             note = _save_directive(scope, session_id, prompt)
+        except SchemaError:
+            raise
         except Exception as exc:  # never worth failing the prompt for
             _log_failure(scope.home, exc, "directive")
         else:
@@ -480,6 +483,8 @@ def _user_prompt(
     if scope.inject_recall:
         try:
             injected = _inject_recall_for_prompt(scope, session_id, prompt)
+        except SchemaError:
+            raise
         except Exception as exc:
             _log_failure(scope.home, exc, "inject-recall")
         else:
@@ -578,7 +583,7 @@ def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
                     scope, norm.transcript_path
                 ) or _last_assistant_text(norm.transcript_path)
         # `capture` redacts and truncates, logs its own failures and never raises.
-        episodes.capture(scope, user_text, reply, session=session_id)
+        episodes.capture(scope, user_text, reply, session=session_id, borrowed=True)
     finally:
         if claimed is not None:
             with contextlib.suppress(OSError):
@@ -715,22 +720,30 @@ def run(event: str, *, harness: str = "claude-code", agent: str | None = None) -
                 "hook",
             )
         else:
-            payload = _read_payload()
-            if agent is None:
-                scope = _scope(payload)
-            else:
-                import inspect
+            env_deadline_ms = resolve_deadline_ms()
+            with hook_deadline(env_deadline_ms, None, canonical):
+                payload = _read_payload()
+                if agent is None:
+                    scope = _scope(payload)
+                else:
+                    import inspect
 
-                sig = inspect.signature(_scope)
-                scope = (
-                    _scope(payload, agent=agent) if "agent" in sig.parameters else _scope(payload)
-                )
+                    sig = inspect.signature(_scope)
+                    scope = (
+                        _scope(payload, agent=agent)
+                        if "agent" in sig.parameters
+                        else _scope(payload)
+                    )
             if scope is None:
                 output = noop
             else:
                 home = scope.home
+                deadline_ms = resolve_deadline_ms(getattr(scope, "hook_deadline_ms", None))
                 # Anything a library prints by accident must not reach the harness stdout.
-                with contextlib.redirect_stdout(io.StringIO()):
+                with (
+                    hook_deadline(deadline_ms, home, canonical),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
                     output = _call_handler(handler, payload, scope, norm_harness)
     except Exception as exc:
         _log_failure(home, exc, event)

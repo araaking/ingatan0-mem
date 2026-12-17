@@ -355,11 +355,20 @@ def _harden_db_files(path: Path) -> None:
         _harden_file(path.with_name(path.name + suffix))
 
 
-def connect(path: str | Path, *, read_only: bool = False) -> sqlite3.Connection:
+def connect(
+    path: str | Path, *, read_only: bool = False, borrowed: bool = False
+) -> sqlite3.Connection:
     """Open (and create) a database file, set the pragmas and run `migrate`.
 
     With `read_only=True`, never creates or migrates the file, sets `PRAGMA query_only = ON`,
     and raises if the file is missing or not at the current schema version.
+
+    With `borrowed=True` (and `not read_only`), short-lived callers (such as hooks) avoid
+    bumping `PRAGMA user_version` ahead of a running MCP server: brand-new databases
+    (`user_version == 0`) still migrate normally, databases at `1 <= user_version < LATEST_VERSION`
+    stay at their existing version without running migrations or backfills, databases at
+    `LATEST_VERSION` skip migration and still ensure global log seeding, and databases with
+    `user_version > LATEST_VERSION` raise `SchemaError`.
     """
     check_capabilities()
     target = Path(path)
@@ -401,11 +410,27 @@ def connect(path: str | Path, *, read_only: bool = False) -> sqlite3.Connection:
         _enable_wal(conn)
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA secure_delete = ON")
-        migrate(conn)
-        _fill_text_keys(conn)
-        _ensure_fact_dates(conn)
-        if target.stem == "global":
-            _seed_global_log_ids(conn)
+        if borrowed:
+            current = _user_version(conn)
+            if current > LATEST_VERSION:
+                raise SchemaError(
+                    f"This database is at schema version {current}, but this Ingatan only knows "
+                    f"version {LATEST_VERSION}. Upgrade Ingatan."
+                )
+            if current == 0:
+                migrate(conn)
+                _fill_text_keys(conn)
+                _ensure_fact_dates(conn)
+                if target.stem == "global":
+                    _seed_global_log_ids(conn)
+            elif current == LATEST_VERSION and target.stem == "global":
+                _seed_global_log_ids(conn)
+        else:
+            migrate(conn)
+            _fill_text_keys(conn)
+            _ensure_fact_dates(conn)
+            if target.stem == "global":
+                _seed_global_log_ids(conn)
         _harden_db_files(target)
     except BaseException:
         conn.close()

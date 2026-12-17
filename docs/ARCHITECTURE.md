@@ -40,7 +40,7 @@ token_budget = 1000
 
 ## `ingatan.db`
 
-- `connect(path) -> sqlite3.Connection`: creates the file if needed, `row_factory = sqlite3.Row`, `PRAGMA journal_mode=WAL`, `busy_timeout=10000`, `foreign_keys=ON`, `secure_delete=ON`, `isolation_level=None` (explicit transactions), then runs `migrate`. `busy_timeout` is not honoured by `journal_mode=WAL` on a brand-new file, so `connect` retries that pragma on locked/busy for up to 10 s; several processes can open a fresh data folder at once.
+- `connect(path, *, read_only=False, borrowed=False) -> sqlite3.Connection`: creates the file if needed, `row_factory = sqlite3.Row`, `PRAGMA journal_mode=WAL`, `busy_timeout=10000`, `foreign_keys=ON`, `secure_delete=ON`, `isolation_level=None` (explicit transactions), then runs `migrate`. `busy_timeout` is not honoured by `journal_mode=WAL` on a brand-new file, so `connect` retries that pragma on locked/busy for up to 10 s; several processes can open a fresh data folder at once. With `borrowed=True`, short-lived callers (hooks) migrate brand-new files (`user_version == 0`), skip migrations and backfills when `1 <= user_version < LATEST_VERSION` so they never bump `user_version` ahead of a running MCP server, and raise `SchemaError` when `user_version > LATEST_VERSION`.
 - `transaction(conn)` context manager: `BEGIN IMMEDIATE` … `COMMIT`, rollback on error. Every write goes through it.
 - `migrate(conn)`: numbered files `src/ingatan/db/migrations/0001_*.sql`, applied in order above `PRAGMA user_version`, each inside `BEGIN IMMEDIATE` with `user_version` re-checked once the lock is won (a racing process skips what the other applied). A database newer than the code raises `SchemaError`.
 - `normalize_fact_text(text)` and `fact_text_key(text)`: the normal form of a fact's text (case, runs of whitespace and trailing punctuation removed, nothing else) and the hash of it stored in `facts.text_key`. `connect` fills the key for rows that predate schema version 3.
@@ -142,6 +142,18 @@ edges(id INTEGER PK, src_id TEXT, dst_id TEXT, relation TEXT, created_at TEXT, U
 -- Migration 0017_note_chunk_metadata.sql: adds notes.is_user_chunk INTEGER DEFAULT 0 and
 --   notes.fts_date_tokens TEXT DEFAULT ''; recreates notes_fts over (heading, text, fts_date_tokens)
 --   with FTS5 secure-delete = 1 and backfills existing rows.
+-- Migration 0018_conflicts_autoincrement.sql: rebuilds `conflicts` with `id INTEGER PRIMARY KEY AUTOINCREMENT`
+--   and seeds `sqlite_sequence` above existing ids and conflict ids referenced in `log.change` so
+--   deleted conflict pair ids are never reused.
+-- Migration 0019_tool_receipts_and_trust.sql: adds `episodes.actor_role`, `episodes.verified`,
+--   `episodes.receipt` (G4 tool receipts); adds `facts.evidence` (`unverified`/`tool_verified`/
+--   `user_confirmed`); creates `agent_trust(agent, category, score, verified, failures, updated_at)`.
+-- Migration 0020_sleep_and_confidence.sql: creates `sleep_leases(lease_key, owner_pid, acquired_at,
+--   expires_at)` (G8); adds `facts.confidence REAL NOT NULL DEFAULT 1.0` and
+--   `facts.last_accessed_at TEXT` (G9).
+-- Migration 0021_note_links.sql: creates `note_links(note_id, raw, target_id)` with FK
+--   `ON DELETE CASCADE` to `notes(id)` and index `note_links_target` (G11).
+-- Migration 0022_fact_abstract.sql: adds `facts.abstract TEXT` for L0 progressive disclosure (G12).
 ```
 
 Log protection lives in the schema: a trigger aborts every `DELETE` on `log`, and aborts every `UPDATE` on `log` unless it only sets `change` to NULL. That is what makes FR-36 true whatever the Python code does.
@@ -166,7 +178,7 @@ class Context:                                        # the one object every mod
     def conn_for_tier(self, tier: str) -> sqlite3.Connection
     def close(self) -> None
 
-def open_context(scope: Scope) -> Context
+def open_context(scope: Scope, *, borrowed: bool = False) -> Context
 VISIBLE_SQL                                           # helper(s) producing the WHERE clause below
 ```
 
@@ -303,7 +315,7 @@ RETENTION_DAYS = 30
 MAX_OFFER = 3
 MAX_OFFERS_PER_EPISODE = 3
 
-def capture(scope_or_none, user_text, assistant_text, *, session=None) -> bool   # never raises. Returns False on failure
+def capture(scope_or_none, user_text, assistant_text, *, session=None, borrowed: bool = False) -> bool   # never raises. Returns False on failure
 def capture_turn(ctx, *, user_text, assistant_text, session=None) -> tuple[bool, int | None, str | None]  # structured capture helper
 def record(ctx, user_text, assistant_text, *, session=None) -> int               # the raising core used by capture
 def offer(ctx, limit=MAX_OFFER) -> list[Episode]     # oldest pending first, own agent only, bumps `offered`
@@ -374,7 +386,7 @@ Tool descriptions open with exact parameter names (`Remember(text, ...)`, `Super
 
 ## `ingatan.cli`
 
-`ingatan` with no subcommand starts the MCP server (OQ-20, `uvx ingatan`). Most commands accept `--business` / `-b` so you do not need to `cd` into a project folder. Commands: `serve [--http [--host H] [--port P] [--forwarded-allow-ips IPS]]` (stdio by default), `init [--business --agent]`, `setup [--business --agent --semantic/--no-semantic --client --scope --all --write-gemini-md --yes]` (project or unscoped global setup, optional `embeddings enable`, multi-harness detection & config/plugin/skill installers via `integrations/`, then `doctor`), `integrations status [--json]`, `episode capture [--stdin-json] [--quiet-unscoped] [--json]`, `doctor`, `log [--limit N] [--fact ID]`, `diff <log_id>`, `undo <log_id>`, `remember`/`supersede`/`confirm`/`retract` (with `--as-agent` and `--json` flags for harness tool scripts), `brief [--offer-episodes] [--json]`, `history [--limit N] [--json]`, `proposals list|approve <id...> | --all|reject <id...> | --all|purge <id...> | --all [--yes]` (`list` shows a queued retraction as `would retract`), `forget <fact_id>|n_<id>|e_<id> [--also-episode-in BUSINESS]` (the user's forget of a fact of any tier, of an ingested note or of one captured episode, asks for confirmation unless `--yes`; `--also-episode-in` is for a fact whose source episode is in another business, see `facts.forget`), `ingest <path>`, `import <file.jsonl|json> [--dry-run] [--scan-conflicts]` (a record whose statement was retracted is refused and counted on its own, `refused: retracted before`; `--dry-run` predicts it with `facts.withdrawn_statement`), `move <fact_id> --to <business>` (refuses closed facts), `alias add|list|remove`, `link <src> <dst> [--relation related_to|part_of]`, `unlink <src> <dst>`, `pin <fact_id>`, `unpin <fact_id>`, `reindex [--force]`, `embeddings pull [--model NAME]` (downloads the optional local model), `embeddings enable [--model --global --no-reindex]` (pull, set `provider = "local"`, reindex, probe; with `setup` the only other command that downloads), `embeddings serve [--idle-seconds N]` and `embeddings stop` (the shared model process), `extract [--limit N --dry-run --documents --retry-failed]` (optional fact extraction into the proposal queue), `conflicts` (the NFR-9 report), `conflicts list`, `conflicts scan [--dry-run]`, `conflicts prune [--dry-run]`, `conflicts review [--apply keep_both|keep_newer|keep_older|dismiss --all]` (settle open pairs), `token add --business --agent [--label]|list|revoke <id>` (HTTP-mode tokens), `hook <event> [--harness ...] [--agent ...]` (cross-harness hook entry supporting Claude Code, Codex CLI, and Antigravity via `integrations/_hooks.py`). Exit code 1 with a one-line message on `IngatanError` or `sqlite3.Error`.
+`ingatan` with no subcommand starts the MCP server (OQ-20, `uvx ingatan`). Most commands accept `--business` / `-b` so you do not need to `cd` into a project folder. Commands: `serve [--http [--host H] [--port P] [--forwarded-allow-ips IPS]]` (stdio by default), `init [--business --agent]`, `setup [--business --agent --semantic/--no-semantic --client --scope --all --write-gemini-md --yes]` (project or unscoped global setup, optional `embeddings enable`, multi-harness detection & config/plugin/skill installers via `integrations/`, then `doctor`), `integrations status [--json]`, `episode capture [--stdin-json] [--quiet-unscoped] [--json]`, `doctor`, `log [--limit N] [--fact ID]`, `diff <log_id>`, `undo <log_id>`, `remember`/`supersede`/`confirm`/`retract` (with `--as-agent` and `--json` flags for harness tool scripts), `brief [--offer-episodes] [--json]`, `history [--limit N] [--json]`, `proposals list|approve <id...> | --all|reject <id...> | --all|purge <id...> | --all [--yes]` (`list` shows a queued retraction as `would retract`), `forget <fact_id>|n_<id>|e_<id> [--also-episode-in BUSINESS]` (the user's forget of a fact of any tier, of an ingested note or of one captured episode, asks for confirmation unless `--yes`; `--also-episode-in` is for a fact whose source episode is in another business, see `facts.forget`), `ingest <path> [--connector github|notion|drive] [--claude-memory] [--force]`, `import <file.jsonl|json> [--dry-run] [--scan-conflicts]` (a record whose statement was retracted is refused and counted on its own, `refused: retracted before`; `--dry-run` predicts it with `facts.withdrawn_statement`), `move <fact_id> --to <business>` (refuses closed facts), `alias add|list|remove`, `link <src> <dst> [--relation related_to|part_of]`, `unlink <src> <dst>`, `pin <fact_id>`, `unpin <fact_id>`, `reindex [--force]`, `embeddings pull [--model NAME]` (downloads the optional local model), `embeddings enable [--model --global --no-reindex]` (pull, set `provider = "local"`, reindex, probe; with `setup` the only other command that downloads), `embeddings serve [--idle-seconds N]` and `embeddings stop` (the shared model process), `extract [--limit N --dry-run --documents --retry-failed]` (optional fact extraction into the proposal queue), `conflicts` (the NFR-9 report), `conflicts list`, `conflicts scan [--dry-run]`, `conflicts prune [--dry-run]`, `conflicts review [--apply keep_both|keep_newer|keep_older|dismiss --all]` (settle open pairs), `token add --business --agent [--label]|list|revoke <id>` (HTTP-mode tokens), `hook <event> [--harness ...] [--agent ...]` (cross-harness hook entry supporting Claude Code, Codex CLI, and Antigravity via `integrations/_hooks.py`). Exit code 1 with a one-line message on `IngatanError` or `sqlite3.Error`.
 
 - Human commands open the context of the configured business and agent: they see `business` and `global` facts and that agent's private entries only. `log`, `diff`, `undo`, `retract`, `forget` and `conflicts` take `--agent NAME` to open the context as another agent, to audit that agent's private entries. The visibility filter itself is never weakened.
 - `hook <event>` always exits 0 and prints nothing of its own. When the hook module is missing or `run` raises, it writes one line to `<data home>/capture-errors.log` if it can (NFR-14). It never exits 2, which would block the agent.
