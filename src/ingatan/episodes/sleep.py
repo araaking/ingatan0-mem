@@ -9,9 +9,11 @@ a failure here must never stop a session.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 from dataclasses import dataclass
+from datetime import timedelta
 
 from ingatan import timeutil
 from ingatan.db import transaction
@@ -49,6 +51,11 @@ def _pid_alive(pid: int) -> bool:
             return False
         os.kill(pid, 0)
         return True
+    except PermissionError:
+        # EPERM on POSIX means the process exists under another UID.
+        return True
+    except ProcessLookupError:
+        return False
     except Exception:
         return False
 
@@ -73,7 +80,7 @@ def try_acquire_lease(ctx: Context) -> bool:
     """Take the lease if free or stale. Returns True when this process holds it."""
     now = timeutil.now()
     stamp = timeutil.iso(now)
-    expires_at = timeutil.iso(now + __import__("datetime").timedelta(seconds=LEASE_TTL_SECS))
+    expires_at = timeutil.iso(now + timedelta(seconds=LEASE_TTL_SECS))
     pid = os.getpid()
     key = lease_key(ctx)
     with transaction(ctx.business):
@@ -115,6 +122,8 @@ def run_once(ctx: Context) -> SleepReport:
         return SleepReport(acquired_lease=False)
     if not try_acquire_lease(ctx):
         return SleepReport(acquired_lease=False)
+    decayed = 0
+    folded = 0
     try:
         from ingatan.facts.consolidate import apply_decay, fold_day_notes
 
@@ -122,7 +131,8 @@ def run_once(ctx: Context) -> SleepReport:
         decayed = apply_decay(ctx)
         folded = fold_day_notes(ctx, date)
     except Exception:
-        return SleepReport(acquired_lease=True)
+        return SleepReport(acquired_lease=True, decayed=decayed, folded=folded)
     finally:
-        release_lease(ctx)
+        with contextlib.suppress(Exception):
+            release_lease(ctx)
     return SleepReport(acquired_lease=True, decayed=decayed, folded=folded)

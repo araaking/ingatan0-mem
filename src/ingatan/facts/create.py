@@ -20,6 +20,7 @@ from ingatan.facts._util import (
     DEFAULT_REVIEW_DAYS,
     clean_list,
     fact_dict,
+    is_closed,
     loads_list,
     new_id,
     now_iso,
@@ -170,7 +171,21 @@ def create_fact(
         )
     after = fact_dict(stored)
     after["conflicts_with"] = record_conflicts(ctx, fact_id, fields.get("similar") or [])
+    inline_links: Sequence[tuple[str, str]] = fields.get("_inline_links") or ()
+    resolved_by_links: list[int] = []
+    for tid, relation in inline_links:
+        link_facts(
+            ctx,
+            fact_id,
+            tid,
+            relation=relation,
+            _audit=False,
+            _resolved_out=resolved_by_links,
+        )
     after.update(fields.get("_extra") or {})
+    if resolved_by_links:
+        existing_resolved = list(after.get("resolved_conflicts") or [])
+        after["resolved_conflicts"] = list(dict.fromkeys([*existing_resolved, *resolved_by_links]))
     if _write_audit:
         audit.write(
             conn,
@@ -719,9 +734,12 @@ def _resolve_links(
             tid = str(target_id).strip()
             if not tid or any(tid == linked and rel == relation for linked, rel in links):
                 continue
-            if find_fact(ctx, tid) is None:
+            found = find_fact(ctx, tid)
+            if found is None:
                 label = "source" if relation == "derived_from" else "related"
                 raise NotFoundError(f"No {label} fact {tid}.")
+            if is_closed(found[1]):
+                raise ValidationError(f"Fact {tid} is closed and cannot be linked.")
             links.append((tid, relation))
     return links
 
@@ -1085,6 +1103,8 @@ def _save_direct(
                     )
                     + note
                 )
+        if prep.links:
+            new_fact["_inline_links"] = prep.links
         fact_id = create_fact(conn, ctx, new_fact)
         if new_vec:
             embed_store.store_fact_embedding(
@@ -1095,8 +1115,6 @@ def _save_direct(
             # limit): either way the fact waits in the queue for the worker or `reindex`
             # instead of staying out of the meaning-based signal for good.
             backfill.enqueue(conn, fact_id, check_conflicts=check_conflicts)
-        for tid, relation in prep.links:
-            link_facts(ctx, fact_id, tid, relation=relation, _audit=False)
         if prep.mark_episode:
             _mark_episode(ctx, prep.episode)
     if embeddings_on and not new_vec:
@@ -1121,17 +1139,20 @@ def _save_direct(
 
 
 def _pending_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> str | None:
-    """The id of one of the caller's pending proposals with this tier, category and text.
+    """The id of one of the caller's pending proposals with this tier, category, text and entities.
 
     Payloads are JSON, so no index finds them: the pending rows of the tier are scanned
     (the queue is small). Only the caller's own count: another agent's proposal behaves as
     missing, so its id is never revealed. Retraction and retire-only proposals carry no
-    such text.
+    such text. Entity sets must match (mirroring `_find_duplicate`), so a statement queued
+    for two different entities is not collapsed into one proposal.
     """
     norm = normalize_fact_text(prep.clean_text)
+    ent_set = {e.casefold() for e in prep.entities}
     rows = conn.execute(
         "SELECT id, json_extract(payload, '$.text') AS text, "
-        "json_extract(payload, '$.category') AS category FROM proposals "
+        "json_extract(payload, '$.category') AS category, "
+        "json_extract(payload, '$.entities') AS entities FROM proposals "
         "WHERE status = 'pending' AND tier = ? AND agent = ? AND supersedes IS NULL "
         "ORDER BY created_at, id",
         (prep.tier, ctx.scope.agent),
@@ -1142,12 +1163,19 @@ def _pending_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> st
             and (p["category"] or "fact") == prep.category
             and normalize_fact_text(p["text"]) == norm
         ):
-            return str(p["id"])
+            p_ents = {e.casefold() for e in loads_list(str(p["entities"] or "[]"))}
+            if p_ents == ent_set:
+                return str(p["id"])
     return None
 
 
 def _queue_proposal(
-    ctx: Context, conn: sqlite3.Connection, prep: _Prepared, *, check_conflicts: bool
+    ctx: Context,
+    conn: sqlite3.Connection,
+    prep: _Prepared,
+    *,
+    check_conflicts: bool,
+    check_repeat: bool = True,
 ) -> RememberResult:
     """Queue the fact for the user's approval. Nothing is saved as a fact."""
     # A proposal is never deferred: the similar facts shown to the approver are worked out
@@ -1207,6 +1235,15 @@ def _queue_proposal(
             if conn is ctx.business and prep.mark_episode:
                 _mark_episode(ctx, prep.episode)
             refused = _withdrawn_result(tombstone)
+        elif check_repeat and (existing := _duplicate_for(ctx, conn, prep)) is not None:
+            if conn is ctx.business and prep.mark_episode:
+                _mark_episode(ctx, prep.episode)
+            refused = RememberResult(
+                str(existing["id"]),
+                None,
+                [],
+                f"Already remembered as {existing['id']}; no proposal was needed.",
+            )
         elif (waiting := _pending_twin(ctx, conn, prep)) is not None:
             # Agents cannot see pending proposals, so the same text would be queued again
             # and again. Nothing new is queued; the approver sees one proposal.
@@ -1226,6 +1263,7 @@ def _queue_proposal(
             audit.write(
                 conn,
                 agent=ctx.scope.agent,
+                **audit.pass_kwargs(ctx),
                 op="propose",
                 fact_id=proposal_id,
                 tier=prep.tier,
@@ -1359,5 +1397,7 @@ def remember(
                 return repeated
 
     if needs_approval:
-        return _queue_proposal(ctx, conn, prep, check_conflicts=check_conflicts)
+        return _queue_proposal(
+            ctx, conn, prep, check_conflicts=check_conflicts, check_repeat=check_repeat
+        )
     return _save_direct(ctx, conn, prep, check_conflicts=check_conflicts, check_repeat=check_repeat)
