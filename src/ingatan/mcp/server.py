@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import inspect
 import json
+import os
 import sqlite3
 import sys
 import threading
@@ -27,7 +28,7 @@ from pydantic import Field
 from ingatan import audit, brief, episodes, facts, search
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.facts import backfill
-from ingatan.facts.create import MAX_FIELDS_PER_CALL
+from ingatan.facts.create import MAX_FIELD_CHARS, MAX_FIELDS_PER_CALL
 from ingatan.scope import (
     DEFAULT_EPISODE_SHARE,
     DEFAULT_MAX_PINNED,
@@ -37,20 +38,10 @@ from ingatan.scope import (
     EpisodesConfig,
     LlmConfig,
     Scope,
-    load_embeddings,
     open_context,
     open_context_with_retry,
     resolve_allowed_businesses,
-    resolve_consolidate,
-    resolve_episode_share,
-    resolve_episodes_config,
-    resolve_feedback_enabled,
-    resolve_max_pinned,
-    resolve_read_only,
-    resolve_recall_token_budget,
-    resolve_record_misses,
     resolve_scope,
-    resolve_timezone_name,
 )
 from ingatan.search import (
     RecallLedger,
@@ -204,8 +195,12 @@ def _scrub_home(message: str, home: Any) -> str:
     return message
 
 
-def _error(exc: BaseException, home: Any = None) -> ToolError:
+def _error(exc: BaseException, home: Any = None, *, remote: bool = False) -> ToolError:
     if isinstance(exc, IngatanError):
+        remote_msg = getattr(exc, "remote_message", None)
+        if remote and isinstance(remote_msg, str) and remote_msg:
+            print(f"ingatan: {exc.message}", file=sys.stderr)
+            return ToolError(remote_msg)
         # Never leak absolute server paths (username/host layout) to a remote client.
         message = exc.message
         if home is None:
@@ -218,15 +213,20 @@ def _error(exc: BaseException, home: Any = None) -> ToolError:
         if home is not None:
             message = _scrub_home(message, home)
         return ToolError(message)
-    # SQLite's own text names tables and constraints; only the operator needs it.
-    print(f"ingatan: database error: {exc}", file=sys.stderr)
-    text = str(exc).lower()
-    if isinstance(exc, sqlite3.OperationalError) and ("locked" in text or "busy" in text):
-        return ToolError("The memory database is busy. Try again in a moment.")
-    return ToolError("The memory database could not complete the request.")
+    if isinstance(exc, sqlite3.Error):
+        # SQLite's own text names tables and constraints; only the operator needs it.
+        print(f"ingatan: database error: {exc}", file=sys.stderr)
+        text = str(exc).lower()
+        if isinstance(exc, sqlite3.OperationalError) and ("locked" in text or "busy" in text):
+            return ToolError("The memory database is busy. Try again in a moment.")
+        return ToolError("The memory database could not complete the request.")
+    print(f"ingatan: unexpected tool error: {type(exc).__name__}: {exc}", file=sys.stderr)
+    return ToolError("An internal error occurred while handling the request.")
 
 
-async def _run_ctx(ctx: Context, gate: asyncio.Lock, fn: Callable[[], T]) -> T:
+async def _run_ctx(
+    ctx: Context, gate: asyncio.Lock, fn: Callable[[], T], *, remote: bool = False
+) -> T:
     """Execute sync SQLite/embedding work off the event loop, serialized per `Context`.
 
     Calls wait for their turn on `gate`, an asyncio lock, before they take a worker thread.
@@ -242,8 +242,8 @@ async def _run_ctx(ctx: Context, gate: asyncio.Lock, fn: Callable[[], T]) -> T:
     try:
         async with gate:
             return await asyncio.to_thread(_call)
-    except (IngatanError, sqlite3.Error) as exc:
-        raise _error(exc, ctx.scope.home) from exc
+    except Exception as exc:
+        raise _error(exc, ctx.scope.home, remote=remote) from exc
 
 
 def _flat(text: str) -> str:
@@ -601,16 +601,21 @@ TextArg = Annotated[
     str, Field(description="The fact: one self-contained statement.", max_length=8000)
 ]
 KeywordsArg = Annotated[
-    list[str] | None,
+    list[Annotated[str, Field(max_length=MAX_FIELD_CHARS)]] | None,
     Field(
         description=(
             "Optional but recommended. Search words: synonyms, aliases, root words, "
             "Indonesian inflections. Auto-extracted from text if omitted."
-        )
+        ),
+        max_length=MAX_FIELDS_PER_CALL,
     ),
 ]
 EntitiesArg = Annotated[
-    list[str] | None, Field(description="People, products or places the fact is about.")
+    list[Annotated[str, Field(max_length=MAX_FIELD_CHARS)]] | None,
+    Field(
+        description="People, products or places the fact is about.",
+        max_length=MAX_FIELDS_PER_CALL,
+    ),
 ]
 TierArg = Annotated[
     Literal["agent", "business", "global"],
@@ -725,38 +730,47 @@ HistoryTargetArg = Annotated[
 def _record_brief_ledger(ctx: Context, brief_text: str, ledger: RecallLedger | None) -> None:
     if ledger is None or not brief_text:
         return
-    ids = brief_fact_ids(brief_text)
+    ids = list(dict.fromkeys(brief_fact_ids(brief_text)))
     if not ids:
         return
     doubted = search.open_conflict_ids(ctx)
+    found: dict[str, sqlite3.Row] = {}
+    remaining = ids
+    for conn in ctx.connections():
+        if not remaining:
+            break
+        rows = conn.execute(
+            "SELECT * FROM facts WHERE id IN (SELECT value FROM json_each(:ids)) "
+            f"AND {ctx.visible_sql(conn)}",
+            {"ids": json.dumps(remaining), **ctx.params},
+        ).fetchall()
+        for row in rows:
+            fid = str(row["id"])
+            if fid not in found:
+                found[fid] = row
+        remaining = [fid for fid in remaining if fid not in found]
     for fid in ids:
-        for conn in ctx.connections():
-            row = conn.execute(
-                f"SELECT * FROM facts WHERE id = :id AND {ctx.visible_sql(conn)}",
-                {"id": fid, **ctx.params},
-            ).fetchone()
-            if row is not None:
-                keys = row.keys()
-                hit = search.FactHit(
-                    id=str(row["id"]),
-                    text=str(row["text"]),
-                    tier=str(row["tier"]),
-                    source={},
-                    date=str(row["valid_from"])[:10],
-                    status=status_of(ctx, row, open_conflicts=doubted),
-                    entities=[],
-                    keywords=[],
-                    score=0.0,
-                    category=str(row["category"])
-                    if "category" in keys and row["category"]
-                    else "fact",
-                    pinned=bool(row["pinned"]) if "pinned" in keys else False,
-                    sources_changed=bool(
-                        "sources_changed_at" in keys and row["sources_changed_at"] is not None
-                    ),
-                )
-                ledger.record(fid, fact_fingerprint(hit))
-                break
+        row = found.get(fid)
+        if row is None:
+            continue
+        keys = row.keys()
+        hit = search.FactHit(
+            id=str(row["id"]),
+            text=str(row["text"]),
+            tier=str(row["tier"]),
+            source={},
+            date=str(row["valid_from"])[:10],
+            status=status_of(ctx, row, open_conflicts=doubted),
+            entities=[],
+            keywords=[],
+            score=0.0,
+            category=str(row["category"]) if "category" in keys and row["category"] else "fact",
+            pinned=bool(row["pinned"]) if "pinned" in keys else False,
+            sources_changed=bool(
+                "sources_changed_at" in keys and row["sources_changed_at"] is not None
+            ),
+        )
+        ledger.record(fid, fact_fingerprint(hit))
 
 
 def _exec_brief(ctx: Context, *, ledger: RecallLedger | None = None) -> str:
@@ -921,7 +935,10 @@ CONSOLIDATE_DOC = (
 CONSOLIDATE_DONE_DOC = (
     "Consolidate_done(pass_id): close an open consolidation pass and advance the cursor."
 )
-PassIdArg = Annotated[int, Field(description="Consolidation pass id from `consolidate`.", ge=1)]
+PassIdArg = Annotated[
+    int,
+    Field(description="Consolidation pass id from `consolidate`.", ge=1, le=MAX_EPISODE_ID),
+]
 
 
 def _exec_consolidate(ctx: Context) -> str:
@@ -1217,7 +1234,7 @@ def build_server(
     # Every tool runs inside `asyncio.to_thread` guarded by `ctx.lock` so remote embeddings
     # and SQLite queries never stall the event loop while keeping connection access serial.
     async def invoke(_business: str | None, fn: Callable[[Context], str]) -> str:
-        return await _run_ctx(ctx, gate, lambda: fn(ctx))
+        return await _run_ctx(ctx, gate, lambda: fn(ctx), remote=remote)
 
     specs: list[_ToolSpec] = list(TOOL_SPECS)
     if ctx.scope.feedback_enabled:
@@ -1327,7 +1344,7 @@ def build_multi_server(
                 return await asyncio.to_thread(_call)  # not allowed: `get_ctx` says so
             async with gate:
                 return await asyncio.to_thread(_call)
-        except (IngatanError, sqlite3.Error) as exc:
+        except Exception as exc:
             raise _error(exc, home) from exc
 
     server = MCPServer(
@@ -1377,6 +1394,10 @@ def build_multi_server(
     return server, opened
 
 
+def _backfill_worker_alive() -> bool:
+    return any(t.name == backfill.WORKER_NAME and t.is_alive() for t in threading.enumerate())
+
+
 @contextlib.contextmanager
 def background_fill(scopes: Iterable[Scope] = ()) -> Iterator[None]:
     """Run the worker that fills queued vectors for as long as a server serves.
@@ -1392,7 +1413,7 @@ def background_fill(scopes: Iterable[Scope] = ()) -> Iterator[None]:
                 backfill.notify(scope)
         yield
     finally:
-        backfill.stop_worker()
+        backfill.stop_worker(timeout=5.0)
 
 
 def _open_with_retry(scope: Scope, attempts: int = 40, delay: float = 0.25) -> Context:
@@ -1413,16 +1434,16 @@ def run(*, read_only: bool = False) -> None:
     if multi is not None:
         businesses, agent, home, budget, require_approval = multi
         try:
-            embeddings = load_embeddings()
-            episode_share = resolve_episode_share()
-            effective_read_only = read_only or resolve_read_only()
-            max_pinned = resolve_max_pinned()
-            recall_budget = resolve_recall_token_budget()
-            tz_name = resolve_timezone_name()
-            fb_enabled = resolve_feedback_enabled()
-            cons_cfg = resolve_consolidate()
-            ep_cfg = resolve_episodes_config()
-            rec_misses = resolve_record_misses()
+            # Resolve all shared settings once from config/env instead of re-parsing files.
+            template = resolve_scope(
+                env={
+                    **os.environ,
+                    "INGATAN_BUSINESS": businesses[0],
+                    "INGATAN_AGENT": agent,
+                },
+                report_project_choice=False,
+            )
+            effective_read_only = read_only or template.read_only
         except IngatanError as exc:
             print(f"ingatan: {exc.message}", file=sys.stderr)
             raise SystemExit(1) from exc
@@ -1432,16 +1453,17 @@ def run(*, read_only: bool = False) -> None:
             home=home,
             token_budget=budget,
             require_approval=require_approval,
-            embeddings=embeddings,
-            episode_share=episode_share,
+            embeddings=template.embeddings,
+            episode_share=template.episode_share,
             read_only=effective_read_only,
-            max_pinned=max_pinned,
-            recall_token_budget=recall_budget,
-            timezone=tz_name,
-            feedback_enabled=fb_enabled,
-            consolidate=cons_cfg,
-            episodes=ep_cfg,
-            record_misses=rec_misses,
+            max_pinned=template.max_pinned,
+            recall_token_budget=template.recall_token_budget,
+            timezone=template.timezone,
+            feedback_enabled=template.feedback_enabled,
+            consolidate=template.consolidate,
+            episodes=template.episodes,
+            record_misses=template.record_misses,
+            llm=template.llm,
         )
         try:
             if effective_read_only:
@@ -1455,7 +1477,8 @@ def run(*, read_only: bool = False) -> None:
             for ctx in opened.values():
                 ctx.close()
             search.clear_caches()
-            search.unload_local_models()
+            if not _backfill_worker_alive():
+                search.unload_local_models()
         return
 
     try:
@@ -1477,7 +1500,8 @@ def run(*, read_only: bool = False) -> None:
     finally:
         ctx.close()
         search.clear_caches()
-        search.unload_local_models()
+        if not _backfill_worker_alive():
+            search.unload_local_models()
 
 
 if __name__ == "__main__":

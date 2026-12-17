@@ -86,8 +86,8 @@ def apply_frontmatter_heading(content: str, fallback_name: str) -> str:
     # If the body already begins with an H1 heading, keep the frontmatter heading above it
     # only when they differ; otherwise prepend `# heading`.
     first_line = body.splitlines()[0].lstrip()
-    if first_line.startswith("# "):
-        return f"# {heading}\n\n{body}"
+    if first_line.startswith("# ") and first_line[2:].strip().casefold() == heading.casefold():
+        return body
     return f"# {heading}\n\n{body}"
 
 

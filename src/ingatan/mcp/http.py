@@ -17,6 +17,7 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
@@ -131,6 +132,9 @@ def _bearer_token(scope: ASGIScope) -> str | None:
     for name, value in scope.get("headers", ()):
         if name != b"authorization":
             continue
+        # Refuse oversized headers before decoding or splitting into lists.
+        if len(value) > MAX_TOKEN_CHARS + 16:
+            return None
         parts = value.decode("latin-1").split(" ")
         if len(parts) != 2 or parts[0].lower() != "bearer":
             return None
@@ -152,6 +156,7 @@ class _ScopeServer:
     active_requests: int = 0
     idle: asyncio.Event = field(default_factory=asyncio.Event)
     last_used: float = field(default_factory=time.monotonic)
+    closing: bool = False
 
     def __post_init__(self) -> None:
         if self.active_requests == 0:
@@ -179,6 +184,7 @@ class HTTPApp:
         self.tokens = TokenStore(home)
         self._servers: dict[ScopeKey, _ScopeServer] = {}
         self._closing: dict[int, _ScopeServer] = {}
+        self._close_tasks: set[asyncio.Task[None]] = set()
         self._scope_locks: dict[ScopeKey, asyncio.Lock] = {}
         self._session_ledgers: OrderedDict[tuple[str, str], RecallLedger] = OrderedDict()
         self._lock: asyncio.Lock | None = None
@@ -208,7 +214,12 @@ class HTTPApp:
             self._sweep_wake.set()
             sweep.cancel()
             await asyncio.gather(sweep, return_exceptions=True)
-            backfill.stop_worker()
+            close_tasks = list(self._close_tasks)
+            self._close_tasks.clear()
+            for task in close_tasks:
+                task.cancel()
+            if close_tasks:
+                await asyncio.gather(*close_tasks, return_exceptions=True)
             self._lock = None
             servers = list(
                 {id(s): s for s in (*self._servers.values(), *self._closing.values())}.values()
@@ -222,8 +233,13 @@ class HTTPApp:
             await asyncio.gather(*(s.task for s in servers), return_exceptions=True)
             for server in servers:
                 await asyncio.to_thread(server.context.close)
+            await asyncio.to_thread(backfill.stop_worker, 5.0)
             clear_caches()
-            unload_local_models()
+            worker_alive = any(
+                t.name == backfill.WORKER_NAME and t.is_alive() for t in threading.enumerate()
+            )
+            if not worker_alive:
+                unload_local_models()
 
     async def _lifespan_protocol(self, receive: Receive, send: Send) -> None:
         await receive()  # lifespan.startup
@@ -238,6 +254,23 @@ class HTTPApp:
         await stack.aclose()
         await send({"type": "lifespan.shutdown.complete"})
 
+    def _schedule_close(self, server: _ScopeServer, *, drain: bool = True) -> None:
+        """Drain and close `server` in a tracked background task so callers are never stalled."""
+        self._closing[id(server)] = server
+
+        async def _runner() -> None:
+            try:
+                await self._close_server(server, drain=drain)
+            except asyncio.CancelledError:
+                await self._close_server(server, drain=False)
+                raise
+            except Exception as exc:
+                print(f"ingatan: scope close error: {exc}", file=sys.stderr)
+
+        task = asyncio.create_task(_runner())
+        self._close_tasks.add(task)
+        task.add_done_callback(self._close_tasks.discard)
+
     async def _close_server(self, server: _ScopeServer, *, drain: bool = True) -> None:
         self._closing[id(server)] = server
         try:
@@ -245,6 +278,12 @@ class HTTPApp:
                 # Wait for in-flight requests on this scope server to finish before closing its DBs.
                 with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
                     await asyncio.wait_for(server.idle.wait(), timeout=self.DRAIN_TIMEOUT_SECONDS)
+                if server.active_requests > 0:
+                    # Do not tear down `manager` or close DBs mid-flight while requests are still
+                    # active: mark it closing so `_release_server` closes it as soon as it idles
+                    # (or `lifespan` exit forces shutdown).
+                    server.closing = True
+                    return
             server.stop.set()
             await asyncio.gather(server.task, return_exceptions=True)
             # `close` waits for the context lock, which a tool call still running in a worker
@@ -316,16 +355,8 @@ class HTTPApp:
                     raise RuntimeError("The HTTP app is not running. Enter `lifespan()` first.")
                 break
         if stale is not None:
-            try:
-                try:
-                    await self._close_server(stale)
-                except asyncio.CancelledError:
-                    await self._close_server(stale, drain=False)
-                    raise
-            except BaseException:
-                if acquire:
-                    self._release_server(new_server)
-                raise
+            # Drain the replaced scope server off the request path so incoming calls never stall.
+            self._schedule_close(stale, drain=True)
         return new_server
 
     async def _server_for(self, scope: Scope) -> _ScopeServer:
@@ -334,13 +365,15 @@ class HTTPApp:
     async def _acquire_server(self, scope: Scope) -> _ScopeServer:
         return await self._get_or_start(scope, acquire=True)
 
-    @staticmethod
-    def _release_server(server: _ScopeServer) -> None:
+    def _release_server(self, server: _ScopeServer) -> None:
         server.last_used = time.monotonic()
         if server.active_requests > 0:
             server.active_requests -= 1
             if server.active_requests == 0:
                 server.idle.set()
+                if server.closing and id(server) in self._closing and self._lock is not None:
+                    server.closing = False
+                    self._schedule_close(server, drain=False)
 
     async def _start(self, scope: Scope) -> _ScopeServer:
         # `check_same_thread=False` + `context.lock` allow tool execution off the event loop.
@@ -417,8 +450,6 @@ class HTTPApp:
         return "unknown"
 
     def _throttled(self, scope: ASGIScope) -> bool:
-        import time
-
         now = time.monotonic()
         ip = self._client_ip(scope)
         attempts = [t for t in self._failed_auth.get(ip, []) if now - t < 60.0]
@@ -429,13 +460,20 @@ class HTTPApp:
         return len(attempts) >= self.MAX_FAILED_AUTH_PER_MINUTE
 
     def _note_failed_auth(self, scope: ASGIScope) -> None:
-        import time
-
+        now = time.monotonic()
         ip = self._client_ip(scope)
         with contextlib.suppress(Exception):
-            self._failed_auth.setdefault(ip, []).append(time.monotonic())
+            attempts = [t for t in self._failed_auth.get(ip, []) if now - t < 60.0]
+            attempts.append(now)
+            self._failed_auth[ip] = attempts
             if len(self._failed_auth) > 10_000:
-                self._failed_auth.pop(next(iter(self._failed_auth)), None)
+                expired = [
+                    k for k, ts in self._failed_auth.items() if not any(now - t < 60.0 for t in ts)
+                ]
+                for key in expired:
+                    self._failed_auth.pop(key, None)
+                while len(self._failed_auth) > 10_000:
+                    self._failed_auth.pop(next(iter(self._failed_auth)), None)
 
     async def _http(self, scope: ASGIScope, receive: Receive, send: Send) -> None:
         path = scope["path"]
@@ -487,9 +525,9 @@ class HTTPApp:
             await _respond(send, 503, {"error": "service unavailable"})
             return
         try:
-            token_sig = hash_token(raw) if raw is not None else ""
             session_id = _session_header(scope)
             if session_id:
+                token_sig = hash_token(raw) if raw is not None else ""
                 lkey = (token_sig, session_id)
                 ledger = self._session_ledgers.get(lkey)
                 if ledger is None:
@@ -504,9 +542,24 @@ class HTTPApp:
                 # distinct clients never share session state.
                 ledger = RecallLedger()
             cv_token = _CURRENT_LEDGER.set(ledger)
+            response_started = False
+
+            async def _tracked_send(message: Message) -> None:
+                nonlocal response_started
+                if message.get("type") == "http.response.start":
+                    response_started = True
+                await send(message)
+
             try:
                 # The SDK refuses bodies above MAX_BODY_BYTES with 413 before parsing them.
-                await server.manager.handle_request(scope, receive, send)
+                await server.manager.handle_request(scope, receive, _tracked_send)
+            except Exception as exc:
+                print(
+                    f"ingatan: HTTP request error: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                )
+                if not response_started:
+                    await _respond(send, 500, {"error": "internal server error"})
             finally:
                 _CURRENT_LEDGER.reset(cv_token)
         finally:
@@ -673,19 +726,21 @@ def run_http(
         or os.environ.get("FORWARDED_ALLOW_IPS")
         or ""
     ).strip()
-    allow_forwarded = (
-        forwarded_allow_ips
-        if forwarded_allow_ips is not None
-        else (env_forwarded or "127.0.0.1,::1")
-    )
+    if isinstance(forwarded_allow_ips, str):
+        allow_forwarded: str | list[str] = forwarded_allow_ips.strip()
+    elif forwarded_allow_ips is not None:
+        allow_forwarded = [ip.strip() for ip in forwarded_allow_ips if ip.strip()]
+    else:
+        allow_forwarded = env_forwarded
+    trust_proxy = bool(allow_forwarded)
     config = uvicorn.Config(
         build_app(home, read_only=read_only),
         host=host,
         port=port,
         log_level="warning",
         server_header=False,
-        proxy_headers=True,
-        forwarded_allow_ips=allow_forwarded,
+        proxy_headers=trust_proxy,
+        forwarded_allow_ips=allow_forwarded if trust_proxy else None,
         # A bound on open connections and on how long an idle keep-alive one is held, so a
         # client that opens many and sends nothing cannot use up the process.
         limit_concurrency=resolve_limit_concurrency(home),
