@@ -183,6 +183,7 @@ class ConsolidateConfig:
     enabled: bool = False
     min_new_facts: int = 30
     min_hours: int = 24
+    auto_sleep: bool = False
 
 
 @dataclass(frozen=True)
@@ -216,6 +217,7 @@ class Scope:
     hook_deadline_ms: int = DEFAULT_HOOK_DEADLINE_MS
     mmr_lambda: float = DEFAULT_MMR_LAMBDA
     expand_neighbors: bool = True
+    tool_receipts: bool = True
 
 
 def _warn(message: str) -> None:
@@ -387,6 +389,37 @@ def _parse_directives(
     proj_sec = project_cfg.get("hooks")
     if isinstance(proj_sec, dict) and "directives" in proj_sec:
         return parse_bool(proj_sec["directives"], label=f"[hooks] directives in {project_origin}")
+    return True
+
+
+def _parse_tool_receipts(
+    source: Mapping[str, str],
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> bool:
+    """`[hooks] tool_receipts`: capture verified tool receipts in `PostToolUse`. On by default.
+
+    Resolved like `directives`: `INGATAN_TOOL_RECEIPTS`, else `<home>/config.toml`, with
+    `.ingatan.toml` able to disable it for that project.
+    """
+    raw_env = (source.get("INGATAN_TOOL_RECEIPTS") or "").strip()
+    if raw_env:
+        return parse_bool(raw_env, label="INGATAN_TOOL_RECEIPTS")
+    home_sec = home_cfg.get("hooks")
+    home_on = (
+        parse_bool(home_sec["tool_receipts"], label=f"[hooks] tool_receipts in {home_origin}")
+        if isinstance(home_sec, dict) and "tool_receipts" in home_sec
+        else True
+    )
+    if not home_on:
+        return False
+    proj_sec = project_cfg.get("hooks")
+    if isinstance(proj_sec, dict) and "tool_receipts" in proj_sec:
+        return parse_bool(
+            proj_sec["tool_receipts"], label=f"[hooks] tool_receipts in {project_origin}"
+        )
     return True
 
 
@@ -576,7 +609,51 @@ def parse_consolidate(config: Mapping[str, Any], origin: str) -> ConsolidateConf
                 f"[consolidate] min_hours in {origin} must be a non-negative integer."
             )
         min_hours = raw_h
-    return ConsolidateConfig(enabled=enabled, min_new_facts=min_new_facts, min_hours=min_hours)
+    auto_sleep = (
+        parse_bool(sec["auto_sleep"], label=f"[consolidate] auto_sleep in {origin}")
+        if "auto_sleep" in sec
+        else False
+    )
+    return ConsolidateConfig(
+        enabled=enabled, min_new_facts=min_new_facts, min_hours=min_hours, auto_sleep=auto_sleep
+    )
+
+
+def _parse_auto_sleep(
+    source: Mapping[str, str],
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> bool:
+    """Resolve `[consolidate] auto_sleep`: `INGATAN_AUTO_SLEEP`, else `<home>/config.toml`.
+
+    Opt-in (`False` by default). A project `.ingatan.toml` may disable it for that project,
+    but cannot enable background sleep spawning when `<home>/config.toml` leaves it off.
+    """
+    raw_env = (source.get("INGATAN_AUTO_SLEEP") or "").strip()
+    if raw_env:
+        return parse_bool(raw_env, label="INGATAN_AUTO_SLEEP")
+    home_sec = home_cfg.get("consolidate")
+    home_on = (
+        parse_bool(home_sec["auto_sleep"], label=f"[consolidate] auto_sleep in {home_origin}")
+        if isinstance(home_sec, dict) and "auto_sleep" in home_sec
+        else False
+    )
+    proj_sec = project_cfg.get("consolidate")
+    if isinstance(proj_sec, dict) and "auto_sleep" in proj_sec:
+        proj_on = parse_bool(
+            proj_sec["auto_sleep"], label=f"[consolidate] auto_sleep in {project_origin}"
+        )
+        if not proj_on:
+            return False
+        if not home_on:
+            _warn(
+                f"[consolidate] auto_sleep = true in {project_origin} is ignored because "
+                f"{home_origin} does not enable it."
+            )
+            return False
+    return home_on
 
 
 def resolve_consolidate(
@@ -588,19 +665,19 @@ def resolve_consolidate(
     config_file = find_config(start)
     config = _read_config(config_file) if config_file is not None else {}
     proj_origin = str(config_file) if config_file is not None else CONFIG_NAME
+    home_cfg = load_home_config(home)
     home_origin = str(home / HOME_CONFIG_NAME)
-    cfg = parse_consolidate(config, proj_origin) or parse_consolidate(
-        load_home_config(home), home_origin
-    )
+    cfg = parse_consolidate(config, proj_origin) or parse_consolidate(home_cfg, home_origin)
     base = cfg if cfg is not None else ConsolidateConfig()
     raw_env = (source.get("INGATAN_CONSOLIDATE_ENABLED") or "").strip()
-    if raw_env:
-        return ConsolidateConfig(
-            enabled=parse_bool(raw_env, label="INGATAN_CONSOLIDATE_ENABLED"),
-            min_new_facts=base.min_new_facts,
-            min_hours=base.min_hours,
-        )
-    return base
+    enabled = parse_bool(raw_env, label="INGATAN_CONSOLIDATE_ENABLED") if raw_env else base.enabled
+    auto_sleep = _parse_auto_sleep(source, config, proj_origin, home_cfg, home_origin)
+    return ConsolidateConfig(
+        enabled=enabled,
+        min_new_facts=base.min_new_facts,
+        min_hours=base.min_hours,
+        auto_sleep=auto_sleep,
+    )
 
 
 def parse_feedback_enabled(config: Mapping[str, Any], origin: str) -> bool | None:
@@ -1346,14 +1423,14 @@ def resolve_scope(
         or ConsolidateConfig()
     )
     raw_c = (source.get("INGATAN_CONSOLIDATE_ENABLED") or "").strip()
-    consolidate_cfg = (
-        ConsolidateConfig(
-            enabled=parse_bool(raw_c, label="INGATAN_CONSOLIDATE_ENABLED"),
-            min_new_facts=cons_base.min_new_facts,
-            min_hours=cons_base.min_hours,
-        )
+    auto_sleep = _parse_auto_sleep(source, config, project_origin, home_cfg, home_origin)
+    consolidate_cfg = ConsolidateConfig(
+        enabled=parse_bool(raw_c, label="INGATAN_CONSOLIDATE_ENABLED")
         if raw_c
-        else cons_base
+        else cons_base.enabled,
+        min_new_facts=cons_base.min_new_facts,
+        min_hours=cons_base.min_hours,
+        auto_sleep=auto_sleep,
     )
 
     return Scope(
@@ -1421,6 +1498,7 @@ def resolve_scope(
                 else True
             )
         ),
+        tool_receipts=_parse_tool_receipts(source, config, project_origin, home_cfg, home_origin),
     )
 
 

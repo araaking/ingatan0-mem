@@ -27,6 +27,8 @@ import io
 import json
 import os
 import re
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -537,6 +539,176 @@ def _drop_older_prompts(own: Path, claimed: Path) -> None:
                 other.unlink()
 
 
+def _claim_pending_prompt(
+    scope: Scope,
+    session_id: str,
+    prompt_id: str,
+    *,
+    fallback_any_prompt: bool = False,
+) -> Path | None:
+    """Atomically claim one pending prompt file for `session_id` via rename to `.claimed`."""
+    paths = [_pending_path(scope, session_id)]
+    if prompt_id:
+        paths.insert(0, _pending_path(scope, session_id, prompt_id))
+    if fallback_any_prompt:
+        pending_dir = scope.home / PENDING_DIR
+        if pending_dir.is_dir():
+            prefix = _safe_name(session_id)
+            extra = sorted(
+                (p for p in pending_dir.glob(f"{prefix}.*.json") if p not in paths),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            paths.extend(extra)
+    for path in paths:
+        candidate = path.with_name(f"{path.stem}.{uuid.uuid4().hex}{CLAIMED_SUFFIX}")
+        try:
+            os.replace(path, candidate)
+        except FileNotFoundError:
+            continue
+        if prompt_id and path == paths[0]:
+            _drop_older_prompts(path, candidate)
+        return candidate
+    return None
+
+
+def _read_claimed_prompt(claimed: Path | None, prompt: str) -> tuple[str, bool]:
+    """Read prompt text from `claimed` (or fallback `prompt`); returns `(text, private_only)`."""
+    if claimed is not None:
+        with contextlib.suppress(OSError):
+            os.utime(claimed)  # the file kept the prompt's age: restart it for the prune
+        pending = json.loads(claimed.read_text(encoding="utf-8"))
+        return (_text(pending.get("prompt")) if isinstance(pending, dict) else ""), False  # pyright: ignore[reportUnknownMemberType]
+    if prompt.strip():
+        stripped, had_blocks = strip_blocks(prompt)
+        if had_blocks and not stripped.strip():
+            return "", True
+        return (
+            redact(stripped[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[: episodes.TRUNCATE_AT],
+            False,
+        )
+    return "", False
+
+
+def _maybe_spawn_detached_sleep(scope: Scope) -> bool:
+    """Spawn a detached one-shot `ingatan sleep --quiet` when `auto_sleep` is enabled."""
+    if scope.read_only or not scope.consolidate.auto_sleep:
+        return False
+    from ingatan.episodes.sleep import is_lease_live, lease_key
+
+    ctx = open_context(scope, borrowed=True)
+    try:
+        try:
+            if is_lease_live(ctx.business, lease_key(ctx)):
+                return False
+        except sqlite3.OperationalError:
+            return False
+    finally:
+        ctx.close()
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "ingatan",
+        "sleep",
+        "--quiet",
+        "--business",
+        scope.business,
+        "--agent",
+        scope.agent,
+    ]
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "env": {**os.environ, "INGATAN_HOME": str(scope.home)},
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+        )
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen(cmd, **kwargs)
+    return True
+
+
+def _post_tool_use(
+    payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
+) -> str | None:
+    norm = normalize_hook_payload(payload, harness)
+    if scope.read_only or not scope.tool_receipts:
+        return format_hook_output(harness, "post-tool-use", None)
+    if norm.tool_name.casefold() not in ("bash", "shell", "run_command", ""):
+        return format_hook_output(harness, "post-tool-use", None)
+    cmd_stripped, _ = strip_blocks(norm.tool_command)
+    if not cmd_stripped.strip():
+        return format_hook_output(harness, "post-tool-use", None)
+    exit_code = 0 if norm.tool_exit_code is None else norm.tool_exit_code
+    lowered = cmd_stripped.casefold()
+    if exit_code == 0 and not any(k in lowered for k in episodes.VERIFICATION_KEYWORDS):
+        return format_hook_output(harness, "post-tool-use", None)
+    ctx = open_context(scope, borrowed=True)
+    try:
+        episodes.capture_receipt(
+            ctx,
+            command=cmd_stripped,
+            exit_code=exit_code,
+            error=norm.tool_error,
+            session=norm.session_id or None,
+        )
+    finally:
+        ctx.close()
+    return format_hook_output(harness, "post-tool-use", None)
+
+
+def _pre_compact(
+    payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
+) -> str | None:
+    norm = normalize_hook_payload(payload, harness)
+    session_id = norm.session_id
+    if scope.read_only or not session_id:
+        return format_hook_output(harness, "pre-compact", None)
+    claimed = _claim_pending_prompt(scope, session_id, norm.prompt_id, fallback_any_prompt=True)
+    try:
+        user_text, user_private_empty = _read_claimed_prompt(claimed, norm.prompt)
+        if user_private_empty:
+            return format_hook_output(harness, "pre-compact", None)
+        reply = norm.last_assistant_message
+        if not reply.strip() and norm.transcript_path:
+            reply = read_transcript_assistant_delta(
+                scope, norm.transcript_path
+            ) or _last_assistant_text(norm.transcript_path)
+        clean_user, user_had_blocks = strip_blocks(user_text)
+        clean_reply, _ = strip_blocks(reply)
+        if user_had_blocks and not clean_user.strip():
+            return format_hook_output(harness, "pre-compact", None)
+        if not clean_user.strip() and not clean_reply.strip():
+            return format_hook_output(harness, "pre-compact", None)
+        from ingatan.db import transaction
+        from ingatan.redact import is_poisoning
+
+        sig = episodes.detect_signal(clean_user)
+        if sig is None and clean_reply.strip() and is_poisoning(clean_reply) is not None:
+            sig = episodes.POISON_SIGNAL
+        ctx = open_context(scope, borrowed=True)
+        try:
+            ep_id = episodes.record(ctx, clean_user, clean_reply, session=session_id)
+            new_sig = sig if sig is not None else "checkpoint"
+            with contextlib.suppress(sqlite3.OperationalError), transaction(ctx.business):
+                ctx.business.execute(
+                    "UPDATE episodes SET signal = ? WHERE id = ? AND signal IS NULL",
+                    (new_sig, ep_id),
+                )
+        finally:
+            ctx.close()
+    finally:
+        if claimed is not None:
+            with contextlib.suppress(OSError):
+                claimed.unlink()
+    return format_hook_output(harness, "pre-compact", None)
+
+
 def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code") -> str | None:
     norm = normalize_hook_payload(payload, harness)
     if norm.stop_hook_active or norm.continuation_active:
@@ -552,51 +724,31 @@ def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
         return format_hook_output(harness, "stop", None)
     # The prompt's own file when the payload names it; else, or when no such file exists
     # (the two events need not carry the same id), the one file of the session.
-    prompt_id = norm.prompt_id
-    paths = [_pending_path(scope, session_id)]
-    if prompt_id:
-        paths.insert(0, _pending_path(scope, session_id, prompt_id))
-    claimed: Path | None = None
-    for path in paths:
-        candidate = path.with_name(f"{path.stem}.{uuid.uuid4().hex}{CLAIMED_SUFFIX}")
-        try:
-            os.replace(path, candidate)
-        except FileNotFoundError:
-            continue
-        claimed = candidate
-        if prompt_id and path == paths[0]:
-            _drop_older_prompts(path, claimed)
-        break
+    claimed = _claim_pending_prompt(scope, session_id, norm.prompt_id)
     # The claimed file lives until the capture is done (see CLAIMED_SUFFIX): a Stop that dies
     # meanwhile leaves it for the prune instead of losing the prompt unseen.
     try:
-        user_text = ""
-        if claimed is not None:
-            with contextlib.suppress(OSError):
-                os.utime(claimed)  # the file kept the prompt's age: restart it for the prune
-            pending = json.loads(claimed.read_text(encoding="utf-8"))
-            user_text = _text(pending.get("prompt")) if isinstance(pending, dict) else ""  # pyright: ignore[reportUnknownMemberType]
-        elif harness == "antigravity" and norm.prompt.strip():
-            stripped, _ = strip_blocks(norm.prompt)
-            user_text = redact(stripped[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[
-                : episodes.TRUNCATE_AT
-            ]
-        if not user_text.strip():
-            return format_hook_output(harness, "stop", None)
-        reply = norm.last_assistant_message
-        if not reply.strip() and norm.transcript_path:
-            if harness == "claude-code":
-                reply = _last_assistant_text(norm.transcript_path)
-            else:
-                reply = read_transcript_assistant_delta(
-                    scope, norm.transcript_path
-                ) or _last_assistant_text(norm.transcript_path)
-        # `capture` redacts and truncates, logs its own failures and never raises.
-        episodes.capture(scope, user_text, reply, session=session_id, borrowed=True)
+        fallback_prompt = norm.prompt if harness == "antigravity" else ""
+        user_text, _ = _read_claimed_prompt(claimed, fallback_prompt)
+        if user_text.strip():
+            reply = norm.last_assistant_message
+            if not reply.strip() and norm.transcript_path:
+                if harness == "claude-code":
+                    reply = _last_assistant_text(norm.transcript_path)
+                else:
+                    reply = read_transcript_assistant_delta(
+                        scope, norm.transcript_path
+                    ) or _last_assistant_text(norm.transcript_path)
+            # `capture` redacts and truncates, logs its own failures and never raises.
+            episodes.capture(scope, user_text, reply, session=session_id, borrowed=True)
     finally:
         if claimed is not None:
             with contextlib.suppress(OSError):
                 claimed.unlink()
+    try:
+        _maybe_spawn_detached_sleep(scope)
+    except Exception as exc:
+        _log_failure(scope.home, exc, "auto-sleep")
     return format_hook_output(harness, "stop", None)
 
 
@@ -680,6 +832,8 @@ EVENTS: dict[str, _Handler] = {
     "session-start": _session_start,
     "user-prompt": _user_prompt,
     "stop": _stop,
+    "post-tool-use": _post_tool_use,
+    "pre-compact": _pre_compact,
 }
 # Event name aliases across Claude Code, Codex CLI, and Antigravity.
 EVENT_ALIASES: dict[str, str] = {
@@ -688,6 +842,8 @@ EVENT_ALIASES: dict[str, str] = {
     "user-prompt-submit": "user-prompt",
     "pre-invocation": "user-prompt",
     "preinvocation": "user-prompt",
+    "posttooluse": "post-tool-use",
+    "precompact": "pre-compact",
 }
 
 

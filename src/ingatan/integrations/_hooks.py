@@ -42,6 +42,10 @@ class NormalizedHookPayload:
     invocation_num: int | None
     termination_reason: str
     continuation_active: bool
+    tool_name: str = ""
+    tool_command: str = ""
+    tool_exit_code: int | None = None
+    tool_error: str = ""
 
 
 def _first_str(payload: Mapping[str, Any], keys: tuple[str, ...]) -> str:
@@ -84,6 +88,52 @@ def normalize_hook_payload(
 ) -> NormalizedHookPayload:
     """Normalize stdin JSON fields from Claude Code, Codex CLI, or Antigravity."""
     normalized_harness = harness.strip().casefold() or "claude-code"
+    tool_name = _first_str(payload, ("tool_name", "toolName")).strip()
+    raw_input = payload.get("tool_input")
+    if not isinstance(raw_input, Mapping):
+        raw_input = payload.get("toolInput")
+    tool_command = (
+        _first_str(raw_input, ("command",)).strip()  # pyright: ignore[reportUnknownArgumentType]
+        if isinstance(raw_input, Mapping)
+        else ""
+    )
+    raw_resp = payload.get("tool_response")
+    if raw_resp is None:
+        raw_resp = payload.get("toolResponse")
+    tool_exit_code: int | None = None
+    tool_error = ""
+    if isinstance(raw_resp, Mapping):
+        resp_map: Mapping[str, Any] = raw_resp  # pyright: ignore[reportUnknownVariableType]
+        tool_exit_code = _optional_int(resp_map, ("exit_code", "exitCode"))
+        if tool_exit_code is None:
+            if _optional_bool(resp_map, ("is_error", "isError", "interrupted")) or _first_str(
+                resp_map, ("stderr", "error")
+            ):
+                tool_exit_code = 1
+            else:
+                tool_exit_code = 0
+        err_src = _first_str(resp_map, ("stderr", "error"))
+        if not err_src and tool_exit_code != 0:
+            err_src = _first_str(resp_map, ("stdout",))
+        tool_error = err_src.strip()[:256]
+    elif isinstance(raw_resp, str):
+        if _optional_bool(payload, ("is_error", "isError", "interrupted")) or (
+            raw_resp.lstrip().casefold().startswith(("error", "exit code"))
+        ):
+            tool_exit_code = 1
+            tool_error = raw_resp.strip()[:256]
+        else:
+            tool_exit_code = _optional_int(payload, ("exit_code", "exitCode"))
+            if tool_exit_code is None:
+                tool_exit_code = 0
+            elif tool_exit_code != 0:
+                tool_error = raw_resp.strip()[:256]
+    else:
+        tool_exit_code = _optional_int(payload, ("exit_code", "exitCode"))
+        if tool_exit_code is None and _optional_bool(
+            payload, ("is_error", "isError", "interrupted")
+        ):
+            tool_exit_code = 1
     return NormalizedHookPayload(
         harness=normalized_harness,
         session_id=_first_str(
@@ -101,6 +151,10 @@ def normalize_hook_payload(
         invocation_num=_optional_int(payload, ("invocationNum", "invocation_num")),
         termination_reason=_first_str(payload, ("terminationReason", "termination_reason")).strip(),
         continuation_active=_optional_bool(payload, ("continuationActive", "continuation_active")),
+        tool_name=tool_name,
+        tool_command=tool_command,
+        tool_exit_code=tool_exit_code,
+        tool_error=tool_error,
     )
 
 
@@ -125,7 +179,13 @@ def format_hook_output(harness: str, event: str, text: str | None) -> str | None
     # Claude Code & Codex share hookSpecificOutput JSON.
     if not text:
         return None
-    hook_event_name = "SessionStart" if event == "session-start" else "UserPromptSubmit"
+    event_names = {
+        "session-start": "SessionStart",
+        "user-prompt": "UserPromptSubmit",
+        "post-tool-use": "PostToolUse",
+        "pre-compact": "PreCompact",
+    }
+    hook_event_name = event_names.get(event, "UserPromptSubmit")
     return json.dumps(
         {"hookSpecificOutput": {"hookEventName": hook_event_name, "additionalContext": text}}
     )

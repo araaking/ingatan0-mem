@@ -8,9 +8,11 @@ mutation written during a pass under its `pass_id` so the user can inspect (`ing
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import re
 import sqlite3
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +21,8 @@ from ingatan import audit, timeutil
 from ingatan.db import transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts._util import loads_list, now_iso
+from ingatan.redact import MARKER, is_poisoning, redact
+from ingatan.redact.tags import strip_blocks
 from ingatan.scope import Context
 from ingatan.search import (
     CONFIDENCE_CHECK_FIRST,
@@ -34,11 +38,15 @@ from ingatan.search.core import (
 )
 from ingatan.search.feedback import misleading_fact_ids
 from ingatan.search.stopwords import extract_content_tokens
+from ingatan.search.trust import apply_outcome
 
 __all__ = [
     "DEFAULT_CONSOLIDATE_BUDGET",
+    "FAILURE_CLUSTER_JACCARD",
     "GROUP_MIN_FACTS",
     "MAX_ABANDONED_HOLDS",
+    "RSPM_MIN_OCCURRENCES",
+    "RSPM_SUPERSEDE_JACCARD",
     "CheckFirstWorkItem",
     "ConflictWorkItem",
     "ConsolidationWork",
@@ -49,6 +57,7 @@ __all__ = [
     "TwinOrSlotWorkItem",
     "abandon_pass",
     "apply_decay",
+    "distill_tool_failures",
     "finish_pass",
     "fold_day_notes",
     "is_due",
@@ -68,6 +77,14 @@ FOLD_MIN_JACCARD = 0.40
 FOLD_MAX_CHARS = 600
 FOLD_MAX_CLUSTER = 6
 FOLD_MIN_CLUSTER = 3
+FAILURE_CLUSTER_JACCARD = 0.45
+RSPM_SUPERSEDE_JACCARD = 0.60
+RSPM_MIN_OCCURRENCES = 2
+RSPM_RECOVERY_CMD_JACCARD = 0.35
+RSPM_MAX_CHARS = 400
+_RSPM_BOILERPLATE = frozenset(
+    {"verified", "command", "failure", "pattern", "failed", "resolved", "redacted"}
+)
 _EVIDENCE_RANK = {"user_confirmed": 2, "tool_verified": 1, "unverified": 0}
 
 
@@ -1121,3 +1138,350 @@ def fold_day_notes(ctx: Context, date: str) -> int:
                         continue
                 folded += 1
     return folded
+
+
+@dataclass(frozen=True)
+class _ReceiptItem:
+    ep_id: int
+    session: str
+    cmd_safe: str
+    err_safe: str
+    tokens: set[str]
+    cmd_tokens: set[str]
+
+
+@dataclass
+class _FailureCluster:
+    members: list[_ReceiptItem]
+    tokens: set[str]
+    cmd_tokens: set[str]
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    union_len = len(a | b)
+    return (len(a & b) / union_len) if union_len else 0.0
+
+
+def _rspm_tokens(*texts: str) -> set[str]:
+    tokens = extract_content_tokens(*texts, exclude=_RSPM_BOILERPLATE)
+    if tokens:
+        return tokens
+    return extract_content_tokens(*texts, exclude=_RSPM_BOILERPLATE, min_length=2)
+
+
+def _parse_receipt_episode(row: sqlite3.Row) -> _ReceiptItem | None:
+    cmd = ""
+    err = ""
+    raw_receipt = row["receipt"]
+    if raw_receipt:
+        try:
+            parsed = json.loads(str(raw_receipt))
+            if isinstance(parsed, dict):
+                cmd = str(parsed.get("command") or "")  # pyright: ignore[reportUnknownMemberType]
+                err = str(parsed.get("error") or "")  # pyright: ignore[reportUnknownMemberType]
+        except (ValueError, TypeError):
+            pass
+    if not cmd:
+        raw_user = str(row["user_text"] or "")
+        cmd = re.sub(r"\s*\(exit\s+-?\d+\)\s*$", "", raw_user).strip()
+    if not err:
+        ast_text = str(row["assistant_text"] or "").strip()
+        if not re.fullmatch(r"exit\s+-?\d+", ast_text):
+            err = ast_text
+    cmd_stripped, _ = strip_blocks(cmd)
+    err_stripped, _ = strip_blocks(err)
+    if is_poisoning(cmd_stripped) is not None or is_poisoning(err_stripped) is not None:
+        return None
+    cmd_safe = redact(" ".join(cmd_stripped.split()))
+    err_safe = redact(" ".join(err_stripped.split()))
+    if not cmd_safe.strip() or not cmd_safe.replace(MARKER, "").strip():
+        return None
+    tokens = _rspm_tokens(cmd_safe, err_safe)
+    if not tokens:
+        return None
+    cmd_tokens = _rspm_tokens(cmd_safe)
+    return _ReceiptItem(
+        ep_id=int(row["id"]),
+        session=str(row["session"] or "").strip(),
+        cmd_safe=cmd_safe,
+        err_safe=err_safe,
+        tokens=tokens,
+        cmd_tokens=cmd_tokens,
+    )
+
+
+def _format_rspm_statement(
+    occ_count: int, cmd_safe: str, err_safe: str, fix_cmd: str | None
+) -> str:
+    err_part = err_safe or "non-zero exit"
+    cmd_disp = cmd_safe[:120]
+    suffix = ""
+    if fix_cmd:
+        suffix = f"; resolved by: `{fix_cmd[:110]}`"
+    prefix = f"Verified command failure pattern ({occ_count}x): `{cmd_disp}` failed with: "
+    avail = RSPM_MAX_CHARS - len(prefix) - len(suffix)
+    if avail < 16:
+        cmd_disp = cmd_safe[:60]
+        prefix = f"Verified command failure pattern ({occ_count}x): `{cmd_disp}` failed with: "
+        avail = max(16, RSPM_MAX_CHARS - len(prefix) - len(suffix))
+    err_disp = (
+        err_part if len(err_part) <= avail else err_part[: max(1, avail - 3)].rstrip() + "..."
+    )
+    return (prefix + err_disp + suffix)[:RSPM_MAX_CHARS]
+
+
+def _source_episode_ids(source_dict: dict[str, Any]) -> list[int]:
+    ids: list[int] = []
+    raw_list = source_dict.get("episodes")
+    if isinstance(raw_list, list):
+        for item in raw_list:  # pyright: ignore[reportUnknownVariableType]
+            if not isinstance(item, bool) and isinstance(item, int) and item not in ids:
+                ids.append(item)
+    raw_single = source_dict.get("episode")
+    if not isinstance(raw_single, bool) and isinstance(raw_single, int) and raw_single not in ids:
+        ids.append(raw_single)
+    return ids
+
+
+def distill_tool_failures(ctx: Context, *, limit: int = 200) -> int:
+    """Cluster pending `tool_error` receipts into `procedure` facts (RSPM).
+
+    Zero-LLM deterministic clustering by content-token Jaccard (`FAILURE_CLUSTER_JACCARD`).
+    Promotes clusters with `>= RSPM_MIN_OCCURRENCES`, single failures paired with a later
+    successful `tool` receipt in the same session, or follow-up failures matching an open
+    RSPM procedure (`RSPM_SUPERSEDE_JACCARD`). Never promotes poisoned text or secrets.
+    """
+    from ingatan.facts.change import supersede as _supersede
+    from ingatan.facts.create import remember as _remember
+
+    if ctx.scope.read_only:
+        return 0
+    try:
+        err_rows = ctx.business.execute(
+            "SELECT id, agent, session, user_text, assistant_text, receipt, created_at "
+            "FROM episodes "
+            "WHERE agent = ? AND actor_role = 'tool_error' AND status = 'pending' "
+            "AND (signal IS NULL OR signal != 'poisoned') "
+            "ORDER BY id ASC LIMIT ?",
+            (ctx.scope.agent, max(1, limit)),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return 0
+    if not err_rows:
+        return 0
+
+    failures: list[_ReceiptItem] = []
+    for row in err_rows:
+        parsed = _parse_receipt_episode(row)
+        if parsed is not None:
+            failures.append(parsed)
+    if not failures:
+        return 0
+
+    try:
+        ok_rows = ctx.business.execute(
+            "SELECT id, agent, session, user_text, assistant_text, receipt, created_at "
+            "FROM episodes "
+            "WHERE agent = ? AND actor_role = 'tool' AND status = 'pending' "
+            "AND (signal IS NULL OR signal != 'poisoned') "
+            "ORDER BY id ASC LIMIT ?",
+            (ctx.scope.agent, max(1, limit)),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        ok_rows = []
+    successes: list[_ReceiptItem] = []
+    for row in ok_rows:
+        parsed = _parse_receipt_episode(row)
+        if parsed is not None:
+            successes.append(parsed)
+
+    clusters: list[_FailureCluster] = []
+    for item in failures:
+        placed = False
+        for cluster in clusters:
+            if _jaccard(item.tokens, cluster.tokens) >= FAILURE_CLUSTER_JACCARD:
+                cluster.members.append(item)
+                cluster.tokens |= item.tokens
+                cluster.cmd_tokens |= item.cmd_tokens
+                placed = True
+                break
+        if not placed:
+            clusters.append(
+                _FailureCluster(
+                    members=[item],
+                    tokens=set(item.tokens),
+                    cmd_tokens=set(item.cmd_tokens),
+                )
+            )
+
+    now = now_iso()
+    existing_rspm: list[dict[str, Any]] = []
+    proc_rows = ctx.business.execute(
+        f"SELECT id, text, source FROM facts "
+        f"WHERE category = 'procedure' AND {is_valid_sql()} AND {ctx.visible_sql(ctx.business)} "
+        "ORDER BY seq DESC",
+        {"now": now, **ctx.params},
+    ).fetchall()
+    for prow in proc_rows:
+        try:
+            src_dict = json.loads(str(prow["source"] or "{}"))
+        except (ValueError, TypeError):
+            continue
+        if isinstance(src_dict, dict) and src_dict.get("kind") == "rspm":  # pyright: ignore[reportUnknownMemberType]
+            ptext = str(prow["text"])
+            existing_rspm.append(
+                {
+                    "id": str(prow["id"]),
+                    "text": ptext,
+                    "source": src_dict,
+                    "tokens": _rspm_tokens(ptext),
+                }
+            )
+
+    used_success_ids: set[int] = set()
+    distilled = 0
+
+    for cluster in clusters:
+        paired_success: _ReceiptItem | None = None
+        max_by_session: dict[str, int] = {}
+        for member in cluster.members:
+            if member.session:
+                prev_max = max_by_session.get(member.session, 0)
+                if member.ep_id > prev_max:
+                    max_by_session[member.session] = member.ep_id
+        for succ in successes:
+            if succ.ep_id in used_success_ids or not succ.session:
+                continue
+            sess_max = max_by_session.get(succ.session)
+            if sess_max is None or succ.ep_id <= sess_max:
+                continue
+            if _jaccard(succ.cmd_tokens, cluster.cmd_tokens) >= RSPM_RECOVERY_CMD_JACCARD:
+                paired_success = succ
+                break
+
+        best_match: dict[str, Any] | None = None
+        best_score = 0.0
+        for candidate in existing_rspm:
+            score = _jaccard(cluster.tokens, candidate["tokens"])
+            if score >= RSPM_SUPERSEDE_JACCARD and score > best_score:
+                best_score = score
+                best_match = candidate
+
+        eligible = (
+            len(cluster.members) >= RSPM_MIN_OCCURRENCES
+            or paired_success is not None
+            or best_match is not None
+        )
+        if not eligible:
+            continue
+
+        rep = cluster.members[-1]
+        cluster_ep_ids = [m.ep_id for m in cluster.members]
+        latest_ep_id = rep.ep_id
+        prior_ep_ids: list[int] = []
+        occ_count = len(cluster.members)
+        if best_match is not None and not ctx.scope.require_approval:
+            prior_ep_ids = _source_episode_ids(best_match["source"])
+            match_occ = re.search(r"\((\d+)x\):", str(best_match["text"]))
+            if match_occ:
+                occ_count = int(match_occ.group(1)) + len(cluster.members)
+            else:
+                occ_count = len(prior_ep_ids) + len(cluster.members)
+
+        all_ep_ids = list(
+            dict.fromkeys(
+                [
+                    *prior_ep_ids,
+                    *cluster_ep_ids,
+                    *([paired_success.ep_id] if paired_success is not None else []),
+                ]
+            )
+        )
+        statement = _format_rspm_statement(
+            occ_count,
+            rep.cmd_safe,
+            rep.err_safe,
+            paired_success.cmd_safe if paired_success is not None else None,
+        )
+        try:
+            result = _remember(
+                ctx,
+                statement,
+                tier="business",
+                category="procedure",
+                kind="volatile",
+                episode=latest_ep_id,
+                mark_episode=False,
+                source={
+                    "episode": latest_ep_id,
+                    "episodes": all_ep_ids,
+                    "episode_business": ctx.scope.business,
+                    "kind": "rspm",
+                },
+                check_conflicts=False,
+                dedup=False,
+            )
+        except Exception:
+            continue
+
+        consumed_ids = list(cluster_ep_ids)
+        if paired_success is not None:
+            consumed_ids.append(paired_success.ep_id)
+
+        if result.fact_id is not None:
+            with contextlib.suppress(sqlite3.OperationalError), transaction(ctx.business):
+                ctx.business.execute(
+                    "UPDATE facts SET evidence = 'tool_verified' WHERE id = ?",
+                    (result.fact_id,),
+                )
+            with transaction(ctx.business):
+                for ep_id in consumed_ids:
+                    ctx.business.execute(
+                        "UPDATE episodes SET status = 'processed', processed_at = ? "
+                        "WHERE id = ? AND agent = ? AND status != 'processed'",
+                        (now, ep_id, ctx.scope.agent),
+                    )
+            if paired_success is not None:
+                used_success_ids.add(paired_success.ep_id)
+                apply_outcome(ctx.business, ctx.scope.agent, "procedure", positive=True)
+            if best_match is not None and not ctx.scope.require_approval:
+                with contextlib.suppress(Exception):
+                    _supersede(ctx, str(best_match["id"]), result.fact_id)
+                best_match["id"] = result.fact_id
+                best_match["text"] = statement
+                best_match["tokens"] = _rspm_tokens(statement)
+                best_match["source"] = {
+                    "episode": latest_ep_id,
+                    "episodes": all_ep_ids,
+                    "episode_business": ctx.scope.business,
+                    "kind": "rspm",
+                }
+            else:
+                existing_rspm.append(
+                    {
+                        "id": result.fact_id,
+                        "text": statement,
+                        "tokens": _rspm_tokens(statement),
+                        "source": {
+                            "episode": latest_ep_id,
+                            "episodes": all_ep_ids,
+                            "episode_business": ctx.scope.business,
+                            "kind": "rspm",
+                        },
+                    }
+                )
+            distilled += 1
+        elif result.proposal_id is not None:
+            with transaction(ctx.business):
+                for ep_id in consumed_ids:
+                    ctx.business.execute(
+                        "UPDATE episodes SET status = 'processed', processed_at = ? "
+                        "WHERE id = ? AND agent = ? AND status != 'processed'",
+                        (now, ep_id, ctx.scope.agent),
+                    )
+            if paired_success is not None:
+                used_success_ids.add(paired_success.ep_id)
+            if not result.already_pending:
+                distilled += 1
+
+    return distilled

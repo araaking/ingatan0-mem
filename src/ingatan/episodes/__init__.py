@@ -27,6 +27,7 @@ __all__ = [
     "RETENTION_DAYS",
     "SESSION_MAX",
     "TRUNCATE_AT",
+    "VERIFICATION_KEYWORDS",
     "Episode",
     "capture",
     "capture_receipt",
@@ -64,6 +65,20 @@ CORRECTION_SIGNAL = "correction"
 # G5: a captured turn that matches the poisoning detector is kept as evidence
 # but never offered for digest — `offer`/`pending` skip it (see below).
 POISON_SIGNAL = "poisoned"
+VERIFICATION_KEYWORDS = (
+    "test",
+    "lint",
+    "build",
+    "check",
+    "pytest",
+    "ruff",
+    "pyright",
+    "mypy",
+    "cargo",
+    "npm",
+    "vitest",
+    "jest",
+)
 
 # Anchored Indonesian & English user-correction patterns (F9). Favours missing a correction
 # over inventing one: phrases like "salah satu", "tidak salah", and "kalau tidak salah"
@@ -260,7 +275,7 @@ def capture_receipt(
         if not cmd_clean:
             return None
         lowered = cmd_clean.casefold()
-        if not any(k in lowered for k in ("test", "lint", "build", "check")) and exit_code == 0:
+        if not any(k in lowered for k in VERIFICATION_KEYWORDS) and exit_code == 0:
             return None
         raw_err, _ = strip_blocks(error or "")
         err_clean = _strip_controls(raw_err).strip()

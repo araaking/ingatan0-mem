@@ -12,6 +12,7 @@ from ingatan.cli._shared import AgentOption, BusinessOption, app, cli_command, o
 def sleep_once(
     business: BusinessOption = None,
     agent: AgentOption = None,
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress stdout report."),
 ) -> None:
     """Run one bounded sleep cycle (lease-guarded). Prints the report."""
     from ingatan.episodes.sleep import run_once
@@ -25,7 +26,12 @@ def sleep_once(
             sync_rules_file(ctx)
     finally:
         ctx.close()
+    if quiet:
+        return
     if report.acquired_lease:
-        typer.echo(f"sleep: acquired lease, decayed {report.decayed}, folded {report.folded}")
+        typer.echo(
+            f"sleep: acquired lease, decayed {report.decayed}, "
+            f"folded {report.folded}, distilled {report.distilled}"
+        )
     else:
         typer.echo("sleep: lease busy, nothing to do")
