@@ -173,6 +173,60 @@ def test_rare_term_coverage_boost_prefers_corpus_rare_term_over_common_term(
         assert res.facts[0].id == rare_id
 
 
+def test_rare_term_coverage_boost_requires_five_percent_corpus_threshold(
+    ingatan_home: Path,
+) -> None:
+    with open_context(Scope("tokoku", "asisten", ingatan_home)) as ctx:
+        # 2 docs with "zorblax" (cdf=2) and 4 docs with "quxword" (cdf=4 > RARE_TERM_MAX_DF).
+        zorblax_ids: list[str] = []
+        for idx in range(2):
+            fid = facts.remember(
+                ctx,
+                f"Catatan zorblax unik nomor {idx}.",
+                keywords=["zorblax"],
+                tier="business",
+                check_conflicts=False,
+            ).fact_id
+            assert fid
+            zorblax_ids.append(fid)
+
+        for idx in range(4):
+            facts.remember(
+                ctx,
+                f"Catatan quxword umum nomor {idx}.",
+                keywords=["quxword"],
+                tier="business",
+                check_conflicts=False,
+            )
+
+        # Total docs = 25 (< 40): cdf=2 is 8% of corpus (> 5%), so no rare boost yet.
+        for idx in range(19):
+            facts.remember(
+                ctx,
+                f"Arsip latar gudang bagian {idx}.",
+                keywords=[f"latar{idx}"],
+                tier="business",
+                check_conflicts=False,
+            )
+
+        res_small = search.recall(ctx, "zorblax quxword", limit=10, explain=True, touch=False)
+        cov_small = res_small.explanations[zorblax_ids[0]].coverage_bonus
+
+        # Grow corpus to 40 docs: cdf=2 is now 5% (2 * 20 <= 40), triggering the 1.35x boost.
+        for idx in range(19, 34):
+            facts.remember(
+                ctx,
+                f"Arsip latar gudang bagian {idx}.",
+                keywords=[f"latar{idx}"],
+                tier="business",
+                check_conflicts=False,
+            )
+
+        res_large = search.recall(ctx, "zorblax quxword", limit=10, explain=True, touch=False)
+        cov_large = res_large.explanations[zorblax_ids[0]].coverage_bonus
+        assert cov_large > cov_small
+
+
 def test_migration_0024_backfills_source_session_and_source_seq_and_pre0024_fails_open(
     ingatan_home: Path,
 ) -> None:

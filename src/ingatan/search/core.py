@@ -802,9 +802,11 @@ def recall(
         scores,
         coverage_bonuses,
         corpus_dfs=corpus_dfs,
+        total_valid=total_valid,
     )
 
     dropped: dict[str, str] | None = {} if explain else None
+    pre_gate_ids = set(pool)
     pool = _apply_noise_and_tail_gates(
         ctx,
         pool,
@@ -835,6 +837,13 @@ def recall(
         match_tokens=_match(tokens),
         dropped=dropped,
     )
+    gate_rejected = pre_gate_ids - set(pool)
+    for fid in gate_rejected:
+        scores.pop(fid, None)
+        if details is not None:
+            details.pop(fid, None)
+        if coverage_bonuses is not None:
+            coverage_bonuses.pop(fid, None)
 
     if pool:
         seed_candidates = [
@@ -854,12 +863,19 @@ def recall(
         )
         if bridge_scores:
             already_in_pool = set(pool)
+            skipped_rejected: set[str] = set()
             for fid, cand in bridge_candidates.items():
+                if (
+                    fid in gate_rejected
+                    and len(str(cand.row["text"])) > BRIDGE_MAX_IN_POOL_TEXT_CHARS
+                ):
+                    skipped_rejected.add(fid)
+                    continue
                 if fid not in pool:
                     pool[fid] = cand
-                    scores.setdefault(fid, 0.0)
+                    scores[fid] = 0.0
             for fid, rank in _competition_ranks(bridge_scores).items():
-                if fid not in pool:
+                if fid in skipped_rejected or fid not in pool:
                     continue
                 if fid not in already_in_pool:
                     weight = ENTITY_BRIDGE_WEIGHT
