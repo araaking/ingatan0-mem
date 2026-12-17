@@ -44,7 +44,7 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/benchmark-qa-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/benchmark-qa-light.svg" width="720" alt="End-to-end QA accuracy vs oracle ceiling using Ingatan word index only: LoCoMo 86.0% vs 90.9% oracle and LongMemEval-S 81.3% vs 95.5% oracle on muse-ember-1.1.">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/benchmark-qa-light.svg" width="720" alt="End-to-end QA accuracy vs oracle ceiling using Ingatan word index only: LoCoMo 85.9% vs 90.9% oracle and LongMemEval-S 81.3% vs 95.5% oracle on muse-ember-1.1.">
 </picture>
 </p>
 
@@ -52,7 +52,7 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 |---|---|---:|---:|---|
 | **Ingatan (default · bawaan)** | SQLite FTS5 word index, **0 API keys** | **96.8%** `session` / **96.4%** `turn` (`recall_any@5`) | **91.9%** `session` / **89.5%** `turn` (`recall_any@5`) | ~13–15 ms p50 on LoCoMo · 0 embeddings |
 | **Ingatan + local model** | FTS5 + `multilingual-e5-small` (offline) | **98.1%** `turn` (`recall_all@5` 87.4%) | **89.0%** `turn` (2026-12-06 baseline) | Optional local ONNX model |
-| **Ingatan QA (`muse-ember-1.1`)** | Word index only (24k-char budget, v0.4.0 contexts) | **81.3%** vs 95.5% oracle | **86.0%** vs 90.9% oracle (4.9-pt gap) | Answerer `low` / judge `medium` · 0% without memory |
+| **Ingatan QA (`muse-ember-1.1`)** | Word index only (24k-char budget, v0.5 contexts) | **81.3%** vs 95.5% oracle (`multi-session` 59.5%, `single-session-preference` 76.7%) | **85.9%** vs 90.9% oracle (1,668/1,986 overall, 77.4% abstention) | Answerer `low` / judge `medium` · 0% without memory |
 | **Ingatan QA (`claude-haiku-5-5`)** | Word index only (2026-12-06 baseline) | **78.5%** vs 94.9% oracle | **81.2%** vs 88.1% oracle | Judge `claude-sonnet-5-5` · 0% without memory |
 | *Uteke v0.24.0*\* | Local embedding / default fusion | *98.3%* (`all@5` 87.9%) | *84.0%* (`all@5` 71.6%) | Self-published orientation figure\* |
 | *MemPalace*\* | Raw mode | *96.6%* (`all@5` 85.7%) | — | Self-published orientation figure\* |
@@ -451,7 +451,7 @@ Pemeriksaan kode, dijalankan 2026-12-17 di Linux dengan Python 3.13 (perintahnya
 
 | Pemeriksaan | Hasil |
 |---|---|
-| Test (`pytest`) | 3.302 lulus, 5 dilewati (butuh model embedding lokal `INGATAN_TEST_MODEL_DIR`), 0 gagal |
+| Test (`pytest`) | 3.303 lulus, 5 dilewati (butuh model embedding lokal `INGATAN_TEST_MODEL_DIR`), 0 gagal |
 | Lint dan format (`ruff check`, `ruff format --check`) | bersih (460 berkas terformat) |
 | Type check (`pyright`) | 0 error, 0 peringatan |
 | Eval (`python -m evals`) | 98 lulus, 2 xfail, 1 dilewati, 0 gagal dari 101 skenario; 0 percobaan jaringan |
@@ -513,7 +513,7 @@ Kecepatan di `scripts/bench_scale.py` (korpus sintetis 60 kata, kasus terburuk):
 
 ### Benchmark publik
 
-Dijalankan sendiri, satu kali per konfigurasi, pada LongMemEval-S (470 pertanyaan yang bisa dijawab) dan LoCoMo (1.536 pertanyaan yang bisa dijawab dan punya bukti): run indeks kata v0.5 (`c43d090`) pada 2026-12-17 (Linux, Python 3.13.5), QA `muse-ember-1.1` pada konteks v0.4.0 2026-12-17 (memerlukan `MODEL_API_KEY` untuk mengulang pada konteks v0.5), sedangkan run model lokal (`-e5`) dan QA Claude pada 2026-12-06 (Windows 11, Python 3.14.3). Retrieval mengukur apakah sesi bukti masuk 5 teratas, tanpa LLM; tiap giliran percakapan disimpan sebagai satu fakta. "Dengan model" memakai model embedding lokal opsional.
+Dijalankan sendiri, satu kali per konfigurasi, pada LongMemEval-S (470 pertanyaan yang bisa dijawab) dan LoCoMo (1.536 pertanyaan yang bisa dijawab dan punya bukti): run indeks kata v0.5 (`c43d090` / `fc5fec8`) dan QA `muse-ember-1.1` pada konteks v0.5 (`fc5fec8`) pada 2026-12-17 (Linux, Python 3.13.5), sedangkan run model lokal (`-e5`) dan QA Claude pada 2026-12-06 (Windows 11, Python 3.14.3). Retrieval mengukur apakah sesi bukti masuk 5 teratas, tanpa LLM; tiap giliran percakapan disimpan sebagai satu fakta. "Dengan model" memakai model embedding lokal opsional.
 
 | Dataset | Retrieval | recall_any@5 | recall_all@5 |
 |---|---|---|---|
@@ -522,16 +522,16 @@ Dijalankan sendiri, satu kali per konfigurasi, pada LongMemEval-S (470 pertanyaa
 | LoCoMo | tanpa model (bawaan) | 0,895 | 0,780 |
 | LoCoMo | dengan model | 0,890 | 0,777 |
 
-Tanya-jawab: model menjawab dari konteks hasil retrieval tanpa model (konteks v0.4.0 untuk `muse-ember-1.1`), lalu dinilai terhadap jawaban emas (`muse-ember-1.1` penjawab effort low / penilai effort medium; `claude-haiku-5-5` penjawab / `claude-sonnet-5-5` penilai, effort medium pada baseline 2026-12-06). Akurasi = jawaban benar dari semua pertanyaan yang bisa dijawab; "oracle" memberi penjawab yang sama teks sesi bukti yang sempurna, yaitu batas atasnya.
+Tanya-jawab: model menjawab dari konteks hasil retrieval tanpa model (konteks v0.5 pada `fc5fec8` untuk `muse-ember-1.1`), lalu dinilai terhadap jawaban emas (`muse-ember-1.1` penjawab effort low / penilai effort medium; `claude-haiku-5-5` penjawab / `claude-sonnet-5-5` penilai, effort medium pada baseline 2026-12-06). Akurasi = jawaban benar dari semua pertanyaan yang bisa dijawab; "oracle" memberi penjawab yang sama teks sesi bukti yang sempurna, yaitu batas atasnya.
 
 | Dataset | Satuan terbaik | Penjawab | Ingatan | Oracle |
 |---|---|---|---|---|
-| LoCoMo | sesi | `muse-ember-1.1` | 86,0% | 90,9% |
+| LoCoMo | sesi | `muse-ember-1.1` | 85,9% | 90,9% |
 | LongMemEval-S | giliran | `muse-ember-1.1` | 81,3% | 95,5% |
 | LoCoMo | sesi | `claude-haiku-5-5` | 81,2% | 88,1% |
 | LongMemEval-S | giliran | `claude-haiku-5-5` | 78,5% | 94,9% |
 
-Tanpa konteks apa pun, penjawab benar 0 dari 329 pertanyaan LoCoMo yang bisa dijawab. Pada satuan sesi, indeks kata bawaan v0.5 kini mencapai `0,919 / 0,804` (`recall_any@5 / recall_all@5`) di LoCoMo (`~14,6 ms` p50) dan `0,968 / 0,845` di LongMemEval-S; pada anggaran konteks QA 24.000 karakter, cakupan bukti emas meningkat pada LongMemEval-S giliran (`any` `98,7% -> 99,6%`, `all` `88,7% -> 91,3%`, `+2,6%`) dan sesi (`all` `74,9% -> 78,7%`, `+3,8%`). Batasnya: dijalankan sendiri, satu kali per konfigurasi; harness menyimpan giliran atau sesi mentah tanpa kata kunci dan entitas, jadi ini lantai tanpa kurasi; akurasi bergantung pada model penjawab, penilai, dan prompt penilai yang longgar; kunci jawaban LoCoMo punya kesalahan yang diketahui dan tidak dikoreksi. Semua tabel, per jenis pertanyaan, biaya, dan cara menghitung ulang ada di [benchmarks/RESULTS.md](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/RESULTS.md), termasuk angka yang dipublikasikan proyek lain sebagai orientasi saja (tidak kami jalankan ulang).
+Tanpa konteks apa pun, penjawab benar 0 dari 329 pertanyaan LoCoMo yang bisa dijawab. Pada konteks v0.5 (`fc5fec8`), `muse-ember-1.1` mencetak rekor baru di LongMemEval-S `multi-session` (59,5%, naik dari 57,0%) dan `single-session-preference` (76,7%, naik dari 73,3%), serta mencapai 1.668/1.986 keseluruhan (84,0%) dan 77,4% abstention (345/446) di LoCoMo. Pada satuan sesi, indeks kata bawaan v0.5 kini mencapai `0,919 / 0,804` (`recall_any@5 / recall_all@5`) di LoCoMo (`~14,6 ms` p50) dan `0,968 / 0,845` di LongMemEval-S; pada anggaran konteks QA 24.000 karakter, cakupan bukti emas mencapai `98,7% / 89,1% / 94,7%` (`any / all / cov`, `+0,4%` pada `all` dan `+0,2%` pada `cov` vs v0.4.0) di LongMemEval-S giliran dan `74,9% -> 78,7%` (`+3,8%` pada `all`) di sesi. Batasnya: dijalankan sendiri, satu kali per konfigurasi; harness menyimpan giliran atau sesi mentah tanpa kata kunci dan entitas, jadi ini lantai tanpa kurasi; akurasi bergantung pada model penjawab, penilai, dan prompt penilai yang longgar; kunci jawaban LoCoMo punya kesalahan yang diketahui dan tidak dikoreksi. Semua tabel, per jenis pertanyaan, biaya, dan cara menghitung ulang ada di [benchmarks/RESULTS.md](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/RESULTS.md), termasuk angka yang dipublikasikan proyek lain sebagai orientasi saja (tidak kami jalankan ulang).
 
 ### Benchmark epistemik & tugas agen
 
@@ -1007,7 +1007,7 @@ Code checks, run on 2026-12-17 on Linux with Python 3.13 (the commands are under
 
 | Check | Result |
 |---|---|
-| Tests (`pytest`) | 3,302 pass, 5 skipped (need the local embedding model `INGATAN_TEST_MODEL_DIR`), 0 fail |
+| Tests (`pytest`) | 3,303 pass, 5 skipped (need the local embedding model `INGATAN_TEST_MODEL_DIR`), 0 fail |
 | Lint and format (`ruff check`, `ruff format --check`) | clean (460 files formatted) |
 | Type check (`pyright`) | 0 errors, 0 warnings |
 | Evals (`python -m evals`) | 98 pass, 2 xfail, 1 skipped, 0 fail over 101 scenarios; 0 network attempts |
@@ -1069,7 +1069,7 @@ Speed in `scripts/bench_scale.py` (a synthetic 60-word corpus, a hard case): on 
 
 ### Public benchmarks
 
-Run by us, once per configuration, on LongMemEval-S (470 answerable questions) and LoCoMo (1,536 answerable questions with evidence): the v0.5 word-index runs (`c43d090`) on 2026-12-17 (Linux, Python 3.13.5), `muse-ember-1.1` QA runs on the 2026-12-17 v0.4.0 contexts (re-running QA on the v0.5 contexts requires `MODEL_API_KEY`), and the local-model (`-e5`) and Claude QA runs on 2026-12-06 (Windows 11, Python 3.14.3). Retrieval measures whether the gold evidence sessions come back in the top 5, with no LLM; every conversation turn is stored as one fact. "With the model" uses the optional local embedding model.
+Run by us, once per configuration, on LongMemEval-S (470 answerable questions) and LoCoMo (1,536 answerable questions with evidence): the v0.5 word-index runs (`c43d090` / `fc5fec8`) and live `muse-ember-1.1` QA runs on the v0.5 contexts (`fc5fec8`) on 2026-12-17 (Linux, Python 3.13.5), and the local-model (`-e5`) and Claude QA runs on 2026-12-06 (Windows 11, Python 3.14.3). Retrieval measures whether the gold evidence sessions come back in the top 5, with no LLM; every conversation turn is stored as one fact. "With the model" uses the optional local embedding model.
 
 | Dataset | Retrieval | recall_any@5 | recall_all@5 |
 |---|---|---|---|
@@ -1078,16 +1078,16 @@ Run by us, once per configuration, on LongMemEval-S (470 answerable questions) a
 | LoCoMo | without the model (default) | 0.895 | 0.780 |
 | LoCoMo | with the model | 0.890 | 0.777 |
 
-Question answering: a model answers from the context that the retrieval without the model returned (v0.4.0 contexts for `muse-ember-1.1`), and a judge grades it against the gold answer (`muse-ember-1.1` answerer effort low / judge effort medium; `claude-haiku-5-5` answerer / `claude-sonnet-5-5` judge, effort medium on the 2026-12-06 baseline). Accuracy = correct answers over all answerable questions; "oracle" gives the same answerer the perfect evidence sessions, which is the ceiling.
+Question answering: a model answers from the context that the retrieval without the model returned (v0.5 contexts at `fc5fec8` for `muse-ember-1.1`), and a judge grades it against the gold answer (`muse-ember-1.1` answerer effort low / judge effort medium; `claude-haiku-5-5` answerer / `claude-sonnet-5-5` judge, effort medium on the 2026-12-06 baseline). Accuracy = correct answers over all answerable questions; "oracle" gives the same answerer the perfect evidence sessions, which is the ceiling.
 
 | Dataset | Best unit | Answerer | Ingatan | Oracle |
 |---|---|---|---|---|
-| LoCoMo | session | `muse-ember-1.1` | 86.0% | 90.9% |
+| LoCoMo | session | `muse-ember-1.1` | 85.9% | 90.9% |
 | LongMemEval-S | turn | `muse-ember-1.1` | 81.3% | 95.5% |
 | LoCoMo | session | `claude-haiku-5-5` | 81.2% | 88.1% |
 | LongMemEval-S | turn | `claude-haiku-5-5` | 78.5% | 94.9% |
 
-With no context at all, the answerer gets 0 of 329 answerable LoCoMo questions right. On the session unit, the default v0.5 word index now reaches `0.919 / 0.804` (`recall_any@5 / recall_all@5`) on LoCoMo (`~14.6 ms` p50) and `0.968 / 0.845` on LongMemEval-S; within the 24,000-char QA context budget, gold-session coverage improves on LongMemEval-S turn (`any` `98.7% -> 99.6%`, `all` `88.7% -> 91.3%`, `+2.6%`) and session (`all` `74.9% -> 78.7%`, `+3.8%`). Limits: self-run, one run per configuration; the harness stores raw turns or sessions with no keywords or entities, so this is the floor without curation; accuracy depends on the answering model, the judge and the lenient judge prompt; LoCoMo's answer key has known errors that were not corrected. All tables, the per-type rows, costs and how to recompute them are in [benchmarks/RESULTS.md](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/RESULTS.md), which also lists figures other projects publish, for orientation only (we did not rerun them).
+With no context at all, the answerer gets 0 of 329 answerable LoCoMo questions right. On the v0.5 contexts (`fc5fec8`), `muse-ember-1.1` reaches new highs on LongMemEval-S `multi-session` (59.5%, up from 57.0%) and `single-session-preference` (76.7%, up from 73.3%), and achieves 1,668/1,986 overall (84.0%) with 77.4% abstention (345/446) on LoCoMo. On the session unit, the default v0.5 word index now reaches `0.919 / 0.804` (`recall_any@5 / recall_all@5`) on LoCoMo (`~14.6 ms` p50) and `0.968 / 0.845` on LongMemEval-S; within the 24,000-char QA context budget, gold-session coverage reaches `98.7% / 89.1% / 94.7%` (`any / all / cov`, `+0.4%` on `all` and `+0.2%` on `cov` vs v0.4.0) on LongMemEval-S turn and `74.9% -> 78.7%` (`+3.8%` on `all`) on session. Limits: self-run, one run per configuration; the harness stores raw turns or sessions with no keywords or entities, so this is the floor without curation; accuracy depends on the answering model, the judge and the lenient judge prompt; LoCoMo's answer key has known errors that were not corrected. All tables, the per-type rows, costs and how to recompute them are in [benchmarks/RESULTS.md](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/RESULTS.md), which also lists figures other projects publish, for orientation only (we did not rerun them).
 
 ### Epistemic & agent-task benchmarks
 

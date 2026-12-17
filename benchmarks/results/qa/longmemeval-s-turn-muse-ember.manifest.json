@@ -8,7 +8,7 @@
   "context_mode": "ingatan",
   "contexts_file": {
     "name": "longmemeval-s-turn.jsonl",
-    "sha256": "851233239f4417903e390acd92a06933385ac2f22391db411896dbcbe13684f0"
+    "sha256": "7dda9c0c6fc1a6c94e786698637288715ab95a7e5681545d7271bb2daaf726be"
   },
   "max_context_chars": 24000,
   "answerer": {
@@ -38,13 +38,13 @@
   },
   "context_oversize_first_facts": 0,
   "tokens": {
-    "answerer_in": 2526068,
-    "answerer_out": 167795,
-    "judge_in": 248946,
-    "judge_out": 170214
+    "answerer_in": 2536426,
+    "answerer_out": 165349,
+    "judge_in": 248566,
+    "judge_out": 169499
   },
-  "ingatan_version": "0.3.0",
-  "git_commit": "2ec27a48d6260aac4b89478c6d0452eb716712a3",
-  "started": "2026-12-17T07:01:40Z",
-  "ended": "2026-12-17T07:05:22Z"
+  "ingatan_version": "0.4.0",
+  "git_commit": "fc5fec89e61c1939f53b19563d6df8110055b394",
+  "started": "2026-12-17T23:35:06Z",
+  "ended": "2026-12-17T23:38:56Z"
 }
