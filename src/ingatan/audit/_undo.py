@@ -29,6 +29,7 @@ Decisions:
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from typing import Any
 
@@ -500,11 +501,27 @@ def _undo_confirm(
     row = _fact(conn, entry.fact_id)
     changed = row["review_after"] != after.get("review_after")
     # A repeated `remember` also merged keywords and entities and may have pinned the fact
-    # (its entry holds them); a plain confirm changed none of them.
-    restore = [key for key in ("keywords", "entities", "pinned") if key in before]
+    # (its entry holds them); `apply_decay` logs `confidence` and `confirm` logs `evidence`.
+    restore = [
+        key for key in ("keywords", "entities", "pinned", "confidence", "evidence") if key in before
+    ]
     for key in restore:
-        current: Any = json.loads(row[key]) if key != "pinned" else bool(row[key])
-        changed = changed or current != after.get(key)
+        if key == "pinned":
+            changed = changed or bool(row[key]) != after.get(key)
+        elif key == "confidence":
+            expected_conf = after.get(key)
+            if (
+                isinstance(expected_conf, bool)
+                or not isinstance(expected_conf, (int, float))
+                or not math.isclose(
+                    float(row[key]), float(expected_conf), rel_tol=1e-9, abs_tol=1e-12
+                )
+            ):
+                changed = True
+        elif key == "evidence":
+            changed = changed or str(row[key]) != after.get(key)
+        else:
+            changed = changed or json.loads(row[key]) != after.get(key)
     if changed:
         raise ValidationError(
             f"Fact {row['id']} changed since the confirm, so it cannot be undone."
@@ -539,9 +556,14 @@ def _undo_confirm(
     }
     for key in restore:
         value: Any = before[key]
-        stored: Any = (
-            (1 if value else 0) if key == "pinned" else json.dumps(value, ensure_ascii=False)
-        )
+        if key == "pinned":
+            stored: Any = 1 if value else 0
+        elif key == "confidence":
+            stored = float(value)
+        elif key == "evidence":
+            stored = str(value)
+        else:
+            stored = json.dumps(value, ensure_ascii=False)
         conn.execute(f"UPDATE facts SET {key} = ? WHERE id = ?", (stored, row["id"]))
         undo_before[key] = after.get(key)
         undo_after[key] = value
