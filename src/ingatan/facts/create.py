@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
@@ -28,6 +29,7 @@ from ingatan.facts._util import (
     strip_controls,
 )
 from ingatan.facts._util import clean_text as _clean_text
+from ingatan.facts.entities_auto import auto_extract_entities
 from ingatan.facts.links import link_facts, pin_cap_message, pinned_in_tier
 from ingatan.redact import MARKER, is_poisoning
 from ingatan.redact.tags import strip_private
@@ -160,16 +162,23 @@ def create_fact(
     marks = ", ".join(f":{k}" for k in row)
     conn.execute(f"INSERT INTO facts ({names}) VALUES ({marks})", row)
     stored = conn.execute("SELECT * FROM facts WHERE id = ?", (fact_id,)).fetchone()
+    fact_seq = int(stored["seq"])
     # Index date mentions inside the fact text for date-aware recall (F8).
     ref_dt = timeutil.parse(valid_from)
     tz = timeutil.resolve_timezone(ctx.scope.timezone)
     date_spans = extract_fact_dates(safe_text, reference=ref_dt, tz=tz)
     if date_spans:
-        fact_seq = int(stored["seq"])
         conn.executemany(
             "INSERT INTO fact_dates (fact_seq, d_start, d_end) VALUES (?, ?, ?)",
             [(fact_seq, d_start, d_end) for d_start, d_end in date_spans],
         )
+    auto_entities = clean_list(fields.get("_auto_entities") or [])  # type: ignore[arg-type]
+    if auto_entities:
+        with contextlib.suppress(sqlite3.OperationalError):
+            conn.executemany(
+                "INSERT OR IGNORE INTO fact_entities (fact_seq, entity_norm) VALUES (?, ?)",
+                [(fact_seq, ent.casefold().strip()) for ent in auto_entities if ent.strip()],
+            )
     after = fact_dict(stored)
     after["conflicts_with"] = record_conflicts(ctx, fact_id, fields.get("similar") or [])
     inline_links: Sequence[tuple[str, str]] = fields.get("_inline_links") or ()
@@ -625,6 +634,7 @@ class _Prepared:
     mark_episode: bool
     basis: str = "stated"
     slot: str | None = None
+    auto_entities: tuple[str, ...] = ()
     redacted: bool = False  # cleaning replaced part of the text with the redaction marker
     had_private: bool = False  # balanced <private>...</private> blocks were stripped
 
@@ -803,6 +813,11 @@ def _prepare(
         derived_from=derived_from,
     )
     entity_list = clean_list([entities] if isinstance(entities, str) else entities)
+    auto_entities = (
+        tuple(clean_list(auto_extract_entities(clean_text)))
+        if entities is None and not entity_list
+        else ()
+    )
     keyword_list = clean_list([keywords] if isinstance(keywords, str) else keywords)
     if not keyword_list:
         keyword_list = clean_list(extract_auto_keywords(clean_text, entity_list))
@@ -848,6 +863,7 @@ def _prepare(
         mark_episode=mark_episode,
         basis=resolved_basis,
         slot=resolved_slot,
+        auto_entities=auto_entities,
         # More markers than the caller sent: cleaning added one (the text is never echoed).
         redacted=clean_text.count(MARKER) > strip_controls(stripped_text).count(MARKER),
         had_private=had_private,
@@ -1110,6 +1126,8 @@ def _save_direct(
                 )
         if prep.links:
             new_fact["_inline_links"] = prep.links
+        if prep.auto_entities:
+            new_fact["_auto_entities"] = list(prep.auto_entities)
         fact_id = create_fact(conn, ctx, new_fact)
         if new_vec:
             embed_store.store_fact_embedding(

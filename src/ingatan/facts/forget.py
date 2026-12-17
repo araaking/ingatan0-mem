@@ -98,6 +98,8 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
         _scrub_proposals(conn, fact_id, normalized, twin_agent)
         audit.scrub(conn, fact_id)
         conn.execute("DELETE FROM fact_dates WHERE fact_seq = ?", (int(row["seq"]),))
+        with contextlib.suppress(sqlite3.OperationalError):
+            conn.execute("DELETE FROM fact_entities WHERE fact_seq = ?", (int(row["seq"]),))
         conn.execute("DELETE FROM fact_feedback WHERE fact_id = ?", (fact_id,))
         conn.execute("DELETE FROM fact_embeddings WHERE fact_id = ?", (fact_id,))
         conn.execute("DELETE FROM embed_queue WHERE fact_id = ?", (fact_id,))

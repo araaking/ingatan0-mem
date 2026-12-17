@@ -40,6 +40,7 @@ from ingatan.search._cache import (
     clear_caches,
     drop_connection_caches,
     entity_counts,
+    entity_doc_freqs,
     is_valid_sql,
     open_conflict_ids,
 )
@@ -73,6 +74,7 @@ from ingatan.search.dates import (
     parse_query_date_window,
     parse_temporal_hints,
 )
+from ingatan.search.entity_graph import ENTITY_BRIDGE_WEIGHT, expand_bridge_entities
 from ingatan.search.feedback import feedback_for_fact, feedback_for_facts
 from ingatan.search.lexical import (
     _WORD,
@@ -214,6 +216,7 @@ __all__ = [
     "clear_caches",
     "drop_connection_caches",
     "entity_counts",
+    "entity_doc_freqs",
     "is_valid_sql",
     "open_conflict_ids",
     "recall",
@@ -810,6 +813,35 @@ def recall(
         match_tokens=_match(tokens),
         dropped=dropped,
     )
+
+    if pool:
+        seed_candidates = [
+            (fid, pool[fid], scores[fid])
+            for fid in sorted(pool, key=lambda i: (-round(scores[i], 12), i))
+        ]
+        bridge_scores, bridge_candidates = expand_bridge_entities(
+            ctx,
+            seed_candidates=seed_candidates,
+            query=query,
+            query_tokens={t.casefold() for t in tokens},
+            validity_sql=validity_sql,
+            time_param=time_param,
+            category=category,
+            between_window=between_window,
+            total_valid=total_valid,
+        )
+        if bridge_scores:
+            for fid, cand in bridge_candidates.items():
+                if fid not in pool:
+                    pool[fid] = cand
+                    scores.setdefault(fid, 0.0)
+            for fid, rank in _competition_ranks(bridge_scores).items():
+                if fid in pool:
+                    delta = ENTITY_BRIDGE_WEIGHT / (RRF_K + rank)
+                    scores[fid] += delta
+                    _record(
+                        fid, "entity_bridge", rank, bridge_scores[fid], ENTITY_BRIDGE_WEIGHT, delta
+                    )
 
     reference = timeutil.parse(time_param)
     (

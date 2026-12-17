@@ -1,0 +1,37 @@
+{
+  "id": "graph-03-entity-bridge-id",
+  "title": "Dua fakta terhubung entitas MidPay ditemukan bersama lewat query 2-lompatan (ID)",
+  "category": "graph",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "pembayaran",
+      "text": "Layanan pembayaran proyekku memakai gateway MidPay.",
+      "keywords": ["pembayaran", "layanan", "gateway"],
+      "entities": ["MidPay"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "remember",
+      "key": "pengelola",
+      "text": "Akun sandbox MidPay dikelola oleh Budi dengan batas Rp 5.000.000.",
+      "keywords": ["sandbox", "pengelola", "batas"],
+      "entities": ["MidPay", "Budi"],
+      "tier": "business",
+      "kind": "stable"
+    },
+    {
+      "op": "recall",
+      "query": "Siapa yang mengelola akun layanan pembayaran proyekku?",
+      "expect_top5": ["pembayaran", "pengelola"]
+    }
+  ]
+}
