@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ingatan import timeutil
+from ingatan.errors import ValidationError
 from ingatan.scope import Context
 
 __all__ = [
@@ -32,6 +33,9 @@ __all__ = [
 FEEDBACK_HALF_LIFE_DAYS = 30.0
 FEEDBACK_CLAMP = 3.0
 FEEDBACK_MIN_POSITIVE_SESSIONS = 2
+# A helpful rating decayed below this weight (~100 days / ~3.3 half-lives) no longer
+# counts as an active positive session toward the multi-session promotion threshold.
+FEEDBACK_MIN_SESSION_WEIGHT = 0.1
 # Two misleading ratings given close together reach it even though the older one has decayed a
 # little; one never does, and two misleading against one helpful do not.
 FEEDBACK_CHECK_FIRST = -1.5
@@ -55,22 +59,28 @@ def _compute_summary(rows: Sequence[sqlite3.Row], reference: datetime) -> Feedba
         return FeedbackSummary(0.0, 0, 0)
     raw = 0.0
     pos_sessions: set[str] = set()
+    valid_count = 0
     for row in rows:
-        ts = timeutil.parse(str(row["ts"]))
+        try:
+            ts = timeutil.parse(str(row["ts"]))
+        except ValidationError:
+            continue
+        valid_count += 1
         age_days = max(0.0, (reference - ts).total_seconds() / 86400.0)
         weight = 0.5 ** (age_days / FEEDBACK_HALF_LIFE_DAYS)
         outcome = str(row["outcome"])
         if outcome == "helpful":
             raw += weight
-            sess = str(row["session"] or "").strip()
-            # Ratings without an explicit session collapse to one per agent so one agent
-            # cannot promote a fact by rating it repeatedly without separate sessions.
-            key = f"s:{sess}" if sess else f"a:{row['agent']}"
-            pos_sessions.add(key)
+            if weight >= FEEDBACK_MIN_SESSION_WEIGHT:
+                sess = str(row["session"] or "").strip()
+                # Ratings without an explicit session collapse to one per agent so one agent
+                # cannot promote a fact by rating it repeatedly without separate sessions.
+                key = f"s:{sess}" if sess else f"a:{row['agent']}"
+                pos_sessions.add(key)
         elif outcome == "misleading":
             raw -= weight
     clamped = max(-FEEDBACK_CLAMP, min(FEEDBACK_CLAMP, raw))
-    return FeedbackSummary(clamped, len(pos_sessions), len(rows))
+    return FeedbackSummary(clamped, len(pos_sessions), valid_count)
 
 
 def feedback_for_facts(
