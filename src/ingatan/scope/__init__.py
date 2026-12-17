@@ -37,6 +37,7 @@ else:  # pragma: no cover - exercised on Python 3.10 only
 __all__ = [
     "CONFIG_NAME",
     "DEFAULT_EPISODE_SHARE",
+    "DEFAULT_HOOK_DEADLINE_MS",
     "DEFAULT_MAX_PINNED",
     "DEFAULT_TOKEN_BUDGET",
     "EMBED_PROVIDERS",
@@ -45,6 +46,8 @@ __all__ = [
     "LLM_PROVIDERS",
     "MAX_EMBED_THREADS",
     "MAX_EPISODE_SHARE",
+    "MAX_HOOK_DEADLINE_MS",
+    "MIN_HOOK_DEADLINE_MS",
     "NAME_PATTERN",
     "PROJECT_EMBED_PROVIDERS",
     "PROJECT_LLM_PROVIDERS",
@@ -74,6 +77,7 @@ __all__ = [
     "parse_env_timezone",
     "parse_episode_share",
     "parse_episodes_config",
+    "parse_hook_deadline_ms",
     "parse_llm",
     "parse_max_pinned",
     "parse_token_budget",
@@ -98,6 +102,9 @@ GLOBAL_NAME = "global"
 NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 DEFAULT_TOKEN_BUDGET = 1000
 DEFAULT_MAX_PINNED = 20
+DEFAULT_HOOK_DEADLINE_MS = 1800
+MIN_HOOK_DEADLINE_MS = 100
+MAX_HOOK_DEADLINE_MS = 10_000
 # `[brief] episode_share`: when facts fill the brief, the largest share of its budget given up
 # (least used facts first) so that one pending episode, cut short, is still shown. 0 never
 # gives up a fact for an episode.
@@ -205,6 +212,7 @@ class Scope:
     directives: bool = True
     episodes: EpisodesConfig = EpisodesConfig()
     sync_rules_file: bool = False
+    hook_deadline_ms: int = DEFAULT_HOOK_DEADLINE_MS
 
 
 def _warn(message: str) -> None:
@@ -377,6 +385,49 @@ def _parse_directives(
     if isinstance(proj_sec, dict) and "directives" in proj_sec:
         return parse_bool(proj_sec["directives"], label=f"[hooks] directives in {project_origin}")
     return True
+
+
+def parse_hook_deadline_ms(value: object, default: int = DEFAULT_HOOK_DEADLINE_MS) -> int:
+    """Parse a positive integer hook deadline in ms, clamped to [100, 10000].
+
+    Invalid, non-integer, empty, zero, or negative values return `default` (never minimum 100).
+    """
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return default
+        try:
+            parsed = int(cleaned)
+        except ValueError:
+            return default
+    else:
+        return default
+    if parsed <= 0:
+        return default
+    return max(MIN_HOOK_DEADLINE_MS, min(MAX_HOOK_DEADLINE_MS, parsed))
+
+
+def _parse_hook_deadline_ms(
+    source: Mapping[str, str],
+    project_cfg: Mapping[str, Any],
+    home_cfg: Mapping[str, Any],
+) -> int:
+    """Resolve `[hooks] deadline_ms` from env, project `.ingatan.toml`, or `<home>/config.toml`."""
+    base = DEFAULT_HOOK_DEADLINE_MS
+    home_sec = home_cfg.get("hooks")
+    if isinstance(home_sec, dict) and "deadline_ms" in home_sec:
+        base = parse_hook_deadline_ms(home_sec["deadline_ms"], default=base)
+    proj_sec = project_cfg.get("hooks")
+    if isinstance(proj_sec, dict) and "deadline_ms" in proj_sec:
+        base = parse_hook_deadline_ms(proj_sec["deadline_ms"], default=base)
+    raw_env = source.get("INGATAN_HOOK_DEADLINE_MS")
+    if raw_env is not None:
+        return parse_hook_deadline_ms(raw_env, default=base)
+    return base
 
 
 def parse_episodes_config(
@@ -1322,6 +1373,7 @@ def resolve_scope(
         sync_rules_file=_parse_sync_rules_file(
             source, config, project_origin, home_cfg, home_origin
         ),
+        hook_deadline_ms=_parse_hook_deadline_ms(source, config, home_cfg),
     )
 
 
@@ -1730,7 +1782,7 @@ class Context:
         self.close()
 
 
-def open_context(scope: Scope) -> Context:
+def open_context(scope: Scope, *, borrowed: bool = False) -> Context:
     """Open the business file and `global.db` under `scope.home`, creating them if needed."""
     business_name = validate_business(scope.business)
     validate_agent(scope.agent)
@@ -1738,9 +1790,13 @@ def open_context(scope: Scope) -> Context:
         scope.home.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             scope.home.chmod(0o700)
-    business = db.connect(db_path(scope.home, business_name), read_only=scope.read_only)
+    business = db.connect(
+        db_path(scope.home, business_name), read_only=scope.read_only, borrowed=borrowed
+    )
     try:
-        glob = db.connect(db_path(scope.home, GLOBAL_NAME), read_only=scope.read_only)
+        glob = db.connect(
+            db_path(scope.home, GLOBAL_NAME), read_only=scope.read_only, borrowed=borrowed
+        )
     except BaseException:
         business.close()
         raise

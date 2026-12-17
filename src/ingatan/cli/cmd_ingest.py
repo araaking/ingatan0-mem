@@ -139,6 +139,13 @@ def ingest(
             help="Import Markdown files from Claude Code's memory folder for the current project.",
         ),
     ] = False,
+    connector: Annotated[
+        str | None,
+        typer.Option(
+            "--connector",
+            help="Named local folder connector preset (github, notion, drive).",
+        ),
+    ] = None,
     force: Annotated[
         bool,
         typer.Option("--force", help="Read every file again, even one that has not changed."),
@@ -152,8 +159,21 @@ def ingest(
     changed files per path given; run it again to go on with the rest. Pass
     `--claude-memory` to import Claude Code's project memory files (64 KiB cap per file).
     """
+    from ingatan.ingest.connectors import KNOWN_CONNECTORS, ingest_connector
+
     target_paths = list(paths or [])
-    if not target_paths and not claude_memory:
+    connector_name: str | None = None
+    if connector is not None:
+        connector_name = connector.strip()
+        if connector_name not in KNOWN_CONNECTORS:
+            raise ValidationError(
+                f"Unknown connector '{connector}'. Use one of: {', '.join(KNOWN_CONNECTORS)}."
+            )
+        if claude_memory:
+            raise ValidationError("Cannot combine --connector with --claude-memory.")
+        if not target_paths:
+            raise ValidationError("Pass one or more paths when using --connector.")
+    elif not target_paths and not claude_memory:
         raise ValidationError("Pass one or more Markdown paths, or --claude-memory.")
     missing = [str(path) for path in target_paths if not path.exists()]
     if missing:
@@ -173,7 +193,10 @@ def ingest(
             not_read += report.not_read
             skipped.extend(report.skipped)
         for path in dict.fromkeys(target_paths):
-            report = ingest_store.ingest_path(ctx, path, force=force)
+            if connector_name is not None:
+                report = ingest_connector(ctx, connector_name, str(path), force=force)
+            else:
+                report = ingest_store.ingest_path(ctx, path, force=force)
             files += report.files
             created += report.created
             replaced += report.replaced
