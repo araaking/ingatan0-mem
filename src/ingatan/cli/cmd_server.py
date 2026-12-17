@@ -62,7 +62,7 @@ def serve(
             "--forwarded-allow-ips",
             help=(
                 "Trusted proxy IPs/CIDRs (or '*') for X-Forwarded-For with --http. "
-                "Default 127.0.0.1,::1."
+                "Disabled by default unless set."
             ),
         ),
     ] = None,
