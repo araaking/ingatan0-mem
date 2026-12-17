@@ -45,6 +45,11 @@ from ingatan.integrations._hooks import (
     normalize_hook_payload,
     read_transcript_assistant_delta,
 )
+from ingatan.integrations._shared import (
+    ERROR_LOG_MAX_BYTES,
+    ERROR_LOG_NAME,
+    append_capped_log,
+)
 from ingatan.redact import redact
 from ingatan.redact.tags import neutralize_context_tags, strip_blocks, wrap_context
 from ingatan.scope import (
@@ -63,8 +68,6 @@ if TYPE_CHECKING:
 
 __all__ = ["EVENTS", "HOOK_HARNESSES", "run"]
 
-ERROR_LOG_NAME = "capture-errors.log"
-ERROR_LOG_MAX_BYTES = 256 * 1024
 # Claude Code drops SessionStart additionalContext past ~10,000 chars without an error;
 # rebuild the brief with a smaller budget whenever the wrapped output exceeds this cap.
 HOOK_OUTPUT_MAX_CHARS = 9_000
@@ -127,34 +130,12 @@ def _read_payload() -> dict[str, Any]:
 
 def _append_capped_log(path: Path, line: str) -> None:
     """Append `line` to `path`, dropping the oldest complete lines past `ERROR_LOG_MAX_BYTES`."""
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(line)
-    with contextlib.suppress(OSError):
-        path.chmod(0o600)
-        if path.stat().st_size > ERROR_LOG_MAX_BYTES:
-            data = path.read_bytes()
-            tail = data[-ERROR_LOG_MAX_BYTES:]
-            nl = tail.find(b"\n")
-            if nl != -1 and len(data) > ERROR_LOG_MAX_BYTES:
-                tail = tail[nl + 1 :]
-            fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=".errlog-", suffix=".tmp")
-            try:
-                with os.fdopen(fd, "wb") as out:
-                    out.write(tail)
-                with contextlib.suppress(OSError):
-                    os.chmod(temp_name, 0o600)
-                os.replace(temp_name, path)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    os.unlink(temp_name)
+    append_capped_log(path, line, max_bytes=ERROR_LOG_MAX_BYTES)
 
 
 def _log_failure(home: Path | None, exc: BaseException, where: str) -> None:
     try:
         folder = home if home is not None else data_home()
-        folder.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            folder.chmod(0o700)
         message = redact(f"hook {where}: {type(exc).__name__}: {exc}")
         message = message.replace("\r", " ").replace("\n", " ")
         _append_capped_log(folder / ERROR_LOG_NAME, f"{timeutil.iso(timeutil.now())}\t{message}\n")
@@ -164,7 +145,6 @@ def _log_failure(home: Path | None, exc: BaseException, where: str) -> None:
 
 def _log_note(home: Path, message: str) -> None:
     try:
-        home.mkdir(parents=True, exist_ok=True)
         clean = redact(message).replace("\r", " ").replace("\n", " ")
         _append_capped_log(home / ERROR_LOG_NAME, f"{timeutil.iso(timeutil.now())}\t{clean}\n")
     except Exception:

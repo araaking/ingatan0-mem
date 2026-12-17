@@ -14,6 +14,11 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 const INGATAN_CMD = __INGATAN_CMD__;
 const BASE_ENV = __BASE_ENV__;
+const CONTEXT_TAG_RE = /<\\s*\\/?\\s*ingatan-context\\s*>/gi;
+
+function neutralizeContextTags(text: string): string {
+  return text.replace(CONTEXT_TAG_RE, "[ingatan-context]");
+}
 
 function childEnv(): NodeJS.ProcessEnv {
   return { ...process.env, ...BASE_ENV };
@@ -296,7 +301,8 @@ export default function (pi: any) {
       const brief = typeof parsed.brief === "string" ? parsed.brief.trim() : "";
       if (!brief) return undefined;
       const basePrompt = typeof event?.systemPrompt === "string" ? event.systemPrompt : "";
-      const block = `<ingatan-context>\\n${brief}\\n</ingatan-context>`;
+      const safeBrief = neutralizeContextTags(brief);
+      const block = `<ingatan-context>\\n${safeBrief}\\n</ingatan-context>`;
       return { systemPrompt: basePrompt ? `${basePrompt}\\n\\n${block}` : block };
     } catch {
       return undefined;

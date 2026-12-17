@@ -3,12 +3,10 @@ from __future__ import annotations
 import dataclasses
 import json
 import sqlite3
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
-from ingatan import audit, episodes, facts
-from ingatan import ingest as ingest_store
 from ingatan.cli._shared import (
     AgentOption,
     BusinessOption,
@@ -18,15 +16,9 @@ from ingatan.cli._shared import (
 )
 from ingatan.cli.render import log_line, one_line, render_diff, safe, shorten
 from ingatan.errors import ConfigError, IngatanError, NotFoundError, ValidationError
-from ingatan.facts._util import is_closed
-from ingatan.scope import (
-    Context,
-    Scope,
-    db_path,
-    find_fact,
-    open_context,
-    validate_business,
-)
+
+if TYPE_CHECKING:
+    from ingatan.scope import Context, Scope
 
 # ---- log, diff, undo -----------------------------------------------------------------
 
@@ -43,6 +35,8 @@ def log_command(
     business: BusinessOption = None,
 ) -> None:
     """List log entries, newest first."""
+    from ingatan import audit, facts
+
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         if pass_id is not None:
             found = audit.entries(ctx, pass_id=pass_id, limit=limit, newest_first=True)
@@ -70,6 +64,8 @@ def diff(
     business: BusinessOption = None,
 ) -> None:
     """Show the before and after of one log entry, field by field."""
+    from ingatan import audit
+
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         entry = audit.get(ctx, log_id)
         typer.echo(render_diff(audit.diff(ctx, log_id), entry))
@@ -91,6 +87,8 @@ def undo(
     business: BusinessOption = None,
 ) -> None:
     """Reverse one log entry or a whole consolidation pass (`--pass N`)."""
+    from ingatan import audit
+
     if pass_id is not None and log_id is not None:
         raise ValidationError("Pass either a log entry id or --pass N, not both.")
     if pass_id is None and log_id is None:
@@ -150,6 +148,9 @@ def retract(
     The fact is closed and kept with the reason; remembering the same statement again is
     refused. `ingatan undo` of the retract entry takes it back.
     """
+    from ingatan import facts
+    from ingatan.scope import find_fact
+
     with open_ctx(business=business, agent=agent) as ctx:
         found = find_fact(ctx, fact_id)
         if found is None:
@@ -171,6 +172,9 @@ def retract(
 
 def _open_dependents(ctx: Context, fact_id: str) -> tuple[str, ...]:
     """Visible open facts that were derived from `fact_id` (`derived_from` edges)."""
+    from ingatan.facts._util import is_closed
+    from ingatan.scope import find_fact
+
     found: list[str] = []
     for row in ctx.business.execute(
         "SELECT src_id FROM edges WHERE dst_id = ? AND relation = 'derived_from' ORDER BY id",
@@ -223,6 +227,10 @@ def forget(
     from in this business is deleted with it. When that episode is in another business, the
     command says so; `--also-episode-in BUSINESS` deletes it in the same run.
     """
+    from ingatan import episodes, facts
+    from ingatan import ingest as ingest_store
+    from ingatan.scope import find_fact
+
     note_id = ingest_store.parse_note_id(fact_id)
     episode_id = episodes.parse_episode_id(fact_id)
     if also_episode_in is not None and (note_id is not None or episode_id is not None):
@@ -326,6 +334,9 @@ def _forget_episode_elsewhere(
     elsewhere: tuple[int, str], other_scope: Scope | None, fact_text: str
 ) -> None:
     """What happens to the source episode of a forgotten fact that lies in another business."""
+    from ingatan import episodes
+    from ingatan.scope import open_context
+
     episode, origin = elsewhere
     if other_scope is None:
         typer.echo(
@@ -365,6 +376,8 @@ def _episode_elsewhere(ctx: Context, row: sqlite3.Row) -> tuple[int, str] | None
     origin: Any = source.get("episode_business")  # pyright: ignore[reportUnknownMemberType]
     if isinstance(episode, bool) or not isinstance(episode, int) or not isinstance(origin, str):
         return None
+    from ingatan.scope import validate_business
+
     try:
         origin = validate_business(origin)
     except ConfigError:
@@ -379,6 +392,8 @@ def _check_also_episode_in(
 
     Checked before anything is forgotten: a wrong name changes nothing.
     """
+    from ingatan.scope import db_path, validate_business
+
     target = validate_business(requested)
     if elsewhere is None:
         raise ValidationError(
@@ -398,6 +413,8 @@ def _check_also_episode_in(
 
 
 def _forget_episode(episode_id: int, *, yes: bool, agent: str | None, business: str | None) -> None:
+    from ingatan import episodes
+
     with open_ctx(business=business, agent=agent) as ctx:
         episode = episodes.find(ctx, episode_id)
         if episode is None:
@@ -417,6 +434,8 @@ def _forget_episode(episode_id: int, *, yes: bool, agent: str | None, business: 
 
 
 def _forget_note(note_id: int, *, yes: bool, agent: str | None, business: str | None) -> None:
+    from ingatan import ingest as ingest_store
+
     with open_ctx(business=business, agent=agent) as ctx:
         note = ingest_store.find_note(ctx, note_id)
         if note is None:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import typer
 
 from ingatan.cli._shared import AgentOption, BusinessOption, app, cli_command, open_ctx
-from ingatan.episodes.sleep import run_once
 
 
 @app.command("sleep")
@@ -15,6 +14,8 @@ def sleep_once(
     agent: AgentOption = None,
 ) -> None:
     """Run one bounded sleep cycle (lease-guarded). Prints the report."""
+    from ingatan.episodes.sleep import run_once
+
     ctx = open_ctx(business, agent)
     try:
         report = run_once(ctx)

@@ -6,11 +6,11 @@ import os
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from ingatan import __version__, timeutil
+from ingatan import __version__
 from ingatan.cli._shared import (
     BusinessOption,
     _import,
@@ -22,9 +22,11 @@ from ingatan.cli._shared import (
     require_database,
 )
 from ingatan.cli.render import safe
-from ingatan.db import backup as db_backup
 from ingatan.errors import ConfigError, NotFoundError, ValidationError
 from ingatan.scope import GLOBAL_NAME, HOME_CONFIG_NAME, data_home, db_path, validate_business
+
+if TYPE_CHECKING:
+    from ingatan.db import backup as db_backup
 
 __all__ = ["BACKUPS_DIR"]
 
@@ -88,6 +90,9 @@ def _business_names(home: Path) -> list[str]:
 
 def _write_backup(home: Path, names: list[str], folder: Path) -> list[str]:
     """Copy the databases of `names` plus `global.db` and the other files into `folder`."""
+    from ingatan import timeutil
+    from ingatan.db import backup as db_backup
+
     if folder.exists() and any(folder.iterdir()):
         raise ValidationError(f"{folder} is not empty. Choose a new folder.")
     _private_folder(folder)
@@ -164,21 +169,26 @@ def restore(
 
     What is replaced is backed up first, to backups/pre-restore-<time> in the data folder.
     """
+    from ingatan import timeutil
+    from ingatan.db import backup as db_backup
+
     manifest = db_backup.read_manifest(source)
     _check_manifest_names(manifest)
     for name in manifest.databases:
         db_backup.check_database(source / name)
     others = [name for name in manifest.other_files if with_config]
     home = data_home()
-    typer.echo(f"Backup of {manifest.created_at} (Ingatan {manifest.version or '?'}).")
+    typer.echo(safe(f"Backup of {manifest.created_at} (Ingatan {manifest.version or '?'})."))
     if manifest.unreadable:
         typer.echo(
-            f"  {', '.join(manifest.unreadable)}: raw copy of a damaged file. It cannot be "
-            "restored as it is, and is left out."
+            safe(
+                f"  {', '.join(manifest.unreadable)}: raw copy of a damaged file. It cannot be "
+                "restored as it is, and is left out."
+            )
         )
     for name in [*manifest.databases, *others]:
         state = "replaces the current file" if (home / name).exists() else "new"
-        typer.echo(f"  {name}: {state}")
+        typer.echo(safe(f"  {name}: {state}"))
     if not yes:
         if not is_interactive():
             raise ConfigError(
@@ -211,6 +221,8 @@ def restore(
         for name in existing:
             if not name.endswith(".db"):
                 shutil.copyfile(home / name, safety / name)
+                if os.name != "nt":
+                    (safety / name).chmod(0o600)
                 kept_others.append(name)
             elif db_backup.preserve_database(home / name, safety / name):
                 damaged.append(name)

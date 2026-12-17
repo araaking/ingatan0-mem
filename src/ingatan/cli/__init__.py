@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 
 from ingatan.cli.commands import app
 from ingatan.errors import IngatanError
-from ingatan.search.local import limit_math_threads
 
 __all__ = ["app", "main"]
+
+
+def _limit_math_threads() -> None:
+    """Keep NumPy's BLAS to one thread without eagerly importing `ingatan.search.local`."""
+    if "numpy" not in sys.modules:
+        os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 
 def _use_utf8() -> None:
@@ -27,7 +33,7 @@ def _use_utf8() -> None:
 
 def main() -> None:
     _use_utf8()
-    limit_math_threads()
+    _limit_math_threads()
     try:
         app(prog_name="ingatan")
     except IngatanError as exc:

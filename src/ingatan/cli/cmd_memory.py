@@ -10,12 +10,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
-from ingatan import brief as brief_store
-from ingatan import facts, search, timeutil
 from ingatan.cli._shared import (
     AgentOption,
     BusinessOption,
@@ -26,8 +24,10 @@ from ingatan.cli._shared import (
 )
 from ingatan.cli.render import one_line, safe, shorten
 from ingatan.errors import ValidationError
-from ingatan.facts._util import is_closed, loads_list
-from ingatan.scope import Context, find_fact
+
+if TYPE_CHECKING:
+    from ingatan import facts as _facts_mod
+    from ingatan.scope import Context
 
 __all__ = ["as_user"]
 
@@ -37,9 +37,11 @@ DEFAULT_CONFIRM_REASON = "Checked by the user: still true."
 def as_user(ctx: Context) -> Context:
     """The same files and caller, without the approval queue: the user approves nothing to
     themselves. Shares the open connections of `ctx`."""
+    from ingatan.scope import Context as _Context
+
     if not ctx.scope.require_approval:
         return ctx
-    return Context(dataclasses.replace(ctx.scope, require_approval=False), ctx.business, ctx.glob)
+    return _Context(dataclasses.replace(ctx.scope, require_approval=False), ctx.business, ctx.glob)
 
 
 # ---- remember / supersede / confirm ---------------------------------------------------
@@ -103,6 +105,8 @@ def remember(
     agent: AgentOption = None,
 ) -> None:
     """Save a fact (as the user by default, or respecting approval mode with `--as-agent`)."""
+    from ingatan import facts
+
     with open_ctx(business=business, agent=agent) as ctx:
         target_ctx = ctx if as_agent else as_user(ctx)
         result = facts.remember(
@@ -168,6 +172,8 @@ def supersede(
     agent: AgentOption = None,
 ) -> None:
     """Replace an outdated fact by a newer one."""
+    from ingatan import facts
+
     with open_ctx(business=business, agent=agent) as ctx:
         result = facts.supersede(ctx if as_agent else as_user(ctx), old, new)
     if json_out:
@@ -195,6 +201,8 @@ def confirm(
     agent: AgentOption = None,
 ) -> None:
     """Confirm that a fact is still true: its review date moves on, its doubt is cleared."""
+    from ingatan import facts
+
     with open_ctx(business=business, agent=agent) as ctx:
         result = facts.confirm(ctx if as_agent else as_user(ctx), fact_id, reason)
     if json_out:
@@ -225,12 +233,15 @@ def brief_command(
     agent: AgentOption = None,
 ) -> None:
     """Print the brief an agent gets at session start."""
+    from ingatan import brief as brief_store
+    from ingatan.scope import Context as _Context
+
     if budget is not None and budget < 1:
         raise ValidationError("--budget must be at least 1.")
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         view = ctx
         if budget is not None:
-            view = Context(
+            view = _Context(
                 dataclasses.replace(ctx.scope, token_budget=budget), ctx.business, ctx.glob
             )
         text = brief_store.build(view, offer_episodes=offer_episodes)
@@ -267,6 +278,7 @@ def history_command(
     agent: AgentOption = None,
 ) -> None:
     """Show the change history of one fact/proposal or everything stored about an entity."""
+    from ingatan import facts
     from ingatan.cli.render import log_line
 
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
@@ -301,6 +313,8 @@ def status(
     agent: AgentOption = None,
 ) -> None:
     """Count what memory holds for this business and agent."""
+    from ingatan import facts
+
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         report = facts.memory_status(ctx)
         bands = facts.usage_bands(ctx) if usage else None
@@ -344,6 +358,10 @@ REVIEW_MENU = (
 
 def _open_edge_targets(ctx: Context, fact_id: str) -> dict[str, list[str]]:
     """The facts `fact_id` points to (`related_to`, `part_of`, `derived_from`), still open."""
+    from ingatan import facts
+    from ingatan.facts._util import is_closed
+    from ingatan.scope import find_fact
+
     targets: dict[str, list[str]] = {}
     for relation in facts.RELATIONS:
         found: list[str] = []
@@ -358,8 +376,12 @@ def _open_edge_targets(ctx: Context, fact_id: str) -> dict[str, list[str]]:
     return targets
 
 
-def _review_one(ctx: Context, fact: facts.OverdueFact) -> bool:
+def _review_one(ctx: Context, fact: _facts_mod.OverdueFact) -> bool:
     """Ask about one fact and apply the answer. False when the user quits."""
+    from ingatan import facts
+    from ingatan.facts._util import loads_list
+    from ingatan.scope import find_fact
+
     while True:
         answer = str(typer.prompt("Answer", default="s", show_default=False)).strip().lower()
         if answer in ("q", "quit"):
@@ -377,19 +399,25 @@ def _review_one(ctx: Context, fact: facts.OverdueFact) -> bool:
                 typer.echo("  Nothing typed; left as it is.")
                 return True
             # What the replacement keeps from the fact it replaces: whom it is about, whether
-            # it is pinned, and how often it is to be checked again.
+            # it is pinned, its basis, and how often it is to be checked again.
             old = find_fact(ctx, fact.id)
             carried: dict[str, Any] = {}
+            was_pinned = False
             if old is not None:
                 row = old[1]
+                was_pinned = bool(row["pinned"])
+                row_keys = tuple(row.keys())
+                basis = str(row["basis"]) if "basis" in row_keys and row["basis"] else None
                 carried = {
                     "entities": loads_list(str(row["entities"])),
-                    "pinned": bool(row["pinned"]),
+                    "pinned": was_pinned,
                     "review_interval_days": row["review_interval_days"],
                     "kind": str(row["kind"]),
                     "slot": row["slot"],
                     "keywords": loads_list(str(row["keywords"])),
                 }
+                if basis is not None:
+                    carried["basis"] = basis
                 carried.update(_open_edge_targets(ctx, fact.id))
             saved = facts.remember(
                 ctx,
@@ -405,6 +433,16 @@ def _review_one(ctx: Context, fact: facts.OverdueFact) -> bool:
             if saved.fact_id != fact.id:
                 result = facts.supersede(ctx, fact.id, saved.fact_id)
                 typer.echo(f"  {one_line(result.message)}")
+                if was_pinned:
+                    new_found = find_fact(ctx, saved.fact_id)
+                    if new_found is not None and not bool(new_found[1]["pinned"]):
+                        try:
+                            facts.set_pinned(ctx, saved.fact_id, True)
+                        except ValidationError as exc:
+                            typer.echo(
+                                f"  Note: replacement {saved.fact_id} stayed unpinned: "
+                                f"{one_line(exc.message)}"
+                            )
             return True
         if answer in ("r", "retract"):
             reason = str(typer.prompt("  Why was it never true?", default="")).strip()
@@ -432,9 +470,11 @@ def review(
     agent: AgentOption = None,
 ) -> None:
     """Walk through facts past their review date (or `--cold`): confirm, update, retract or skip."""
+    from ingatan import facts
+
     if limit < 1:
         raise ValidationError("--limit must be at least 1.")
-    with open_ctx(business=business, agent=agent) as ctx:
+    with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         due = facts.cold_facts(ctx, limit=limit) if cold else facts.overdue_facts(ctx, limit=limit)
         if not due:
             typer.echo("No cold facts found." if cold else "No fact is past its review date.")
@@ -478,6 +518,8 @@ def gaps_command(
     agent: AgentOption = None,
 ) -> None:
     """List queries that returned nothing (opt-in `[stats] record_misses = true`), or clear them."""
+    from ingatan import facts
+
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         if clear:
             removed = facts.clear_gaps(ctx)
@@ -503,6 +545,8 @@ def slots_command(
     agent: AgentOption = None,
 ) -> None:
     """List slot keys that currently hold more than one open fact."""
+    from ingatan import search, timeutil
+
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         now = timeutil.iso(timeutil.now())
         grouped: dict[tuple[str, str], list[tuple[str, str]]] = {}
@@ -540,6 +584,8 @@ def rate_command(
     agent: AgentOption = None,
 ) -> None:
     """Rate a recalled fact as helpful or misleading (auditable and undoable)."""
+    from ingatan import facts
+
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         result = facts.rate(ctx, fact_id, outcome, reason=reason, session=session)
     typer.echo(one_line(result.message))

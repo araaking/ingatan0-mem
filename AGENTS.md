@@ -28,6 +28,7 @@ Modules may import **only** from modules earlier in this list (see [CONTRIBUTING
 timeutil -> errors -> db -> redact -> scope -> tokens -> audit -> search -> facts -> proposals -> episodes -> brief -> ingest -> extract -> mcp -> cli -> integrations
 ```
 
+- `timeutil` and `errors` sit together as zero-DB base utilities. Top-level helpers `reflect` (LLM-backed Q&A over recalled facts) and `studio` (read-only local web UI over `brief`) sit alongside `extract` (below `mcp`).
 - Keep `mcp/` and `cli/` thin — business logic belongs in `facts/`, `search/`, `brief/`, `proposals/`, and `scope/` so it is directly unit-testable.
 - When a lower module must touch rows owned by a higher module (e.g. `audit/_undo.py` or `facts/create.py` updating `episodes`), use plain SQL instead of upward imports.
 
