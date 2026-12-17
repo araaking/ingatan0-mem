@@ -348,7 +348,7 @@ def undo_pass(ctx: Context, pass_id: int) -> PassUndo:
             "ORDER BY ord DESC, id DESC",
             {"pass_id": int(pass_id), "pass_business": ctx.scope.business, **ctx.params},
         ).fetchall():
-            rows.append((int(r["ord"]), int(r["id"]), str(r["op"])))
+            rows.append((int(r["ord"] or 0), int(r["id"]), str(r["op"])))
     if not rows:
         raise NotFoundError(f"No log entries found for consolidation pass {pass_id}.")
     rows.sort(key=lambda row: (row[0], row[1]), reverse=True)

@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -41,6 +43,7 @@ __all__ = [
     "GLOBAL_NAME",
     "HOME_CONFIG_NAME",
     "LLM_PROVIDERS",
+    "MAX_EMBED_THREADS",
     "MAX_EPISODE_SHARE",
     "NAME_PATTERN",
     "PROJECT_EMBED_PROVIDERS",
@@ -68,10 +71,12 @@ __all__ = [
     "open_context_with_retry",
     "parse_bool",
     "parse_embeddings",
+    "parse_env_timezone",
     "parse_episode_share",
     "parse_episodes_config",
     "parse_llm",
     "parse_max_pinned",
+    "parse_token_budget",
     "resolve_allowed_businesses",
     "resolve_episode_share",
     "resolve_episodes_config",
@@ -98,6 +103,7 @@ DEFAULT_MAX_PINNED = 20
 # gives up a fact for an episode.
 DEFAULT_EPISODE_SHARE = 0.20
 MAX_EPISODE_SHARE = 0.5
+MAX_EMBED_THREADS = 64
 EMBED_PROVIDERS = ("none", "local", "ollama", "openai", "gemini")
 LLM_PROVIDERS = ("none", "ollama", "openai")
 # What a project `.ingatan.toml` may choose. Every other provider sends text to a server, so
@@ -297,7 +303,8 @@ def parse_bool(value: object, *, label: str) -> bool:
     raise ConfigError(f"{label} must be true or false (got {value!r}).")
 
 
-def _parse_budget(config: Mapping[str, Any], origin: str) -> int | None:
+def parse_token_budget(config: Mapping[str, Any], origin: str) -> int | None:
+    """`[brief] token_budget` of one config file, or None when unset."""
     brief_section = config.get("brief")
     if isinstance(brief_section, dict) and "token_budget" in brief_section:
         raw = brief_section["token_budget"]  # pyright: ignore[reportUnknownVariableType]
@@ -305,6 +312,9 @@ def _parse_budget(config: Mapping[str, Any], origin: str) -> int | None:
             raise ConfigError(f"[brief] token_budget in {origin} must be a positive integer.")
         return raw
     return None
+
+
+_parse_budget = parse_token_budget
 
 
 def _parse_inject_recall(
@@ -545,7 +555,7 @@ def parse_timezone(config: Mapping[str, Any], origin: str) -> str | None:
     return None
 
 
-def _env_timezone(source: Mapping[str, str]) -> str:
+def parse_env_timezone(source: Mapping[str, str]) -> str:
     """`INGATAN_TIMEZONE`, validated, or `""` when it is not set."""
     raw_env = (source.get("INGATAN_TIMEZONE") or "").strip()
     if raw_env:
@@ -554,6 +564,9 @@ def _env_timezone(source: Mapping[str, str]) -> str:
         except IngatanError as exc:
             raise ConfigError(f"INGATAN_TIMEZONE: {exc.message}") from exc
     return raw_env
+
+
+_env_timezone = parse_env_timezone
 
 
 def resolve_timezone_name(start: Path | None = None, env: Mapping[str, str] | None = None) -> str:
@@ -938,26 +951,39 @@ def parse_embeddings(
     if (
         isinstance(raw_timeout, bool)
         or not isinstance(raw_timeout, (int, float))
+        or not math.isfinite(raw_timeout)
         or raw_timeout <= 0
     ):
-        raise ConfigError("[embeddings] timeout must be a positive number.")
+        raise ConfigError("[embeddings] timeout must be a positive finite number.")
 
-    def pick_int(key: str, env_name: str, default: int, *, minimum: int) -> int:
+    def pick_int(
+        key: str,
+        env_name: str,
+        default: int,
+        *,
+        minimum: int,
+        maximum: int | None = None,
+    ) -> int:
         from_env = (source.get(env_name) or "").strip()
         raw_val: object = from_env if from_env else merged.get(key, default)
+        bound = (
+            f"an integer between {minimum} and {maximum}"
+            if maximum is not None
+            else f"an integer >= {minimum}"
+        )
         if isinstance(raw_val, bool):
-            raise ConfigError(f"[embeddings] {key} must be an integer >= {minimum}.")
+            raise ConfigError(f"[embeddings] {key} must be {bound}.")
         if isinstance(raw_val, str):
             try:
                 parsed = int(raw_val)
             except ValueError as exc:
-                raise ConfigError(f"[embeddings] {key} must be an integer >= {minimum}.") from exc
+                raise ConfigError(f"[embeddings] {key} must be {bound}.") from exc
         elif isinstance(raw_val, int):
             parsed = raw_val
         else:
-            raise ConfigError(f"[embeddings] {key} must be an integer >= {minimum}.")
-        if parsed < minimum:
-            raise ConfigError(f"[embeddings] {key} must be an integer >= {minimum}.")
+            raise ConfigError(f"[embeddings] {key} must be {bound}.")
+        if parsed < minimum or (maximum is not None and parsed > maximum):
+            raise ConfigError(f"[embeddings] {key} must be {bound}.")
         return parsed
 
     def pick_bool(key: str, env_name: str) -> bool:
@@ -980,7 +1006,9 @@ def parse_embeddings(
             raise ConfigError(f"[embeddings] {key} must be a cosine similarity between -1 and 1.")
         return float(raw_val)
 
-    threads = pick_int("threads", "INGATAN_EMBED_THREADS", 2, minimum=1)
+    threads = pick_int(
+        "threads", "INGATAN_EMBED_THREADS", 2, minimum=1, maximum=MAX_EMBED_THREADS
+    )
     idle_unload = pick_int("idle_unload_seconds", "INGATAN_EMBED_IDLE_UNLOAD", 300, minimum=0)
     model_dir = pick_trusted("model_dir", "INGATAN_MODEL_DIR")
     project_dir = proj_map.get("model_dir")
@@ -1067,8 +1095,13 @@ def parse_llm(
         home_origin=home_origin,
     )
     timeout = merged.get("timeout", 60.0)
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
-        raise ConfigError("[llm] timeout must be a positive number of seconds.")
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ConfigError("[llm] timeout must be a positive finite number of seconds.")
     api_base = validate_api_base(
         pick_trusted("api_base", "INGATAN_LLM_API_BASE"),
         section="llm",
@@ -1166,6 +1199,8 @@ def resolve_scope(
                 f"(in the project folder or a parent) or set the {env_name} environment variable."
             )
     assert business is not None and agent is not None
+    valid_business = validate_business(business)
+    valid_agent = validate_agent(agent)
 
     home_origin = str(home / HOME_CONFIG_NAME)
     project_origin = str(config_file) if config_file is not None else CONFIG_NAME
@@ -1175,8 +1210,8 @@ def resolve_scope(
             home,
             home_cfg,
             config_file,
-            business=business if business_from_project else None,
-            agent=agent if agent_from_project else None,
+            business=valid_business if business_from_project else None,
+            agent=valid_agent if agent_from_project else None,
             report=report_project_choice,
             read_only=read_only,
         )
@@ -1189,10 +1224,25 @@ def resolve_scope(
     require_approval = _parse_approval(source, config, project_origin, home_cfg, home_origin)
     origins = {"project_origin": project_origin, "home_origin": home_origin}
     embeddings = parse_embeddings(source, config, home_cfg, **origins)
+    cons_base = (
+        parse_consolidate(config, project_origin)
+        or parse_consolidate(home_cfg, home_origin)
+        or ConsolidateConfig()
+    )
+    raw_c = (source.get("INGATAN_CONSOLIDATE_ENABLED") or "").strip()
+    consolidate_cfg = (
+        ConsolidateConfig(
+            enabled=parse_bool(raw_c, label="INGATAN_CONSOLIDATE_ENABLED"),
+            min_new_facts=cons_base.min_new_facts,
+            min_hours=cons_base.min_hours,
+        )
+        if raw_c
+        else cons_base
+    )
 
     return Scope(
-        business=validate_business(business),
-        agent=validate_agent(agent),
+        business=valid_business,
+        agent=valid_agent,
         home=home,
         token_budget=budget,
         require_approval=require_approval,
@@ -1220,33 +1270,7 @@ def resolve_scope(
                 else bool(parse_feedback_enabled(home_cfg, home_origin))
             )
         ),
-        consolidate=(
-            (
-                ConsolidateConfig(
-                    enabled=parse_bool(raw_c, label="INGATAN_CONSOLIDATE_ENABLED"),
-                    min_new_facts=(
-                        (
-                            parse_consolidate(config, project_origin)
-                            or parse_consolidate(home_cfg, home_origin)
-                            or ConsolidateConfig()
-                        ).min_new_facts
-                    ),
-                    min_hours=(
-                        (
-                            parse_consolidate(config, project_origin)
-                            or parse_consolidate(home_cfg, home_origin)
-                            or ConsolidateConfig()
-                        ).min_hours
-                    ),
-                )
-            )
-            if (raw_c := (source.get("INGATAN_CONSOLIDATE_ENABLED") or "").strip())
-            else (
-                parse_consolidate(config, project_origin)
-                or parse_consolidate(home_cfg, home_origin)
-                or ConsolidateConfig()
-            )
-        ),
+        consolidate=consolidate_cfg,
         record_misses=(
             parse_bool(raw_rm, label="INGATAN_RECORD_MISSES")
             if (raw_rm := (source.get("INGATAN_RECORD_MISSES") or "").strip())
@@ -1264,11 +1288,58 @@ def resolve_scope(
 
 # Which business and agent each project file was seen to choose (see `_check_project_choice`).
 PROJECTS_FILE_NAME = "projects.json"
+_PROJECTS_LOCK_NAME = ".projects.lock"
 MAX_REMEMBERED_PROJECTS = 1000
+_PROJECTS_LOCK_GUARD = threading.Lock()
+_PROJECTS_LOCKS: dict[str, threading.Lock] = {}
 
 
 def _projects_file(home: Path) -> Path:
     return home / PROJECTS_FILE_NAME
+
+
+@contextlib.contextmanager
+def _projects_lock(home: Path) -> Iterator[None]:
+    """Serialize read-modify-write updates to `projects.json` across threads and processes."""
+    key = os.path.normcase(os.path.abspath(_projects_file(home)))
+    with _PROJECTS_LOCK_GUARD:
+        lock = _PROJECTS_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PROJECTS_LOCKS[key] = lock
+    lock.acquire()
+    fd: int | None = None
+    try:
+        if os.name == "posix":
+            import fcntl
+
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(home / _PROJECTS_LOCK_NAME, flags, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        elif sys.platform == "win32":
+            import msvcrt
+
+            fd = os.open(home / _PROJECTS_LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o600)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if fd is not None and os.name == "posix":
+                import fcntl
+
+                with contextlib.suppress(OSError):
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            elif fd is not None and sys.platform == "win32":
+                import msvcrt
+
+                with contextlib.suppress(OSError):
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        lock.release()
 
 
 def _load_projects(home: Path) -> dict[str, dict[str, str]]:
@@ -1295,27 +1366,36 @@ def remember_project_choice(
     """
     if not home.is_dir():
         return
-    projects = _load_projects(home)
     key = str(config_file.resolve())
     entry: dict[str, str] = {}
     if business:
         entry["business"] = business
     if agent:
         entry["agent"] = agent
-    projects.pop(key, None)
-    projects[key] = entry
-    while len(projects) > MAX_REMEMBERED_PROJECTS:
-        projects.pop(next(iter(projects)))
     target = _projects_file(home)
-    temp = target.with_name(f".{PROJECTS_FILE_NAME}.{os.getpid()}.tmp")
+    temp_name: str | None = None
     try:
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(projects, handle, ensure_ascii=False, indent=1)
-        os.replace(temp, target)
+        with _projects_lock(home):
+            projects = _load_projects(home)
+            projects.pop(key, None)
+            projects[key] = entry
+            while len(projects) > MAX_REMEMBERED_PROJECTS:
+                projects.pop(next(iter(projects)))
+            fd, temp_name = tempfile.mkstemp(
+                dir=home, prefix=f".{PROJECTS_FILE_NAME}.", suffix=".tmp"
+            )
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(projects, handle, ensure_ascii=False, indent=1)
+                handle.flush()
+                os.fsync(handle.fileno())
+            with contextlib.suppress(OSError):
+                os.chmod(temp_name, 0o600)
+            os.replace(temp_name, target)
+            temp_name = None
     except OSError:
-        with contextlib.suppress(OSError):
-            temp.unlink()
+        if temp_name is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name)
 
 
 def _check_project_choice(
@@ -1508,27 +1588,28 @@ def resolve_allowed_businesses(
                 agent = candidate.strip()
                 agent_from_project = candidate is config.get("agent")
                 break
+    if not agent:
+        raise ConfigError(
+            f'No agent name is set. Put `agent = "..."` in {CONFIG_NAME} '
+            "or set the INGATAN_AGENT environment variable."
+        )
+    valid_agent = validate_agent(agent)
     if agent_from_project and config_file is not None:
         _check_project_choice(
             home,
             home_cfg,
             config_file,
             business=None,
-            agent=agent,
+            agent=valid_agent,
             report=report_project_choice,
             read_only=_parse_read_only(source, config, project_origin, home_cfg, home_origin),
-        )
-    if not agent:
-        raise ConfigError(
-            f'No agent name is set. Put `agent = "..."` in {CONFIG_NAME} '
-            "or set the INGATAN_AGENT environment variable."
         )
 
     budget = _parse_budget(config, project_origin) or _parse_budget(home_cfg, home_origin)
     if budget is None:
         budget = DEFAULT_TOKEN_BUDGET
     require_approval = _parse_approval(source, config, project_origin, home_cfg, home_origin)
-    return businesses, validate_agent(agent), home, budget, require_approval
+    return businesses, valid_agent, home, budget, require_approval
 
 
 def visible_sql(*, is_global: bool, alias: str = "", owner_column: str = "agent") -> str:

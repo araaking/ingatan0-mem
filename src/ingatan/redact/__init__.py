@@ -124,6 +124,16 @@ _BASIC = re.compile(
     re.IGNORECASE,
 )
 
+# Other `Authorization:` schemes or raw tokens (`Authorization: Custom <secret>`,
+# `Authorization: <secret>`). Runs after `_BEARER` and `_BASIC` so those keep their
+# exact prefixes; ordinary prose like `Authorization: required` is left alone.
+_AUTH_HEADER = re.compile(
+    r"(\bauthorization[\"']?[ \t]*[:=][ \t]*[\"']?"
+    r"(?:(?!Bearer[ \t]|Basic[ \t])[A-Za-z][A-Za-z0-9._-]{0,31}[ \t]+)?)"
+    rf"(?:(?=[A-Za-z0-9._~+/=-]{{0,200}}\d){_TOKEN_CHARS}{{8,}}|{_TOKEN_CHARS}{{20,}})",
+    re.IGNORECASE,
+)
+
 # A password inside a URL: `postgres://user:password@host`, `redis://:password@host`.
 # The scheme, the user name and the host stay. The password stops at `/`, so a port
 # followed by a path (`http://host:8080/a@b`) is not mistaken for one. It runs to the last
@@ -162,10 +172,17 @@ _SHORT_KEYS = _OWN_WORD + r"(?:" + _SECRET_KODE + r"|pin|kunci|rahasia)"
 _KEY_WORDS = r"(?:" + _LONG_KEYS + r"|" + _SHORT_KEYS + r")"
 _SPACE_KEY_WORDS = r"(?:" + _LONG_SPACE_KEYS + r"|" + _SHORT_KEYS + r")"
 
-# The value of an assignment: a quoted string, or text up to the end of the line or to a
-# comma or semicolon followed by a space or a quote (as between JSON fields). A comma inside
-# a value (`password=abc,def1`) stays part of it.
-_VALUE = r"(?:\"[^\"\n]*\"|'[^'\n]*'|(?:[^\n,;]|[,;](?=[^\s,;\"']))+)"
+# The value of an assignment: a quoted string (supporting backslash-escaped quotes), or text
+# up to the end of the line or to a comma or semicolon followed by a space or a quote (as
+# between JSON fields). A comma inside a value (`password=abc,def1`) stays part of it.
+# Skip values starting with `[redacted]@` (already produced by `_URL_PASSWORD` when the URL
+# username contains a key word like `https://api_key:secret@host/v1`) so the host/path stay.
+_QUOTED_DQ = r"\"(?:[^\"\\\n]|\\[^\n])*\""
+_QUOTED_SQ = r"'(?:[^'\\\n]|\\[^\n])*'"
+_VALUE = (
+    r"(?!\[redacted\]@)"
+    r"(?:" + _QUOTED_DQ + r"|" + _QUOTED_SQ + r"|(?:[^\n,;]|[,;](?=[^\s,;\"']))+)"
+)
 
 # key (name stays) + separator + value (replaced). The match starts at the key word; what
 # comes before it in the same identifier is left as it is anyway. Starting there keeps the
@@ -200,18 +217,24 @@ _SHORT_ASSIGNMENT = re.compile(
 _ASSIGNMENT_WORDY = re.compile(
     r"(?P<key>" + _KEY_WORDS + r"(?:[ \t]+[\w.-]+){1,3})"
     r"(?P<sep>[\"']?[ \t]*[:=][ \t]*)"
-    r"(?P<value>(?=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\n,;]{0,256}?\d))(?=\S{4,})" + _VALUE + r")",
+    r"(?P<value>(?=(?:" + _QUOTED_DQ + r"|" + _QUOTED_SQ + r"|[^\n,;]{0,256}?\d))(?=\S{4,})"
+    + _VALUE
+    + r")",
     re.IGNORECASE,
 )
 
 # `key value` with no separator. Only when the value contains a digit, so
 # ordinary prose (`Token listrik habis`, `secret santa`, `Password manager`)
-# survives. `password hunter2` is caught directly; `pin ATM 123456` via the
-# optional middle word (`ATM`).
+# survives. `password hunter2` and `password "hunter2"` are caught directly;
+# `pin ATM 123456` via the optional middle word (`ATM`).
 _SPACE_ASSIGNMENT = re.compile(
     r"(?P<key>" + _SPACE_KEY_WORDS + r")"
     r"(?P<sep>[ \t]{1,3}(?:[^\s\"']+[ \t]+)?)"
-    r"(?P<value>(?=[^\s\"']*\d)[^\s\"']{4,})",
+    r"(?P<value>"
+    r"\"(?=(?:[^\"\\\n]|\\[^\n]){0,200}\d)(?:[^\"\\\n]|\\[^\n]){4,}\""
+    r"|'(?=(?:[^'\\\n]|\\[^\n]){0,200}\d)(?:[^'\\\n]|\\[^\n]){4,}'"
+    r"|(?=[^\s\"']{0,200}\d)[^\s\"']{4,}"
+    r")",
     re.IGNORECASE,
 )
 
@@ -230,6 +253,7 @@ def redact(text: str) -> str:
     text = _URL_PASSWORD.sub(_keep_prefix, text)
     text = _BEARER.sub(_keep_prefix, text)
     text = _BASIC.sub(_keep_prefix, text)
+    text = _AUTH_HEADER.sub(_keep_prefix, text)
     text = _COOKIE.sub(_keep_prefix, text)
     text = _ASSIGNMENT.sub(_keep_key, text)
     text = _SHORT_ASSIGNMENT.sub(_keep_key, text)

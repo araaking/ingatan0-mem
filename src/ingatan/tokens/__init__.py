@@ -37,13 +37,16 @@ from ingatan.scope import (
     parse_bool,
     parse_consolidate,
     parse_embeddings,
+    parse_env_timezone,
     parse_episode_share,
     parse_episodes_config,
     parse_feedback_enabled,
+    parse_llm,
     parse_max_pinned,
     parse_recall_token_budget,
     parse_record_misses,
     parse_timezone,
+    parse_token_budget,
     validate_agent,
     validate_business,
 )
@@ -339,6 +342,7 @@ class TokenStore:
 
     def __init__(self, home: Path) -> None:
         self.home = home
+        self._lock = threading.RLock()
         self._signature: tuple[int, int, int] | None = None
         self._loaded = False
         self._records: list[Token] = []
@@ -347,18 +351,19 @@ class TokenStore:
         self._home_cfg: dict[str, Any] = {}
 
     def _refresh_home_config(self) -> dict[str, Any]:
-        cfg_path = self.home / "config.toml"
-        try:
-            stat = cfg_path.stat()
-            sig: tuple[int, int, int] | None = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
-        except OSError:
-            sig = None
-        if self._cfg_loaded and sig == self._cfg_signature:
+        with self._lock:
+            cfg_path = self.home / "config.toml"
+            try:
+                stat = cfg_path.stat()
+                sig: tuple[int, int, int] | None = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            except OSError:
+                sig = None
+            if self._cfg_loaded and sig == self._cfg_signature:
+                return self._home_cfg
+            self._home_cfg = load_home_config(self.home) if sig is not None else {}
+            self._cfg_signature = sig
+            self._cfg_loaded = True
             return self._home_cfg
-        self._home_cfg = load_home_config(self.home) if sig is not None else {}
-        self._cfg_signature = sig
-        self._cfg_loaded = True
-        return self._home_cfg
 
     @property
     def signature(self) -> tuple[int, int, int] | None:
@@ -367,12 +372,14 @@ class TokenStore:
         A cheap change check: an HTTP app compares it between requests instead of
         re-reading the file on every call. Read-only; refresh happens in `_refresh`.
         """
-        return self._signature
+        with self._lock:
+            return self._signature
 
     def active_scopes(self) -> set[tuple[str, str]]:
         """Currently authorized `(business, agent)` pairs from `tokens.json`."""
-        self._refresh()
-        return {(r.business, r.agent) for r in self._records}
+        with self._lock:
+            self._refresh()
+            return {(r.business, r.agent) for r in self._records}
 
     def server_read_only(self) -> bool:
         """Server-wide read-only: `INGATAN_READ_ONLY`, else `[server] read_only` of the home config.
@@ -398,35 +405,38 @@ class TokenStore:
         `read_only` is the token's own flag combined with the server-wide setting
         (`server_read_only`), so it matches `Scope.read_only` of a looked-up token.
         """
-        self._refresh()
-        server_ro = self.server_read_only()
-        return {(r.business, r.agent, r.read_only or server_ro) for r in self._records}
+        with self._lock:
+            self._refresh()
+            server_ro = self.server_read_only()
+            return {(r.business, r.agent, r.read_only or server_ro) for r in self._records}
 
     def _refresh(self) -> None:
-        path = tokens_path(self.home)
-        try:
-            stat = path.stat()
-            signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
-        except OSError:
-            signature = None
-        if self._loaded and signature == self._signature:
-            return
-        try:
-            records = _read(path) if signature is not None else []
-        except _UnreadableError:
-            # A failed read says nothing about the file. Keep what the last good read gave
-            # (nothing on the first one) and do not store the signature, so the next
-            # request reads again instead of answering 401 until the file changes.
-            return
-        except ConfigError:
-            records = []  # an invalid file lets nobody in
-        self._records = records
-        self._signature = signature
-        self._loaded = True
+        with self._lock:
+            path = tokens_path(self.home)
+            try:
+                stat = path.stat()
+                signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            except OSError:
+                signature = None
+            if self._loaded and signature == self._signature:
+                return
+            try:
+                records = _read(path) if signature is not None else []
+            except _UnreadableError:
+                # A failed read says nothing about the file. Keep what the last good read gave
+                # (nothing on the first one) and do not store the signature, so the next
+                # request reads again instead of answering 401 until the file changes.
+                return
+            except ConfigError:
+                records = []  # an invalid file lets nobody in
+            self._records = records
+            self._signature = signature
+            self._loaded = True
 
     def count(self) -> int:
-        self._refresh()
-        return len(self._records)
+        with self._lock:
+            self._refresh()
+            return len(self._records)
 
     def lookup(self, raw: str) -> Scope | None:
         """The scope of a valid token, else None. Compares hashes in constant time.
@@ -435,10 +445,12 @@ class TokenStore:
         is not: that is the server's problem, not a wrong token, and saying "unauthorized"
         (and counting it as a failed attempt) would hide it from whoever runs the server.
         """
-        self._refresh()
+        with self._lock:
+            self._refresh()
+            records = list(self._records)
         digest = hash_token(raw)
         match: Token | None = None
-        for record in self._records:  # no early exit: the time does not depend on the match
+        for record in records:  # no early exit: the time does not depend on the match
             if hmac.compare_digest(record.hash, digest):
                 match = record
         if match is None:
@@ -450,12 +462,8 @@ class TokenStore:
             return None  # a hand-edited record with a bad name routes nowhere
         home_cfg = self._refresh_home_config()
         home_origin = str(self.home / "config.toml")
-        budget = DEFAULT_TOKEN_BUDGET
-        brief_section = home_cfg.get("brief")
-        if isinstance(brief_section, dict) and "token_budget" in brief_section:
-            raw_b = brief_section["token_budget"]  # pyright: ignore[reportUnknownVariableType]
-            if not isinstance(raw_b, bool) and isinstance(raw_b, int) and raw_b > 0:
-                budget = raw_b
+        parsed_budget = parse_token_budget(home_cfg, home_origin)
+        budget = DEFAULT_TOKEN_BUDGET if parsed_budget is None else parsed_budget
         raw_approval_env = (os.environ.get("INGATAN_REQUIRE_APPROVAL") or "").strip()
         if raw_approval_env:
             require_approval = parse_bool(raw_approval_env, label="INGATAN_REQUIRE_APPROVAL")
@@ -466,13 +474,34 @@ class TokenStore:
         else:
             require_approval = False
         embeddings = parse_embeddings(os.environ, {}, home_cfg, home_origin=home_origin)
+        llm = parse_llm(os.environ, {}, home_cfg, home_origin=home_origin)
         share = parse_episode_share(home_cfg, home_origin)
         max_pinned = parse_max_pinned(home_cfg, home_origin)
         recall_budget = parse_recall_token_budget(home_cfg, home_origin)
-        tz_name = parse_timezone(home_cfg, home_origin) or ""
-        fb_enabled = bool(parse_feedback_enabled(home_cfg, home_origin))
-        cons_cfg = parse_consolidate(home_cfg, home_origin) or ConsolidateConfig()
-        rec_misses = bool(parse_record_misses(home_cfg, home_origin))
+        tz_name = parse_env_timezone(os.environ) or parse_timezone(home_cfg, home_origin) or ""
+        raw_fb_env = (os.environ.get("INGATAN_FEEDBACK_ENABLED") or "").strip()
+        fb_enabled = (
+            parse_bool(raw_fb_env, label="INGATAN_FEEDBACK_ENABLED")
+            if raw_fb_env
+            else bool(parse_feedback_enabled(home_cfg, home_origin))
+        )
+        cons_base = parse_consolidate(home_cfg, home_origin) or ConsolidateConfig()
+        raw_cons_env = (os.environ.get("INGATAN_CONSOLIDATE_ENABLED") or "").strip()
+        cons_cfg = (
+            ConsolidateConfig(
+                enabled=parse_bool(raw_cons_env, label="INGATAN_CONSOLIDATE_ENABLED"),
+                min_new_facts=cons_base.min_new_facts,
+                min_hours=cons_base.min_hours,
+            )
+            if raw_cons_env
+            else cons_base
+        )
+        raw_misses_env = (os.environ.get("INGATAN_RECORD_MISSES") or "").strip()
+        rec_misses = (
+            parse_bool(raw_misses_env, label="INGATAN_RECORD_MISSES")
+            if raw_misses_env
+            else bool(parse_record_misses(home_cfg, home_origin))
+        )
         ep_cfg: EpisodesConfig = parse_episodes_config(
             os.environ, {}, home_origin, home_cfg, home_origin
         )
@@ -483,6 +512,7 @@ class TokenStore:
             token_budget=budget,
             require_approval=require_approval,
             embeddings=embeddings,
+            llm=llm,
             episode_share=DEFAULT_EPISODE_SHARE if share is None else share,
             read_only=match.read_only or self.server_read_only(),
             max_pinned=DEFAULT_MAX_PINNED if max_pinned is None else max_pinned,

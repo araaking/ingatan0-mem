@@ -148,5 +148,6 @@ def resolve_timezone(name: str = "") -> tzinfo:
 def local_day_bounds_utc(start_day: date, end_day: date, tz: tzinfo) -> tuple[str, str]:
     """Convert inclusive local calendar dates `[start_day, end_day]` into UTC ISO bounds."""
     start_dt = datetime.combine(start_day, time(0, 0, 0), tzinfo=tz)
-    end_dt = datetime.combine(end_day, time(23, 59, 59), tzinfo=tz)
+    # `fold=1` selects the later occurrence if `end_day` falls back across 23:00-23:59.
+    end_dt = datetime.combine(end_day, time(23, 59, 59), tzinfo=tz).replace(fold=1)
     return iso(start_dt), iso(end_dt)

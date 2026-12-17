@@ -166,7 +166,9 @@ def _later_entries(
         "OR json_extract(change, '$.after.proposal_id') IN (SELECT value FROM json_each(:ids)) "
         "OR json_extract(change, '$.after.closed.fact_id') IN (SELECT value FROM json_each(:ids)) "
         "OR EXISTS (SELECT 1 FROM json_each(change, '$.after.affects') "
-        "WHERE value IN (SELECT value FROM json_each(:ids)))"
+        "WHERE value IN (SELECT value FROM json_each(:ids))) "
+        "OR EXISTS (SELECT 1 FROM json_each(change, '$.after.links.created') "
+        "WHERE json_extract(value, '$[0]') IN (SELECT value FROM json_each(:ids)))"
     )
     found: list[tuple[int, str]] = []
     mine = conn.execute("SELECT ord FROM log WHERE id = ?", (log_id,)).fetchone()
