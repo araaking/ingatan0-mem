@@ -264,11 +264,19 @@ def _episode_readings(
     whole batch is rejected the next one is read, so a run of trivial turns does not use up
     the pass. A dry run marks nothing and looks at one batch only.
     """
+    if limit <= 0:
+        return [], 0
     readings: list[_Reading] = []
+    seen_ids: set[int] = set()
     skipped = 0
     while True:
         batch = episodes.pending(ctx, limit, max_failures=max_failures)
+        progressed = False
         for episode in batch:
+            if episode.id in seen_ids:
+                continue
+            seen_ids.add(episode.id)
+            progressed = True
             if not admit_all and not admission.admit(episode.user_text, episode.assistant_text):
                 skipped += 1
                 if not dry_run:
@@ -297,7 +305,9 @@ def _episode_readings(
                     mark_failed=failed,
                 )
             )
-        if readings or dry_run or len(batch) < limit or not batch:
+            if len(readings) >= limit:
+                return readings, skipped
+        if len(readings) >= limit or dry_run or len(batch) < limit or not progressed:
             return readings, skipped
 
 
@@ -335,8 +345,9 @@ def _note_readings(ctx: Context, limit: int, max_failures: int | None) -> list[_
                 )
 
         heading, full_text = str(row["heading"]), str(row["text"])
-        text = full_text[:MAX_NOTE_CHARS]
-        shown = redact(full_text[: MAX_NOTE_CHARS + _REDACT_MARGIN])[:MAX_NOTE_CHARS]
+        redacted_heading = redact(heading)
+        shown_body = redact(full_text[: MAX_NOTE_CHARS + _REDACT_MARGIN])[:MAX_NOTE_CHARS]
+        shown = shown_body
         if len(full_text) > MAX_NOTE_CHARS:
             shown += (
                 f"\n[The rest of this section was cut: {len(full_text) - MAX_NOTE_CHARS} "
@@ -347,9 +358,11 @@ def _note_readings(ctx: Context, limit: int, max_failures: int | None) -> list[_
                 # The file's name, not its path: the folders above it name the user's
                 # machine and often the user, and the model has no use for them.
                 message=prompt.document_message(
-                    PurePosixPath(str(row["path"])).name, redact(heading), shown
+                    PurePosixPath(str(row["path"])).name, redacted_heading, shown
                 ),
-                stated_text=f"{heading}\n{text}",
+                # Match `stated_text` to the exact redacted body shown to the model so
+                # redaction-length shifts never reject valid numbers from the visible slice.
+                stated_text=f"{redacted_heading}\n{shown_body}",
                 source={"document": str(row["path"])},
                 episode=None,
                 mark_read=mark,

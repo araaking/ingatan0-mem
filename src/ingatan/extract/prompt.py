@@ -54,21 +54,36 @@ CORRECTION_HINT = (
 )
 
 
+def _escape_fence(text: str) -> str:
+    """Neutralize `<<<` / `>>>` markers so untrusted content cannot escape its fence."""
+    return text.replace("<<<", "< < <").replace(">>>", "> > >")
+
+
+def _single_line(text: str) -> str:
+    return " ".join(_escape_fence(text).splitlines()).strip()
+
+
 def user_message(user_text: str, assistant_text: str, *, signal: str | None = None) -> str:
     """The exchange, fenced so that it cannot be mistaken for part of the request."""
     prefix = f"{CORRECTION_HINT}\n\n" if signal == "correction" else ""
+    safe_user = _escape_fence(user_text)
+    safe_assistant = _escape_fence(assistant_text)
     return (
         f"{prefix}THE USER SAID:\n<<<\n"
-        f"{user_text}\n"
+        f"{safe_user}\n"
         ">>>\n\nTHE ASSISTANT ANSWERED:\n<<<\n"
-        f"{assistant_text}\n"
+        f"{safe_assistant}\n"
         ">>>"
     )
 
 
 def document_message(path: str, heading: str, text: str) -> str:
     """One section of an ingested document, fenced the same way."""
-    return f"A SECTION OF THE DOCUMENT {path}\nHEADING: {heading}\n<<<\n{text}\n>>>"
+    return (
+        f"A SECTION OF THE DOCUMENT {_single_line(path)}\n"
+        f"HEADING: {_single_line(heading)}\n"
+        f"<<<\n{_escape_fence(text)}\n>>>"
+    )
 
 
 def known_block(known: list[tuple[str, str]]) -> str:
@@ -78,8 +93,11 @@ def known_block(known: list[tuple[str, str]]) -> str:
     """
     if not known:
         return ""
-    lines = "\n".join(f"- {fact_id}: {text}" for fact_id, text in known)
-    return f"\n\nFACTS ALREADY KNOWN (relate to them by id, do not repeat them):\n{lines}"
+    lines = "\n".join(f"- {fact_id}: {_escape_fence(text)}" for fact_id, text in known)
+    return (
+        "\n\nFACTS ALREADY KNOWN (relate to them by id, do not repeat them):\n"
+        f"<<<\n{lines}\n>>>"
+    )
 
 
 def _object(answer: str) -> dict[str, Any] | None:
