@@ -9,11 +9,13 @@ top of the prompt. Bounded to 180 lines / 20,000 bytes, written atomically
 
 from __future__ import annotations
 
+import contextlib
 import os
+import tempfile
 from pathlib import Path
 
 from ingatan.scope import Context
-from ingatan.search import is_valid_sql
+from ingatan.search import is_valid_sql, open_conflict_ids
 
 __all__ = ["MAX_BYTES", "MAX_LINES", "render_rules", "rules_path", "sync_rules_file"]
 
@@ -28,30 +30,41 @@ def rules_path(ctx: Context) -> Path:
 
 
 def render_rules(ctx: Context) -> str:
-    """Render stable rule/preference facts visible to `ctx`, bounded."""
+    """Render stable rule/preference facts visible to `ctx`, bounded.
+
+    Facts that are currently doubted (open conflict, pending proposal, or
+    changed sources) are left out so unverified rules are not promoted as
+    standing rules. Duplicate rule texts are deduplicated case-insensitively
+    (first wins).
+    """
     from ingatan import timeutil
 
     stamp = timeutil.iso(timeutil.now())
+    doubted = open_conflict_ids(ctx)
     lines: list[str] = [HEADER.rstrip()]
+    seen_texts: set[str] = set()
     for conn in ctx.connections():
         rows = conn.execute(
             f"SELECT * FROM facts WHERE {is_valid_sql()} "
             f"AND {ctx.visible_sql(conn)} "
             "AND category IN ('rule', 'preference') AND kind = 'stable' "
+            "AND pending_proposal IS NULL "
             "ORDER BY pinned DESC, use_count DESC, last_used DESC, valid_from DESC, seq DESC",
             {"now": stamp, **ctx.params},
         ).fetchall()
         for row in rows:
-            text = " ".join(row["text"].split())
-            lines.append(f"- [{row['id']}] {text}")
-    # Deduplicate identical rendered lines, first wins.
-    seen: set[str] = set()
-    uniq: list[str] = []
-    for line in lines:
-        if line not in seen:
-            seen.add(line)
-            uniq.append(line)
-    lines = uniq
+            fid = str(row["id"])
+            if fid in doubted:
+                continue
+            keys = row.keys()
+            if "sources_changed_at" in keys and row["sources_changed_at"] is not None:
+                continue
+            text = " ".join(str(row["text"]).split())
+            norm = text.casefold()
+            if norm in seen_texts:
+                continue
+            seen_texts.add(norm)
+            lines.append(f"- [{fid}] {text}")
     # Bound: whole lines only, never cut mid-line.
     out: list[str] = []
     total = 0
@@ -71,7 +84,18 @@ def sync_rules_file(ctx: Context) -> Path:
     path = rules_path(ctx)
     content = render_rules(ctx)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    with contextlib.suppress(OSError):
+        path.parent.chmod(0o700)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".AGENTS.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        with contextlib.suppress(OSError):
+            tmp_path.chmod(0o600)
+        os.replace(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
     return path

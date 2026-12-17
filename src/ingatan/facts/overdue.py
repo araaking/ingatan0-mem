@@ -12,6 +12,7 @@ Both only read, and only this business's file plus `global.db`.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 
 from ingatan import timeutil
 from ingatan.facts.review import open_pairs
@@ -82,26 +83,28 @@ def overdue_facts(ctx: Context, *, limit: int | None = None) -> list[OverdueFact
                     valid_from=str(row["valid_from"]),
                 )
             )
-        if misleading:
-            for fid in sorted(misleading - seen):
-                row = conn.execute(
-                    f"SELECT id, text, tier, category, review_after, valid_from FROM facts "
-                    f"WHERE id = :id AND {is_valid_sql()} AND pending_proposal IS NULL "
-                    f"AND {ctx.visible_sql(conn)}",
-                    {"id": fid, "now": now, **ctx.params},
-                ).fetchone()
-                if row is not None:
-                    seen.add(fid)
-                    found.append(
-                        OverdueFact(
-                            id=fid,
-                            text=str(row["text"]),
-                            tier=str(row["tier"]),
-                            category=str(row["category"]),
-                            review_after=str(row["review_after"] or row["valid_from"]),
-                            valid_from=str(row["valid_from"]),
-                        )
+        remaining = sorted(misleading - seen)
+        if remaining:
+            m_rows = conn.execute(
+                f"SELECT id, text, tier, category, review_after, valid_from FROM facts "
+                f"WHERE id IN (SELECT value FROM json_each(:ids)) "
+                f"AND {is_valid_sql()} AND pending_proposal IS NULL "
+                f"AND {ctx.visible_sql(conn)}",
+                {"ids": json.dumps(remaining), "now": now, **ctx.params},
+            ).fetchall()
+            for row in m_rows:
+                fid = str(row["id"])
+                seen.add(fid)
+                found.append(
+                    OverdueFact(
+                        id=fid,
+                        text=str(row["text"]),
+                        tier=str(row["tier"]),
+                        category=str(row["category"]),
+                        review_after=str(row["review_after"] or row["valid_from"]),
+                        valid_from=str(row["valid_from"]),
                     )
+                )
     found.sort(key=lambda fact: (fact.review_after, fact.id))
     return found if limit is None else found[:limit]
 

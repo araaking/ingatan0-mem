@@ -92,21 +92,25 @@ def fact_dict(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any]:
     return out
 
 
-def existing_fact_ids(ctx: Context, ids: Iterable[str]) -> list[str]:
+def existing_fact_ids(ctx: Context, ids: Iterable[str], *, open_only: bool = True) -> list[str]:
     """The ids that exist as facts in either file and that the caller may see.
 
     A fact the caller cannot see (another agent's private fact) behaves as missing: a pair
-    with it would put its id into log entries that every agent can read.
+    with it would put its id into log entries that every agent can read. With `open_only`
+    (the default), closed facts (superseded, expired, retracted) are skipped so conflict
+    pairs are never opened against facts that were closed concurrently.
     """
     found: list[str] = []
     for fact_id in dict.fromkeys(ids):
         for conn in ctx.connections():
             row = conn.execute(
-                f"SELECT 1 FROM facts WHERE id = :id AND {ctx.visible_sql(conn)}",
+                f"SELECT valid_to, superseded_by, retracted_at FROM facts "
+                f"WHERE id = :id AND {ctx.visible_sql(conn)}",
                 {"id": fact_id, **ctx.params},
             ).fetchone()
             if row is not None:
-                found.append(fact_id)
+                if not open_only or not is_closed(row):
+                    found.append(fact_id)
                 break
     return found
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import timedelta
+import json
 
 from ingatan import timeutil
 from ingatan.db import transaction
@@ -68,13 +69,6 @@ class GcReport:
     removed_conflicts: int = 0
 
 
-def _fact_exists(ctx: Context, fid: str) -> bool:
-    return any(
-        conn.execute("SELECT 1 FROM facts WHERE id = ?", (fid,)).fetchone() is not None
-        for conn in ctx.connections()
-    )
-
-
 def _orphan_counts(ctx: Context) -> tuple[int, int]:
     """`(orphan_edges, orphan_conflicts)` whose endpoints are gone from both files."""
     edge_ids = set()
@@ -104,17 +98,39 @@ def _is_closed(ctx: Context, fid: str) -> bool:
     return False
 
 
+def _closed_map(ctx: Context, ids: set[str]) -> dict[str, bool]:
+    """Map each existing fact id in `ids` to whether it is closed, in one query per file."""
+    if not ids:
+        return {}
+    wanted = json.dumps(sorted(ids))
+    closed_by_id: dict[str, bool] = {}
+    for conn in ctx.connections():
+        rows = conn.execute(
+            "SELECT id, valid_to, superseded_by, retracted_at FROM facts "
+            "WHERE id IN (SELECT value FROM json_each(:ids))",
+            {"ids": wanted},
+        ).fetchall()
+        for row in rows:
+            closed_by_id[str(row["id"])] = is_closed(row)
+    return closed_by_id
+
+
 def inspect_hygiene(ctx: Context) -> HygieneReport:
     """Read-only hygiene counts for the caller's business + `global.db`."""
     orphan_edges, orphan_conflicts = _orphan_counts(ctx)
-    stale = 0
-    for row in ctx.business.execute(
+    open_conflicts = ctx.business.execute(
         "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL"
-    ).fetchall():
+    ).fetchall()
+    conflict_ids = {
+        str(fid) for row in open_conflicts for fid in (row["fact_a"], row["fact_b"])
+    }
+    closed_by_id = _closed_map(ctx, conflict_ids)
+    stale = 0
+    for row in open_conflicts:
         a, b = str(row["fact_a"]), str(row["fact_b"])
-        if not (_fact_exists(ctx, a) and _fact_exists(ctx, b)):
+        if a not in closed_by_id or b not in closed_by_id:
             continue
-        if _is_closed(ctx, a) or _is_closed(ctx, b):
+        if closed_by_id[a] or closed_by_id[b]:
             stale += 1
     now = timeutil.iso(timeutil.now())
     overdue = 0
@@ -186,14 +202,28 @@ def collect_garbage(ctx: Context, *, dry_run: bool = True) -> GcReport:
             for conn in ctx.connections()
             for row in conn.execute("SELECT id FROM facts").fetchall()
         }
-        for row in ctx.business.execute("SELECT id, src_id, dst_id FROM edges").fetchall():
-            if str(row["src_id"]) not in fact_ids or str(row["dst_id"]) not in fact_ids:
-                ctx.business.execute("DELETE FROM edges WHERE id = ?", (row["id"],))
-                removed_edges += 1
-        for row in ctx.business.execute("SELECT id, fact_a, fact_b FROM conflicts").fetchall():
-            if str(row["fact_a"]) not in fact_ids or str(row["fact_b"]) not in fact_ids:
-                ctx.business.execute("DELETE FROM conflicts WHERE id = ?", (row["id"],))
-                removed_conflicts += 1
+        dead_edges = [
+            int(row["id"])
+            for row in ctx.business.execute("SELECT id, src_id, dst_id FROM edges").fetchall()
+            if str(row["src_id"]) not in fact_ids or str(row["dst_id"]) not in fact_ids
+        ]
+        if dead_edges:
+            cur = ctx.business.execute(
+                "DELETE FROM edges WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(dead_edges),),
+            )
+            removed_edges = cur.rowcount or len(dead_edges)
+        dead_conflicts = [
+            int(row["id"])
+            for row in ctx.business.execute("SELECT id, fact_a, fact_b FROM conflicts").fetchall()
+            if str(row["fact_a"]) not in fact_ids or str(row["fact_b"]) not in fact_ids
+        ]
+        if dead_conflicts:
+            cur = ctx.business.execute(
+                "DELETE FROM conflicts WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(dead_conflicts),),
+            )
+            removed_conflicts = cur.rowcount or len(dead_conflicts)
     if removed_edges or removed_conflicts:
         purge_freed_bytes(ctx.business, what="Orphan metadata")
     return GcReport(dry_run=False, removed_edges=removed_edges, removed_conflicts=removed_conflicts)

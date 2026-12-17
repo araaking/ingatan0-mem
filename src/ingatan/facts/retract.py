@@ -220,6 +220,7 @@ def _queue_retraction(
         audit.write(
             conn,
             agent=ctx.scope.agent,
+            **audit.pass_kwargs(ctx),
             op="propose",
             fact_id=proposal_id,
             tier=str(row["tier"]),

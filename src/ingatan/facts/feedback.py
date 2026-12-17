@@ -49,6 +49,15 @@ def rate(
     )
     ts = now_iso()
     with transaction(conn):
+        # Re-verify under the write lock so a concurrently forgotten fact cannot receive
+        # orphan `fact_feedback` rows or an audit entry after `forget` already ran.
+        live = conn.execute(
+            f"SELECT tier, agent FROM facts WHERE id = :id AND {ctx.visible_sql(conn)}",
+            {"id": fact_id, **ctx.params},
+        ).fetchone()
+        if live is None:
+            raise NotFoundError(f"No fact {fact_id}.")
+        row = live
         if norm_outcome == "misleading":
             # One session is one vote: "check first" needs misleading ratings from two
             # sessions, so an agent repeating it within one session (or, without a session

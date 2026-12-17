@@ -218,11 +218,23 @@ def fill_pending(
                     embedded += 1
                     if row["queued_check"] == 1:
                         opened += _late_conflicts(ctx, conn, row, vector)
+                    if row["queued_check"] is not None:
+                        with transaction(conn):
+                            conn.execute("DELETE FROM embed_queue WHERE fact_id = ?", (fact_id,))
                 else:
                     skip.add(fact_id)
-                if row["queued_check"] is not None:
-                    with transaction(conn):
-                        conn.execute("DELETE FROM embed_queue WHERE fact_id = ?", (fact_id,))
+                    # Only clear the queue entry if the fact is now gone or closed; a live
+                    # fact whose write failed stays queued for a retry.
+                    if row["queued_check"] is not None:
+                        with transaction(conn):
+                            still_live = conn.execute(
+                                f"SELECT 1 FROM facts f WHERE f.id = :id AND {is_valid_sql('f')}",
+                                {"id": fact_id, "now": now_iso()},
+                            ).fetchone()
+                            if still_live is None:
+                                conn.execute(
+                                    "DELETE FROM embed_queue WHERE fact_id = ?", (fact_id,)
+                                )
             if budget is not None:
                 budget -= len(rows)
     return FillReport(embedded, opened, errors)
@@ -277,6 +289,7 @@ class _Worker:
             with _lock:
                 ready = self.pending | {scope for scope, at in retry_at.items() if at <= now}
                 self.pending.clear()
+            batch_error = ""
             for scope in ready:
                 if self.stop.is_set():
                     return
@@ -291,15 +304,24 @@ class _Worker:
                     message = f"{type(exc).__name__}: {exc}"
                     failed = True
                 else:
-                    message = ""
                     failed = report.embedded == 0 and report.errors > 0
+                    if failed:
+                        provider_err = embed_store.last_embed_error()
+                        message = provider_err or (
+                            f"Embedding provider returned no vectors for {report.errors} fact(s)."
+                        )
+                    else:
+                        message = ""
                 if failed and tries.get(scope, 0) < MAX_RETRIES:
                     tries[scope] = tries.get(scope, 0) + 1
                     retry_at[scope] = time.monotonic() + RETRY_SECONDS
                 else:
                     tries.pop(scope, None)
+                if message:
+                    batch_error = message
+            if ready:
                 with _lock:
-                    _last_error = message
+                    _last_error = batch_error
 
 
 _lock = threading.Lock()
