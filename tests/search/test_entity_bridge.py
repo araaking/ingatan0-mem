@@ -12,7 +12,11 @@ from ingatan import db, facts, search, timeutil
 from ingatan.facts.entities_auto import MAX_AUTO_ENTITIES, auto_extract_entities
 from ingatan.scope import Context, Scope, open_context
 from ingatan.search._cache import entity_doc_freqs
-from ingatan.search.entity_graph import SUPER_HUB_MIN_DF
+from ingatan.search.entity_graph import (
+    BRIDGE_MAX_IN_POOL_TEXT_CHARS,
+    ENTITY_BRIDGE_WEIGHT,
+    SUPER_HUB_MIN_DF,
+)
 
 MakeContext = Callable[..., Context]
 
@@ -442,3 +446,95 @@ def test_small_store_universal_hub_never_bridges(ctx: Context) -> None:
 
     res = search.recall(ctx, "creme brulee di cafe", limit=5)
     assert [h.id for h in res.facts] == [menu]
+
+
+def test_auto_extract_filters_dialogue_boilerplate_and_hyphen_adjectives() -> None:
+    assert (
+        auto_extract_entities(
+            "Wow Joanna, this dairy-free and nerve-wracking cake from Last Friday was great! "
+            "Bye Joanna."
+        )
+        == []
+    )
+    assert (
+        auto_extract_entities(
+            "Good Morning! Thank You for the self-discovery, well-known, long-term, "
+            "part-time, and check-in notes."
+        )
+        == []
+    )
+
+    kept = auto_extract_entities(
+        "Team at CV Mitra Jaya and Pottery Guild reviewed SKU-B101 in sync_report.py via MidPay."
+    )
+    for expected in ("CV Mitra Jaya", "Pottery Guild", "SKU-B101", "sync_report.py", "MidPay"):
+        assert expected in kept
+
+
+def test_bridge_skips_long_in_pool_transcripts_but_discovers_zero_overlap_hop2(
+    ctx: Context,
+) -> None:
+    filler = " ".join(f"fillerword{i}" for i in range(200))
+    assert len(filler) > BRIDGE_MAX_IN_POOL_TEXT_CHARS
+
+    # Rank-1 seed sharing ProjectOrion (for zero-overlap hop-2) and SharedTag (with long_b).
+    seed_id = facts.remember(
+        ctx,
+        "Deployment pipeline release checklist verification guide.",
+        keywords=["deployment", "pipeline", "release", "checklist"],
+        entities=["ProjectOrion", "SharedTag"],
+        tier="business",
+        kind="stable",
+    ).fact_id
+    # Long fact A: matches all 4 query terms, does NOT share SharedTag.
+    long_a = facts.remember(
+        ctx,
+        f"Deployment pipeline release checklist audit archive. {filler}",
+        keywords=["deployment", "pipeline", "release", "checklist"],
+        entities=["OtherTag"],
+        tier="business",
+        kind="stable",
+        check_conflicts=False,
+    ).fact_id
+    # Long fact B (> 1200 chars): matches fewer query terms, shares SharedTag with seed.
+    long_b = facts.remember(
+        ctx,
+        f"Deployment notes from weekly sync. {filler}",
+        keywords=["deployment"],
+        entities=["SharedTag"],
+        tier="business",
+        kind="stable",
+        check_conflicts=False,
+    ).fact_id
+    # Zero-lexical-overlap 2-hop fact reachable only via ProjectOrion.
+    hop2_id = facts.remember(
+        ctx,
+        "Audit log retention runs every Sunday evening.",
+        keywords=["audit", "retention", "sunday"],
+        entities=["ProjectOrion"],
+        tier="business",
+        kind="stable",
+        check_conflicts=False,
+    ).fact_id
+    assert seed_id and long_a and long_b and hop2_id
+
+    res = search.recall(
+        ctx,
+        "deployment pipeline release checklist",
+        limit=10,
+        explain=True,
+        touch=False,
+    )
+    ids = [h.id for h in res.facts]
+    assert seed_id in ids
+    assert long_a in ids
+    assert long_b in ids
+    assert hop2_id in ids
+
+    # Long already-in-pool fact B is NOT boosted by entity_bridge and stays behind long_a.
+    assert ids.index(long_a) < ids.index(long_b)
+    assert "entity_bridge" not in res.explanations[long_b].signals
+
+    # Zero-overlap 2-hop fact STILL gets full ENTITY_BRIDGE_WEIGHT discovery.
+    bridge_sig = res.explanations[hop2_id].signals["entity_bridge"]
+    assert bridge_sig.weight == ENTITY_BRIDGE_WEIGHT

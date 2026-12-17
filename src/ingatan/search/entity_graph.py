@@ -10,7 +10,6 @@ from typing import Any
 
 from ingatan.scope import Context
 from ingatan.search._cache import (
-    GENERIC_ENTITY_FREQ_RATIO,
     GENERIC_ENTITY_MIN_FACTS,
     _valid_fact_count,
     entity_doc_freqs,
@@ -21,7 +20,12 @@ from ingatan.search.lexical import _IN_WINDOW_SQL, _WORD, _Candidate, _fold
 from ingatan.search.stopwords import STOPWORDS
 
 __all__ = [
+    "BRIDGE_MAX_DF",
+    "BRIDGE_MAX_DF_RATIO",
+    "BRIDGE_MAX_IN_POOL_TEXT_CHARS",
+    "BRIDGE_SEED_SCORE_FLOOR",
     "BRIDGE_SEED_TOP_K",
+    "ENTITY_BRIDGE_IN_POOL_WEIGHT",
     "ENTITY_BRIDGE_WEIGHT",
     "HUB_PENALTY_C",
     "MAX_BRIDGE_ENTITIES",
@@ -30,12 +34,17 @@ __all__ = [
     "expand_bridge_entities",
 ]
 
-BRIDGE_SEED_TOP_K = 6
+BRIDGE_SEED_TOP_K = 3
+BRIDGE_SEED_SCORE_FLOOR = 0.55
 MAX_BRIDGE_ENTITIES = 12
 PER_ENTITY_FANOUT_CAP = 64
 SUPER_HUB_MIN_DF = 50
+BRIDGE_MAX_DF = 20
+BRIDGE_MAX_DF_RATIO = 0.20
 HUB_PENALTY_C = 0.002
 ENTITY_BRIDGE_WEIGHT = 0.65
+ENTITY_BRIDGE_IN_POOL_WEIGHT = 0.08
+BRIDGE_MAX_IN_POOL_TEXT_CHARS = 1200
 
 
 def _entity_mentioned_in_query(
@@ -44,7 +53,9 @@ def _entity_mentioned_in_query(
     ent_folded = _fold(entity_norm)
     if not ent_folded:
         return True
-    if re.search(rf"(?<!\w){re.escape(ent_folded)}(?!\w)", query_folded):
+    if ent_folded in query_folded and re.search(
+        rf"(?<!\w){re.escape(ent_folded)}(?!\w)", query_folded
+    ):
         return True
     ent_tokens = [t for t in _WORD.findall(ent_folded) if t not in STOPWORDS]
     return bool(ent_tokens) and all(t in folded_query_tokens for t in ent_tokens)
@@ -133,7 +144,15 @@ def expand_bridge_entities(
     if not seed_candidates:
         return {}, {}
 
-    seeds = list(seed_candidates[:BRIDGE_SEED_TOP_K])
+    raw_seeds = list(seed_candidates[:BRIDGE_SEED_TOP_K])
+    top_seed_score = max((score for _fid, _cand, score in raw_seeds), default=0.0)
+    if top_seed_score > 0.0:
+        floor = BRIDGE_SEED_SCORE_FLOOR * top_seed_score
+        seeds = [(fid, cand, score) for fid, cand, score in raw_seeds if score >= floor]
+    else:
+        seeds = raw_seeds
+    if not seeds:
+        return {}, {}
     seed_ids = {fid for fid, _cand, _score in seeds}
 
     seed_weight_by_entity = _seed_entities(seeds)
@@ -171,10 +190,12 @@ def expand_bridge_entities(
             continue
         if (
             df >= SUPER_HUB_MIN_DF
+            or df >= BRIDGE_MAX_DF
             or (effective_total >= 3 and df >= effective_total)
             or (
-                effective_total >= GENERIC_ENTITY_MIN_FACTS
-                and df >= effective_total * GENERIC_ENTITY_FREQ_RATIO
+                df > 3
+                and effective_total >= GENERIC_ENTITY_MIN_FACTS
+                and df >= effective_total * BRIDGE_MAX_DF_RATIO
             )
         ):
             continue

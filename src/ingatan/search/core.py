@@ -76,7 +76,12 @@ from ingatan.search.dates import (
     parse_query_date_window,
     parse_temporal_hints,
 )
-from ingatan.search.entity_graph import ENTITY_BRIDGE_WEIGHT, expand_bridge_entities
+from ingatan.search.entity_graph import (
+    BRIDGE_MAX_IN_POOL_TEXT_CHARS,
+    ENTITY_BRIDGE_IN_POOL_WEIGHT,
+    ENTITY_BRIDGE_WEIGHT,
+    expand_bridge_entities,
+)
 from ingatan.search.feedback import feedback_for_fact, feedback_for_facts
 from ingatan.search.lexical import (
     _WORD,
@@ -848,17 +853,25 @@ def recall(
             total_valid=total_valid,
         )
         if bridge_scores:
+            already_in_pool = set(pool)
             for fid, cand in bridge_candidates.items():
                 if fid not in pool:
                     pool[fid] = cand
                     scores.setdefault(fid, 0.0)
             for fid, rank in _competition_ranks(bridge_scores).items():
-                if fid in pool:
-                    delta = ENTITY_BRIDGE_WEIGHT / (RRF_K + rank)
-                    scores[fid] += delta
-                    _record(
-                        fid, "entity_bridge", rank, bridge_scores[fid], ENTITY_BRIDGE_WEIGHT, delta
-                    )
+                if fid not in pool:
+                    continue
+                if fid not in already_in_pool:
+                    weight = ENTITY_BRIDGE_WEIGHT
+                elif len(str(pool[fid].row["text"])) <= BRIDGE_MAX_IN_POOL_TEXT_CHARS:
+                    weight = ENTITY_BRIDGE_IN_POOL_WEIGHT
+                else:
+                    weight = 0.0
+                if weight <= 0.0:
+                    continue
+                delta = weight / (RRF_K + rank)
+                scores[fid] += delta
+                _record(fid, "entity_bridge", rank, bridge_scores[fid], weight, delta)
 
     reference = timeutil.parse(time_param)
     (
