@@ -14,7 +14,7 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 <a href="https://pypi.org/project/ingatan/"><img src="https://img.shields.io/pypi/v/ingatan" alt="PyPI version"></a>
 <img src="https://img.shields.io/badge/status-early%20release-b45309" alt="Status: early release">
 <a href="https://github.com/araaking/ingatan0-mem/actions/workflows/ci.yml"><img src="https://github.com/araaking/ingatan0-mem/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-<img src="https://img.shields.io/badge/version-0.3.0-0f766e" alt="Version 0.3.0">
+<img src="https://img.shields.io/badge/version-0.4.0-0f766e" alt="Version 0.4.0">
 <img src="https://img.shields.io/badge/python-3.10%2B-3776ab" alt="Python 3.10 or newer">
 <img src="https://img.shields.io/badge/storage-SQLite%20FTS5-0f766e" alt="Storage: SQLite FTS5">
 <img src="https://img.shields.io/badge/protocol-MCP%20stdio-0f766e" alt="Protocol: MCP over stdio">
@@ -26,8 +26,8 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 </div>
 
 > [!WARNING]
-> **Early release (0.3.0).** Core MCP stdio usage has been exercised in real sessions. The Claude Code hooks were exercised in real headless sessions on 0.1.1, and the `SessionStart` brief runs in real interactive sessions on 0.3.0 builds; the other hook changes since then (chat directives, the Stop hook fix) and the setup for the other harnesses are covered by tests so far; the Hermes memory-provider plugin and HTTP behind a reverse proxy or private network are not yet verified end to end (`scripts/smoke_http.py` runs 7 checks against a real `ingatan serve --http` process on a loopback socket). Read [Status](#en-status) before you rely on it.<br>
-> **Rilis awal (0.3.0).** Pemakaian inti MCP stdio sudah dijalankan di sesi nyata. Hook Claude Code dijalankan di sesi headless nyata pada 0.1.1, dan brief `SessionStart` berjalan di sesi interaktif nyata pada build 0.3.0; perubahan hook lain sejak itu (chat directive, perbaikan hook Stop) dan setup untuk harness lain sejauh ini baru tercakup oleh tes. Plugin memory-provider Hermes dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (`scripts/smoke_http.py` menjalankan 7 pemeriksaan terhadap proses `ingatan serve --http` yang nyata di socket loopback). Baca [Status](#id-status) sebelum mengandalkannya.
+> **Early release (0.4.0).** Core MCP stdio usage has been exercised in real sessions. The Claude Code hooks were exercised in real headless sessions on 0.1.1, and the `SessionStart` brief runs in real interactive sessions on 0.3.0 builds; the other hook changes since then (chat directives, the Stop hook fix) and the setup for the other harnesses are covered by tests so far; the Hermes memory-provider plugin and HTTP behind a reverse proxy or private network are not yet verified end to end (`scripts/smoke_http.py` runs 7 checks against a real `ingatan serve --http` process on a loopback socket). Read [Status](#en-status) before you rely on it.<br>
+> **Rilis awal (0.4.0).** Pemakaian inti MCP stdio sudah dijalankan di sesi nyata. Hook Claude Code dijalankan di sesi headless nyata pada 0.1.1, dan brief `SessionStart` berjalan di sesi interaktif nyata pada build 0.3.0; perubahan hook lain sejak itu (chat directive, perbaikan hook Stop) dan setup untuk harness lain sejauh ini baru tercakup oleh tes. Plugin memory-provider Hermes dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (`scripts/smoke_http.py` menjalankan 7 pemeriksaan terhadap proses `ingatan serve --http` yang nyata di socket loopback). Baca [Status](#id-status) sebelum mengandalkannya.
 
 ## Architecture · Arsitektur
 
@@ -413,14 +413,14 @@ Eval terkini berisi 90 skenario berbahasa Indonesia (83 berbasis pola + 7 skenar
 | Token per brief | rata-rata 84, maksimum 256 dari 24 brief | rata-rata 83, maksimum 256 dari 24 brief | sekitar 1.000 |
 | Token per recall | rata-rata 41 dari 123 recall | rata-rata 44 dari 113 recall | dilaporkan |
 
-Pemeriksaan kode, dijalankan 2026-12-10 di Windows 11 dengan Python 3.14 (perintahnya ada di [Pengembangan](#id-pengembangan); run penuh memakai `--basetemp` di luar konfigurasi `.ingatan.toml` di profil user host):
+Pemeriksaan kode, dijalankan 2026-12-17 di Linux dengan Python 3.13 (perintahnya ada di [Pengembangan](#id-pengembangan)):
 
 | Pemeriksaan | Hasil |
 |---|---|
-| Test (`pytest`) | 2.979 lulus, 21 dilewati (5 butuh model embedding lokal; 16 adalah pemeriksaan khusus POSIX seperti mode berkas, symlink, FIFO, dan kunci berkas); 1 tes yang membuat symlink gagal di Windows tanpa hak membuat symlink |
-| Lint dan format (`ruff check`, `ruff format --check`) | bersih (376 berkas terformat) |
+| Test (`pytest`) | 3.160 lulus, 5 dilewati (butuh model embedding lokal `INGATAN_TEST_MODEL_DIR`), 0 gagal |
+| Lint dan format (`ruff check`, `ruff format --check`) | bersih (415 berkas terformat) |
 | Type check (`pyright`) | 0 error, 0 peringatan |
-| Eval (`python -m evals`, 2026-12-17) | 87 lulus, 2 xfail, 1 dilewati, 0 gagal dari 90 skenario; 0 percobaan jaringan |
+| Eval (`python -m evals`) | 87 lulus, 2 xfail, 1 dilewati, 0 gagal dari 90 skenario; 0 percobaan jaringan |
 | Eval dengan model lokal (`--embeddings local`, baseline 2026-12-06) | 77 lulus, 2 xfail, 0 dilewati, 0 gagal dari 79 skenario; 0 percobaan jaringan |
 
 <picture>
@@ -478,23 +478,25 @@ Kecepatan di laptop yang sama, `scripts/bench_scale.py` (korpus sintetis 60 kata
 
 ### Benchmark publik
 
-Dijalankan sendiri pada 2026-12-06, satu kali, di satu mesin (Windows 11, Python 3.14.3), pada LongMemEval-S (470 pertanyaan yang bisa dijawab) dan LoCoMo (1.536 pertanyaan yang bisa dijawab dan punya bukti). Retrieval mengukur apakah sesi bukti masuk 5 teratas, tanpa LLM; tiap giliran percakapan disimpan sebagai satu fakta. "Dengan model" memakai model embedding lokal opsional.
+Dijalankan sendiri, satu kali per konfigurasi, pada LongMemEval-S (470 pertanyaan yang bisa dijawab) dan LoCoMo (1.536 pertanyaan yang bisa dijawab dan punya bukti): run indeks kata terbaru dan QA `muse-ember-1.1` pada 2026-12-17 (Linux, Python 3.13.5), sedangkan run model lokal (`-e5`) dan QA Claude pada 2026-12-06 (Windows 11, Python 3.14.3). Retrieval mengukur apakah sesi bukti masuk 5 teratas, tanpa LLM; tiap giliran percakapan disimpan sebagai satu fakta. "Dengan model" memakai model embedding lokal opsional.
 
 | Dataset | Retrieval | recall_any@5 | recall_all@5 |
 |---|---|---|---|
-| LongMemEval-S | tanpa model (bawaan) | 0,953 | 0,830 |
+| LongMemEval-S | tanpa model (bawaan) | 0,962 | 0,832 |
 | LongMemEval-S | dengan model | 0,981 | 0,874 |
-| LoCoMo | tanpa model (bawaan) | 0,876 | 0,765 |
+| LoCoMo | tanpa model (bawaan) | 0,895 | 0,781 |
 | LoCoMo | dengan model | 0,890 | 0,777 |
 
-Tanya-jawab: model Claude menjawab dari konteks hasil retrieval tanpa model, model Claude lain menilai (penjawab `claude-haiku-5-5`, penilai `claude-sonnet-5-5`, effort medium). Akurasi = jawaban benar dari semua pertanyaan yang bisa dijawab; "oracle" memberi penjawab yang sama teks sesi bukti yang sempurna, yaitu batas atasnya.
+Tanya-jawab: model menjawab dari konteks hasil retrieval tanpa model, lalu dinilai terhadap jawaban emas (`muse-ember-1.1` penjawab effort low / penilai effort medium pada retrieval 2026-12-17; `claude-haiku-5-5` penjawab / `claude-sonnet-5-5` penilai, effort medium pada baseline 2026-12-06). Akurasi = jawaban benar dari semua pertanyaan yang bisa dijawab; "oracle" memberi penjawab yang sama teks sesi bukti yang sempurna, yaitu batas atasnya.
 
-| Dataset | Satuan terbaik | Ingatan | Oracle |
-|---|---|---|---|
-| LoCoMo | sesi | 81,2% | 88,1% |
-| LongMemEval-S | giliran | 78,5% | 94,9% |
+| Dataset | Satuan terbaik | Penjawab | Ingatan | Oracle |
+|---|---|---|---|---|
+| LoCoMo | sesi | `muse-ember-1.1` | 86,0% | 90,9% |
+| LongMemEval-S | giliran | `muse-ember-1.1` | 81,3% | 95,5% |
+| LoCoMo | sesi | `claude-haiku-5-5` | 81,2% | 88,1% |
+| LongMemEval-S | giliran | `claude-haiku-5-5` | 78,5% | 94,9% |
 
-Tanpa konteks apa pun, penjawab benar 0 dari 329 pertanyaan LoCoMo yang bisa dijawab. Model lokal menaikkan retrieval, tetapi pada LoCoMo dengan satuan sesi justru menurunkannya (0,893 menjadi 0,870). Dua run kode yang sama berbeda sekitar satu pertanyaan dari 500, jadi hasilnya stabil, bukan identik bit demi bit. Batasnya: dijalankan sendiri, satu kali per konfigurasi, di satu mesin; harness menyimpan giliran atau sesi mentah tanpa kata kunci dan entitas, jadi ini lantai tanpa kurasi; akurasi bergantung pada model penjawab, penilai, dan prompt penilai yang longgar; kunci jawaban LoCoMo punya kesalahan yang diketahui dan tidak dikoreksi. Semua tabel, per jenis pertanyaan, biaya, dan cara menghitung ulang ada di [benchmarks/RESULTS.md](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/RESULTS.md), termasuk angka yang dipublikasikan proyek lain sebagai orientasi saja (tidak kami jalankan ulang).
+Tanpa konteks apa pun, penjawab benar 0 dari 329 pertanyaan LoCoMo yang bisa dijawab. Pada satuan sesi LoCoMo, indeks kata bawaan kini mencapai 0,920 / 0,804 (`recall_any@5` / `recall_all@5`), sedangkan model lokal kecil pada baseline 2026-12-06 justru menurunkannya (0,893 menjadi 0,870). Batasnya: dijalankan sendiri, satu kali per konfigurasi; harness menyimpan giliran atau sesi mentah tanpa kata kunci dan entitas, jadi ini lantai tanpa kurasi; akurasi bergantung pada model penjawab, penilai, dan prompt penilai yang longgar; kunci jawaban LoCoMo punya kesalahan yang diketahui dan tidak dikoreksi. Semua tabel, per jenis pertanyaan, biaya, dan cara menghitung ulang ada di [benchmarks/RESULTS.md](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/RESULTS.md), termasuk angka yang dipublikasikan proyek lain sebagai orientasi saja (tidak kami jalankan ulang).
 
 <a id="id-status"></a>
 
@@ -946,14 +948,14 @@ The current eval contains 90 scenarios in Indonesian (83 pattern-based + 7 anony
 | Tokens per brief | mean 84, max 256 over 24 briefs | mean 83, max 256 over 24 briefs | about 1,000 |
 | Tokens per recall | mean 41 over 123 recalls | mean 44 over 113 recalls | reported |
 
-Code checks, run on 2026-12-10 on Windows 11 with Python 3.14 (the commands are under [Development](#en-development); full local suite run used `--basetemp` outside host user `.ingatan.toml` ancestors):
+Code checks, run on 2026-12-17 on Linux with Python 3.13 (the commands are under [Development](#en-development)):
 
 | Check | Result |
 |---|---|
-| Tests (`pytest`) | 2,979 pass, 21 skipped (5 need the local embedding model; 16 are POSIX-only checks such as file modes, symlinks, a FIFO and the file lock); 1 test that creates a symlink fails on Windows without the symlink privilege |
-| Lint and format (`ruff check`, `ruff format --check`) | clean (376 files formatted) |
+| Tests (`pytest`) | 3,160 pass, 5 skipped (need the local embedding model `INGATAN_TEST_MODEL_DIR`), 0 fail |
+| Lint and format (`ruff check`, `ruff format --check`) | clean (415 files formatted) |
 | Type check (`pyright`) | 0 errors, 0 warnings |
-| Evals (`python -m evals`, 2026-12-17) | 87 pass, 2 xfail, 1 skipped, 0 fail over 90 scenarios; 0 network attempts |
+| Evals (`python -m evals`) | 87 pass, 2 xfail, 1 skipped, 0 fail over 90 scenarios; 0 network attempts |
 | Evals with the local model (`--embeddings local`, 2026-12-06 baseline) | 77 pass, 2 xfail, 0 skipped, 0 fail over 79 scenarios; 0 network attempts |
 
 <picture>
@@ -1011,23 +1013,25 @@ Speed on the same laptop, `scripts/bench_scale.py` (a synthetic 60-word corpus, 
 
 ### Public benchmarks
 
-Run by us on 2026-12-06, once, on one machine (Windows 11, Python 3.14.3), on LongMemEval-S (470 answerable questions) and LoCoMo (1,536 answerable questions with evidence). Retrieval measures whether the gold evidence sessions come back in the top 5, with no LLM; every conversation turn is stored as one fact. "With the model" uses the optional local embedding model.
+Run by us, once per configuration, on LongMemEval-S (470 answerable questions) and LoCoMo (1,536 answerable questions with evidence): the updated word-index runs and `muse-ember-1.1` QA runs on 2026-12-17 (Linux, Python 3.13.5), and the local-model (`-e5`) and Claude QA runs on 2026-12-06 (Windows 11, Python 3.14.3). Retrieval measures whether the gold evidence sessions come back in the top 5, with no LLM; every conversation turn is stored as one fact. "With the model" uses the optional local embedding model.
 
 | Dataset | Retrieval | recall_any@5 | recall_all@5 |
 |---|---|---|---|
-| LongMemEval-S | without the model (default) | 0.953 | 0.830 |
+| LongMemEval-S | without the model (default) | 0.962 | 0.832 |
 | LongMemEval-S | with the model | 0.981 | 0.874 |
-| LoCoMo | without the model (default) | 0.876 | 0.765 |
+| LoCoMo | without the model (default) | 0.895 | 0.781 |
 | LoCoMo | with the model | 0.890 | 0.777 |
 
-Question answering: a Claude model answers from the context that the retrieval without the model returned, and another Claude model judges (answerer `claude-haiku-5-5`, judge `claude-sonnet-5-5`, effort medium). Accuracy = correct answers over all answerable questions; "oracle" gives the same answerer the perfect evidence sessions, which is the ceiling.
+Question answering: a model answers from the context that the retrieval without the model returned, and a judge grades it against the gold answer (`muse-ember-1.1` answerer effort low / judge effort medium on the 2026-12-17 retrieval; `claude-haiku-5-5` answerer / `claude-sonnet-5-5` judge, effort medium on the 2026-12-06 baseline). Accuracy = correct answers over all answerable questions; "oracle" gives the same answerer the perfect evidence sessions, which is the ceiling.
 
-| Dataset | Best unit | Ingatan | Oracle |
-|---|---|---|---|
-| LoCoMo | session | 81.2% | 88.1% |
-| LongMemEval-S | turn | 78.5% | 94.9% |
+| Dataset | Best unit | Answerer | Ingatan | Oracle |
+|---|---|---|---|---|
+| LoCoMo | session | `muse-ember-1.1` | 86.0% | 90.9% |
+| LongMemEval-S | turn | `muse-ember-1.1` | 81.3% | 95.5% |
+| LoCoMo | session | `claude-haiku-5-5` | 81.2% | 88.1% |
+| LongMemEval-S | turn | `claude-haiku-5-5` | 78.5% | 94.9% |
 
-With no context at all, the answerer gets 0 of 329 answerable LoCoMo questions right. The local model improves retrieval, but on LoCoMo with the session unit it makes it worse (0.893 to 0.870). Two runs of the same code differ by about one question in 500, so results are stable, not bit-identical. Limits: self-run, one run per configuration, on one machine; the harness stores raw turns or sessions with no keywords or entities, so this is the floor without curation; accuracy depends on the answering model, the judge and the lenient judge prompt; LoCoMo's answer key has known errors that were not corrected. All tables, the per-type rows, costs and how to recompute them are in [benchmarks/RESULTS.md](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/RESULTS.md), which also lists figures other projects publish, for orientation only (we did not rerun them).
+With no context at all, the answerer gets 0 of 329 answerable LoCoMo questions right. On the LoCoMo session unit, the default word index now reaches 0.920 / 0.804 (`recall_any@5` / `recall_all@5`), whereas on the 2026-12-06 baseline the small local model made it worse (0.893 to 0.870). Limits: self-run, one run per configuration; the harness stores raw turns or sessions with no keywords or entities, so this is the floor without curation; accuracy depends on the answering model, the judge and the lenient judge prompt; LoCoMo's answer key has known errors that were not corrected. All tables, the per-type rows, costs and how to recompute them are in [benchmarks/RESULTS.md](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/RESULTS.md), which also lists figures other projects publish, for orientation only (we did not rerun them).
 
 <a id="en-status"></a>
 
