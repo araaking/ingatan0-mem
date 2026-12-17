@@ -37,9 +37,9 @@ jobs:
       - name: Pyright
         run: uv run python -m pyright
       - name: Tests
-        run: uv run python -m pytest -q
+        run: uv run python -m pytest -q -n auto
       - name: Evals
-        run: uv run python -m evals
+        run: uv run python -m evals --jobs 4
 
   # T-30: the built wheel installs and runs in an empty folder, with no Docker and no
   # database service, using only what is inside the wheel. `setup` is the one command a new

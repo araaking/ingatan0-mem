@@ -275,7 +275,13 @@ def _download(
         with opener.open(request, timeout=timeout) as response:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(part)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_BINARY", 0)
+                | getattr(os, "O_NOFOLLOW", 0)
+            )
             fd = os.open(part, flags, 0o644)
             with os.fdopen(fd, "wb") as out:
                 while chunk := response.read(_DOWNLOAD_CHUNK):

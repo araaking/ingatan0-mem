@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import pytest
 
 from ingatan.timeutil import local_day_bounds_utc
 
@@ -11,7 +13,10 @@ from ingatan.timeutil import local_day_bounds_utc
 def test_local_day_bounds_utc_uses_fold_1_for_end_of_day() -> None:
     # America/Sao_Paulo fell back on 2018-02-18 00:00 (-02 -> -03),
     # repeating 2018-02-17 23:00-23:59.
-    tz = ZoneInfo("America/Sao_Paulo")
+    try:
+        tz = ZoneInfo("America/Sao_Paulo")
+    except ZoneInfoNotFoundError:
+        pytest.skip("no zone data")
     day = date(2018, 2, 17)
     start_iso, end_iso = local_day_bounds_utc(day, day, tz)
     # Start of 2018-02-17 in -02:00 is 02:00:00Z.
