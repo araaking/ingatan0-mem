@@ -138,6 +138,18 @@ def create_fact(
     # G12: L0 abstract — first sentence, ≤140 chars. Heuristic, never a model.
     _flat = " ".join(safe_text.split())
     _abstract = _flat.split(". ", 1)[0][:140] if _flat else ""
+    source_dict = dict(fields["source"])
+    raw_session = source_dict.get("session")
+    source_session = str(raw_session).strip() if raw_session is not None else ""
+    source_session_val: str | None = source_session or None
+    raw_episode = source_dict.get("episode")
+    source_seq_val: int | None = None
+    if (
+        source_session_val is not None
+        and not isinstance(raw_episode, bool)
+        and isinstance(raw_episode, int)
+    ):
+        source_seq_val = int(raw_episode)
     row: dict[str, Any] = {
         "id": fact_id,
         "text": safe_text,
@@ -154,13 +166,36 @@ def create_fact(
         "valid_from": valid_from,
         "review_after": review_after,
         "review_interval_days": interval,
-        "source": json.dumps(dict(fields["source"]), ensure_ascii=False),
+        "source": json.dumps(source_dict, ensure_ascii=False),
         "created_at": now,
         "text_key": fact_text_key(safe_text),
+        "source_session": source_session_val,
+        "source_seq": source_seq_val,
     }
     names = ", ".join(row)
     marks = ", ".join(f":{k}" for k in row)
-    conn.execute(f"INSERT INTO facts ({names}) VALUES ({marks})", row)
+    has_session_cols = True
+    try:
+        cur = conn.execute(f"INSERT INTO facts ({names}) VALUES ({marks})", row)
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "source_session" not in msg and "source_seq" not in msg and "no column" not in msg:
+            raise
+        has_session_cols = False
+        fallback_row = {k: v for k, v in row.items() if k not in ("source_session", "source_seq")}
+        f_names = ", ".join(fallback_row)
+        f_marks = ", ".join(f":{k}" for k in fallback_row)
+        cur = conn.execute(f"INSERT INTO facts ({f_names}) VALUES ({f_marks})", fallback_row)
+    if (
+        has_session_cols
+        and source_session_val is not None
+        and source_seq_val is None
+        and cur.lastrowid is not None
+    ):
+        conn.execute(
+            "UPDATE facts SET source_seq = ? WHERE seq = ?",
+            (int(cur.lastrowid), int(cur.lastrowid)),
+        )
     stored = conn.execute("SELECT * FROM facts WHERE id = ?", (fact_id,)).fetchone()
     fact_seq = int(stored["seq"])
     # Index date mentions inside the fact text for date-aware recall (F8).

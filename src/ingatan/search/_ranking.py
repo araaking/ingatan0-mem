@@ -6,6 +6,7 @@ import json
 import math
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from datetime import datetime
 from typing import Any
 
@@ -46,6 +47,7 @@ from ingatan.search.lexical import (
     _is_proper_noun_token,
     _matched_term_count,
 )
+from ingatan.search.vocab import RARE_TERM_COVERAGE_BOOST, RARE_TERM_MAX_DF
 
 RECENCY_BOOST = 0.04
 RECENCY_HALF_LIFE_DAYS = 30.0
@@ -250,6 +252,8 @@ def _apply_coverage_bonus(
     matched_indices_by_fact: Mapping[str, set[int]],
     scores: dict[str, float],
     coverage_bonuses: dict[str, float] | None,
+    *,
+    corpus_dfs: Mapping[str, int] | None = None,
 ) -> None:
     if not (pool and target_terms):
         return
@@ -259,7 +263,12 @@ def _apply_coverage_bonus(
         df = sum(1 for m in matched_indices_by_fact.values() if idx in m)
         idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
         p_mult = PROPER_NOUN_WEIGHT if _is_proper_noun_token(tok, idx) and df * 2 < n_docs else 1.0
-        term_weights[idx] = idf * p_mult
+        rare_mult = 1.0
+        if corpus_dfs:
+            cdf = corpus_dfs.get(_fold(tok), 0)
+            if 1 <= cdf <= RARE_TERM_MAX_DF:
+                rare_mult = 1.0 + RARE_TERM_COVERAGE_BOOST
+        term_weights[idx] = idf * p_mult * rare_mult
     total_term_weight = sum(term_weights.values())
     if total_term_weight <= 0.0:
         return
@@ -610,6 +619,20 @@ def _score_rrf_signals(
             )
 
 
+def _open_conflict_pairs_for(ctx: Context, fact_ids: Sequence[str]) -> set[tuple[str, str]]:
+    """Load unresolved conflict pairs where both sides are in `fact_ids`."""
+    ids = list(dict.fromkeys(fact_ids))
+    if len(ids) < 2:
+        return set()
+    rows = ctx.business.execute(
+        "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL "
+        "AND fact_a IN (SELECT value FROM json_each(:ids)) "
+        "AND fact_b IN (SELECT value FROM json_each(:ids))",
+        {"ids": json.dumps(ids)},
+    ).fetchall()
+    return {(str(row["fact_a"]), str(row["fact_b"])) for row in rows}
+
+
 def _newer_of_a_pair_first(
     ctx: Context,
     ordered: list[str],
@@ -617,20 +640,17 @@ def _newer_of_a_pair_first(
     doubted: set[str],
     *,
     reference: datetime | None = None,
+    conflict_pairs: AbstractSet[tuple[str, str]] | None = None,
 ) -> tuple[list[str], set[str]]:
     """`ordered` with the higher-CRT (or newer on near-tie) fact of each open pair first."""
     shown = [fact_id for fact_id in ordered if fact_id in doubted]
     if len(shown) < 2:
         return ordered, set()
-    pairs = [
-        (str(row["fact_a"]), str(row["fact_b"]))
-        for row in ctx.business.execute(
-            "SELECT fact_a, fact_b FROM conflicts WHERE resolved_at IS NULL "
-            "AND fact_a IN (SELECT value FROM json_each(:ids)) "
-            "AND fact_b IN (SELECT value FROM json_each(:ids))",
-            {"ids": json.dumps(shown)},
-        )
-    ]
+    if conflict_pairs is None:
+        pairs = list(_open_conflict_pairs_for(ctx, shown))
+    else:
+        shown_set = set(shown)
+        pairs = [(a, b) for a, b in conflict_pairs if a in shown_set and b in shown_set]
     ref = reference if reference is not None else timeutil.now()
     trust_cache: dict[tuple[int, str, str], float] = {}
 

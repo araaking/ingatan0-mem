@@ -180,6 +180,7 @@ class InProcessDriver:
         derived_from: list[str] | None = None,
         slot: str | None = None,
         episode: int | None = None,
+        source: dict[str, str] | str | None = None,
     ) -> Remembered:
         extra: dict[str, object] = {}
         if derived_from is not None:
@@ -188,6 +189,8 @@ class InProcessDriver:
             extra["slot"] = slot
         if episode is not None:
             extra["episode"] = episode
+        if source is not None:
+            extra["source"] = source
         result = facts.remember(
             self.ctx(actor),
             text,

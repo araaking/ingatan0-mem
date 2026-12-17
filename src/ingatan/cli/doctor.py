@@ -363,7 +363,8 @@ def _valid_business(name: str | None) -> str | None:
 def _fts_tables(conn: sqlite3.Connection) -> list[str]:
     rows = conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' "
-        "AND lower(sql) LIKE 'create virtual table%using fts5%'"
+        "AND lower(sql) LIKE 'create virtual table%using fts5%' "
+        "AND lower(sql) NOT LIKE '%using fts5vocab%'"
     )
     return [str(row[0]) for row in rows]
 

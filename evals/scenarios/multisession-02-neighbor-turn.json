@@ -1,0 +1,39 @@
+{
+  "id": "multisession-02-neighbor-turn",
+  "title": "Ekspansi giliran tetangga mengembalikan fakta lanjutan dalam sesi yang sama di related",
+  "category": "multisession",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "t1",
+      "text": "Budi mengajukan revisi anggaran cetak brosur.",
+      "keywords": ["revisi", "anggaran", "brosur"],
+      "entities": ["Budi"],
+      "tier": "business",
+      "session": "S1"
+    },
+    {
+      "op": "remember",
+      "key": "t2",
+      "text": "Biaya finalnya disetujui Rp 2.500.000 oleh divisi keuangan.",
+      "keywords": ["biaya", "keuangan", "disetujui"],
+      "entities": ["divisi keuangan"],
+      "tier": "business",
+      "session": "S1"
+    },
+    {
+      "op": "recall",
+      "query": "revisi anggaran brosur",
+      "expect_top5": ["t1"],
+      "expect_absent": ["t2"],
+      "expect_related": ["t2"]
+    }
+  ]
+}

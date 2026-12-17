@@ -64,6 +64,7 @@ from ingatan.search._ranking import (
     _apply_temporal_and_metadata_factors,
     _collect_semantic_signals,
     _newer_of_a_pair_first,
+    _open_conflict_pairs_for,
     _score_rrf_signals,
 )
 from ingatan.search.aliases import expand_query_with_aliases
@@ -102,6 +103,12 @@ from ingatan.search.lexical import (
     _tokens,
     _tri_expansions,
 )
+from ingatan.search.mmr import (
+    MMR_MIN_POOL,
+    MMR_POOL_MULT,
+    partition_long_identifier_eligibility,
+    select_mmr,
+)
 from ingatan.search.notes import DEFAULT_NOTES_LIMIT, NoteHit, _notes
 from ingatan.search.stopwords import (
     CONFLICT_NOISE_WORDS,
@@ -110,6 +117,7 @@ from ingatan.search.stopwords import (
     extract_identifier_phrases,
     extract_quoted_phrases,
 )
+from ingatan.search.vocab import fact_term_dfs
 
 # Backward-compatible re-exports of moved constants, caches, and private helpers.
 GENERIC_ENTITY_FREQ_RATIO = _cache.GENERIC_ENTITY_FREQ_RATIO
@@ -258,6 +266,7 @@ class FactHit:
     slot: str | None = None
     replaces: str | None = None
     abstract: str = ""
+    relation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -365,6 +374,7 @@ def _hit(
     misleading_ids: set[str] | None = None,
     replaces: str | None = None,
     derived_by_id: Mapping[str, tuple[str, ...]] | None = None,
+    relation: str | None = None,
 ) -> FactHit:
     row = cand.row
     source = _json_dict(row["source"])
@@ -407,6 +417,7 @@ def _hit(
         slot=slot,
         replaces=replaces,
         abstract=abstract,
+        relation=relation,
     )
 
 
@@ -771,6 +782,7 @@ def recall(
         cov_counts[fact_id] = (exact_spec, root_spec)
         matched_indices_by_fact[fact_id] = matched_idx
 
+    corpus_dfs = fact_term_dfs(ctx, non_noise) if pool and len(non_noise) >= 2 else {}
     _apply_coverage_bonus(
         pool,
         target_terms,
@@ -780,6 +792,7 @@ def recall(
         matched_indices_by_fact,
         scores,
         coverage_bonuses,
+        corpus_dfs=corpus_dfs,
     )
 
     dropped: dict[str, str] | None = {} if explain else None
@@ -914,9 +927,72 @@ def recall(
                     ).items()
                     if summary.needs_check
                 )
+    lexical_ids = (
+        set(word_bm)
+        | set(tri_bm)
+        | set(phrase_bm)
+        | set(identifier_bm)
+        | set(literal_bm)
+        | set(bigram_bm)
+        | set(qualifier_bm)
+        | set(alias_word_bm)
+        | set(alias_tri_bm)
+        | set(exp_word_bm)
+        | set(exp_tri_bm)
+    )
+    semantic_only_ids = {
+        fid
+        for fid in ordered
+        if fid not in lexical_ids and (fid in sem_scores or fid in prf_scores or fid in replaces)
+    }
+    eligible_ids, demoted_ids = partition_long_identifier_eligibility(
+        ordered,
+        pool,
+        scores,
+        query=query,
+        semantic_only_ids=semantic_only_ids,
+    )
+    ordered = [*eligible_ids, *demoted_ids]
+    conflict_pairs: set[tuple[str, str]] = (
+        _open_conflict_pairs_for(ctx, [fid for fid in ordered if fid in doubted])
+        if doubted
+        else set()
+    )
     moved: set[str] = set()
+    window_cap = max(MMR_MIN_POOL, limit * MMR_POOL_MULT)
+    if demoted_ids:
+        eff_limit = min(len(eligible_ids), window_cap) if doubted else limit
+        selected = select_mmr(
+            eligible_ids,
+            pool,
+            scores,
+            limit=eff_limit,
+            conflict_pairs=conflict_pairs,
+            mmr_lambda=ctx.scope.mmr_lambda,
+        )
+        target_len = min(len(ordered), window_cap) if doubted else limit
+        if len(selected) < target_len:
+            selected.extend(demoted_ids[: target_len - len(selected)])
+        ordered = selected
+    else:
+        eff_limit = min(len(ordered), window_cap) if doubted else limit
+        ordered = select_mmr(
+            ordered,
+            pool,
+            scores,
+            limit=eff_limit,
+            conflict_pairs=conflict_pairs,
+            mmr_lambda=ctx.scope.mmr_lambda,
+        )
     if doubted:
-        ordered, moved = _newer_of_a_pair_first(ctx, ordered, pool, doubted, reference=reference)
+        ordered, moved = _newer_of_a_pair_first(
+            ctx,
+            ordered,
+            pool,
+            doubted,
+            reference=reference,
+            conflict_pairs=conflict_pairs,
+        )
     ordered = ordered[:limit]
     for fact_id in ordered:
         pool[fact_id].score = scores[fact_id]
@@ -949,6 +1025,7 @@ def recall(
             as_of=resolved_as_of,
             open_conflicts=doubted,
             reference=reference,
+            pool=pool,
         )
         if include_related and hits
         else []

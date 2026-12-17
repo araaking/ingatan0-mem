@@ -126,43 +126,48 @@ def test_explain_include_closed_does_not_falsely_mark_conflict_reordered(
 
 
 def test_explain_chain_move_marks_transitively_promoted_facts(
-    ctx: Context, insert_fact: InsertFact
+    ingatan_home: Any, insert_fact: InsertFact
 ) -> None:
-    oldest = insert_fact(
-        ctx.business,
-        text=OLD,
-        kind="volatile",
-        valid_from="2026-11-01T09:00:00Z",
-    )
-    newest = insert_fact(
-        ctx.business,
-        text="Ongkir ke Surabaya Rp 14.000 per kg paket reguler.",
-        kind="volatile",
-        valid_from="2026-11-03T09:00:00Z",
-    )
-    middle = insert_fact(
-        ctx.business,
-        text=NEW,
-        kind="volatile",
-        valid_from="2026-11-02T09:00:00Z",
-    )
-    # Without conflicts, score order puts `newest` ahead of `middle` (`[oldest, newest, middle]`).
-    baseline = [h.id for h in search.recall(ctx, "ongkir surabaya", touch=False).facts]
-    assert baseline.index(oldest) < baseline.index(newest) < baseline.index(middle)
+    from ingatan.scope import Scope, open_context
 
-    # Promoting `middle` ahead of `oldest` pushes `newest` behind `middle`, so pass 2 promotes
-    # `newest` too: both `middle` and `newest` actually moved during the swap loop.
-    ctx.business.execute(
-        "INSERT INTO conflicts (fact_a, fact_b, created_at) VALUES (?, ?, 't')", (oldest, middle)
-    )
-    ctx.business.execute(
-        "INSERT INTO conflicts (fact_a, fact_b, created_at) VALUES (?, ?, 't')", (middle, newest)
-    )
-    result = search.recall(ctx, "ongkir surabaya", touch=False, explain=True)
-    assert [h.id for h in result.facts] == [newest, middle, oldest]
-    assert result.explanations[newest].conflict_reordered is True
-    assert result.explanations[middle].conflict_reordered is True
-    assert result.explanations[oldest].conflict_reordered is False
+    with open_context(Scope("tokoku", "claude-code", ingatan_home, mmr_lambda=1.0)) as ctx:
+        oldest = insert_fact(
+            ctx.business,
+            text=OLD,
+            kind="volatile",
+            valid_from="2026-11-01T09:00:00Z",
+        )
+        newest = insert_fact(
+            ctx.business,
+            text="Ongkir ke Surabaya Rp 14.000 per kg paket reguler.",
+            kind="volatile",
+            valid_from="2026-11-03T09:00:00Z",
+        )
+        middle = insert_fact(
+            ctx.business,
+            text=NEW,
+            kind="volatile",
+            valid_from="2026-11-02T09:00:00Z",
+        )
+        # Without conflicts, score order puts `newest` ahead of `middle`.
+        baseline = [h.id for h in search.recall(ctx, "ongkir surabaya", touch=False).facts]
+        assert baseline.index(oldest) < baseline.index(newest) < baseline.index(middle)
+
+        # Promoting `middle` ahead of `oldest` pushes `newest` behind `middle`, so pass 2 promotes
+        # `newest` too: both `middle` and `newest` actually moved during the swap loop.
+        ctx.business.execute(
+            "INSERT INTO conflicts (fact_a, fact_b, created_at) VALUES (?, ?, 't')",
+            (oldest, middle),
+        )
+        ctx.business.execute(
+            "INSERT INTO conflicts (fact_a, fact_b, created_at) VALUES (?, ?, 't')",
+            (middle, newest),
+        )
+        result = search.recall(ctx, "ongkir surabaya", touch=False, explain=True)
+        assert [h.id for h in result.facts] == [newest, middle, oldest]
+        assert result.explanations[newest].conflict_reordered is True
+        assert result.explanations[middle].conflict_reordered is True
+        assert result.explanations[oldest].conflict_reordered is False
 
 
 def test_explain_score_math_has_no_duplicate_coverage_signal(

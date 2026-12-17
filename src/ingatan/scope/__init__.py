@@ -102,6 +102,7 @@ GLOBAL_NAME = "global"
 NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 DEFAULT_TOKEN_BUDGET = 1000
 DEFAULT_MAX_PINNED = 20
+DEFAULT_MMR_LAMBDA = 0.78
 DEFAULT_HOOK_DEADLINE_MS = 1800
 MIN_HOOK_DEADLINE_MS = 100
 MAX_HOOK_DEADLINE_MS = 10_000
@@ -213,6 +214,8 @@ class Scope:
     episodes: EpisodesConfig = EpisodesConfig()
     sync_rules_file: bool = False
     hook_deadline_ms: int = DEFAULT_HOOK_DEADLINE_MS
+    mmr_lambda: float = DEFAULT_MMR_LAMBDA
+    expand_neighbors: bool = True
 
 
 def _warn(message: str) -> None:
@@ -681,6 +684,32 @@ def parse_recall_token_budget(config: Mapping[str, Any], origin: str) -> int | N
         if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
             raise ConfigError(f"[recall] token_budget in {origin} must be a positive integer.")
         return raw
+    return None
+
+
+def parse_mmr_lambda(config: Mapping[str, Any], origin: str) -> float | None:
+    """`[recall] mmr_lambda` of one config file (clamped to `[0.0, 1.0]`), or None when unset."""
+    sec = config.get("recall")
+    if isinstance(sec, dict) and "mmr_lambda" in sec:
+        raw = sec["mmr_lambda"]  # pyright: ignore[reportUnknownVariableType]
+        if (
+            isinstance(raw, bool)
+            or not isinstance(raw, (int, float))
+            or not math.isfinite(float(raw))
+        ):
+            raise ConfigError(f"[recall] mmr_lambda in {origin} must be a finite number.")
+        return max(0.0, min(1.0, float(raw)))
+    return None
+
+
+def parse_expand_neighbors(config: Mapping[str, Any], origin: str) -> bool | None:
+    """`[recall] expand_neighbors` of one config file, or None when unset."""
+    sec = config.get("recall")
+    if isinstance(sec, dict) and "expand_neighbors" in sec:
+        return parse_bool(
+            sec["expand_neighbors"],
+            label=f"[recall] expand_neighbors in {origin}",
+        )
     return None
 
 
@@ -1374,6 +1403,24 @@ def resolve_scope(
             source, config, project_origin, home_cfg, home_origin
         ),
         hook_deadline_ms=_parse_hook_deadline_ms(source, config, home_cfg),
+        mmr_lambda=(
+            proj_mmr
+            if (proj_mmr := parse_mmr_lambda(config, project_origin)) is not None
+            else (
+                home_mmr
+                if (home_mmr := parse_mmr_lambda(home_cfg, home_origin)) is not None
+                else DEFAULT_MMR_LAMBDA
+            )
+        ),
+        expand_neighbors=(
+            proj_exp
+            if (proj_exp := parse_expand_neighbors(config, project_origin)) is not None
+            else (
+                home_exp
+                if (home_exp := parse_expand_neighbors(home_cfg, home_origin)) is not None
+                else True
+            )
+        ),
     )
 
 

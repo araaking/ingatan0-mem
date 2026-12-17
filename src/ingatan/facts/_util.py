@@ -86,6 +86,10 @@ def fact_dict(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any]:
         out.pop("sources_changed_at", None)
     if out.get("slot") is None:
         out.pop("slot", None)
+    if out.get("source_session") is None:
+        out.pop("source_session", None)
+    if out.get("source_seq") is None:
+        out.pop("source_seq", None)
     out["entities"] = loads_list(out["entities"])
     out["keywords"] = loads_list(out["keywords"])
     out["source"] = loads_dict(out["source"])

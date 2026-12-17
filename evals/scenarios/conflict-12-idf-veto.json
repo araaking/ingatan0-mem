@@ -1,0 +1,53 @@
+{
+  "id": "conflict-12-idf-veto",
+  "title": "Veto IDF token langka mencegah konflik palsu pada subjek lokasi berbeda (Cikarang vs Sidoarjo)",
+  "category": "conflict",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "bg1",
+      "text": "Jam layanan pelanggan tokoku Senin sampai Jumat.",
+      "keywords": ["layanan", "pelanggan"],
+      "tier": "business"
+    },
+    {
+      "op": "remember",
+      "key": "bg2",
+      "text": "Kurir utama pengiriman adalah ekspedisi kilat.",
+      "keywords": ["kurir", "pengiriman"],
+      "tier": "business"
+    },
+    {
+      "op": "remember",
+      "key": "cikarang",
+      "text": "Gudang Cikarang buka operasional pukul 07:00 WIB.",
+      "keywords": ["gudang", "operasional", "buka"],
+      "entities": ["gudang"],
+      "tier": "business"
+    },
+    {
+      "op": "remember",
+      "key": "sidoarjo",
+      "text": "Gudang Sidoarjo buka operasional pukul 07:00 WIB.",
+      "keywords": ["gudang", "operasional", "buka"],
+      "entities": ["gudang"],
+      "tier": "business"
+    },
+    {
+      "op": "recall",
+      "query": "gudang buka operasional",
+      "expect_top5": ["cikarang", "sidoarjo"],
+      "expect_status": {
+        "cikarang": "valid",
+        "sidoarjo": "valid"
+      }
+    }
+  ]
+}
