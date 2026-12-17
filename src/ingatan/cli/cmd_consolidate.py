@@ -8,14 +8,8 @@ import typer
 
 from ingatan.cli._shared import AgentOption, BusinessOption, app, cli_command, open_ctx
 from ingatan.cli.render import one_line, safe
-from ingatan.extract.consolidate import consolidate_with_llm
-from ingatan.facts.consolidate import (
-    DEFAULT_CONSOLIDATE_BUDGET,
-    finish_pass,
-    is_due,
-    preview_work,
-    start_pass,
-)
+
+DEFAULT_CONSOLIDATE_BUDGET = 2500
 
 
 @app.command("consolidate")
@@ -51,6 +45,9 @@ def consolidate_command(
     agent: AgentOption = None,
 ) -> None:
     """Preview the work list, start (`--start`) or finish (`--done`) a pass, or run `--llm`."""
+    from ingatan.extract.consolidate import consolidate_with_llm
+    from ingatan.facts.consolidate import finish_pass, is_due, preview_work, start_pass
+
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:
         if done is not None:
             res = finish_pass(ctx, done)

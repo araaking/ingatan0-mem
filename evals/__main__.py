@@ -116,6 +116,13 @@ def main(
         default=0.02,
         help="allowed regression margin for --compare (default 0.02 = 2pp)",
     )
+    parser.add_argument(
+        "--jobs",
+        "-j",
+        type=int,
+        default=1,
+        help="worker processes for running scenarios in parallel (default 1; 0 = CPU count)",
+    )
     args = parser.parse_args(argv)
     if args.compare is not None:
         old_path, new_path = args.compare
@@ -185,7 +192,7 @@ def main(
                 print(f"  ! {failure}")
 
     try:
-        run = run_all(scenarios, driver_factory, on_result=show)
+        run = run_all(scenarios, driver_factory, on_result=show, jobs=args.jobs)
     finally:
         embed.unload_local_models()
 

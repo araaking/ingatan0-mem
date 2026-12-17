@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import shutil
 import sys
@@ -11,7 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
-__all__ = ["SOURCES", "Source", "fetch", "sha256_of"]
+__all__ = ["DEFAULT_TIMEOUT", "SOURCES", "Source", "fetch", "sha256_of"]
+
+DEFAULT_TIMEOUT = 60.0
 
 
 @dataclass(frozen=True)
@@ -19,6 +22,7 @@ class Source:
     url: str
     size: int  # expected bytes
     filename: str
+    sha256: str | None = None
 
 
 SOURCES = {
@@ -52,8 +56,8 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _open(url: str) -> IO[bytes]:
-    return urllib.request.urlopen(url)  # a fixed https URL, or file:// in tests
+def _open(url: str, *, timeout: float = DEFAULT_TIMEOUT) -> IO[bytes]:
+    return urllib.request.urlopen(url, timeout=timeout)  # a fixed https URL, or file:// in tests
 
 
 def fetch(
@@ -63,9 +67,14 @@ def fetch(
     url: str | None = None,
     opener: Opener | None = None,
     out: Any = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    expected_sha256: str | None = None,
+    strict_size: bool = False,
 ) -> Path:
-    """Print the URL and expected size, download, print the sha256. `url` and `opener`
-    exist so a test can fetch from a local file instead of the network."""
+    """Print the URL and expected size, download, verify optional digest/size, print sha256.
+
+    `url` and `opener` exist so a test can fetch from a local file instead of the network.
+    """
     source = SOURCES[name]
     stream = out if out is not None else sys.stdout
     address = url or source.url
@@ -74,11 +83,32 @@ def fetch(
     dest.mkdir(parents=True, exist_ok=True)
     target = dest / source.filename
     partial = target.with_name(target.name + ".part")
-    with (opener or _open)(address) as response, partial.open("wb") as handle:
-        shutil.copyfileobj(response, handle, 1 << 20)
-    partial.replace(target)
-    size = target.stat().st_size
+    wanted_sha = (
+        expected_sha256.strip().lower()
+        if expected_sha256 is not None
+        else (source.sha256.strip().lower() if source.sha256 else None)
+    )
+    try:
+        response_cm = opener(address) if opener is not None else _open(address, timeout=timeout)
+        with response_cm as response, partial.open("wb") as handle:
+            shutil.copyfileobj(response, handle, 1 << 20)
+        size = partial.stat().st_size
+        if strict_size and size != source.size:
+            raise ValueError(
+                f"{source.filename}: size mismatch ({size:,} bytes received, "
+                f"{source.size:,} expected)"
+            )
+        digest = sha256_of(partial)
+        if wanted_sha is not None and digest != wanted_sha:
+            raise ValueError(
+                f"{source.filename}: sha256 mismatch (got {digest}, expected {wanted_sha})"
+            )
+        partial.replace(target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            partial.unlink()
+        raise
     note = "" if size == source.size else f" (expected {source.size:,})"
     print(f"saved    {target} ({size:,} bytes{note})", file=stream)
-    print(f"sha256   {sha256_of(target)}", file=stream)
+    print(f"sha256   {digest}", file=stream)
     return target

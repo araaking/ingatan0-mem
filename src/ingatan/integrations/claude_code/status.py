@@ -14,6 +14,7 @@ from ingatan.integrations.claude_code.install import (
     HOOK_ENTRIES,
     SETTINGS_FILE,
     _has_ingatan_hook,  # pyright: ignore[reportPrivateUsage]
+    _runs_ingatan_hook,  # pyright: ignore[reportPrivateUsage]
     _runs_stop_hook,  # pyright: ignore[reportPrivateUsage]
 )
 from ingatan.scope import Scope, db_path
@@ -42,6 +43,7 @@ class HookInstallState:
     missing_events: tuple[str, ...] = ()
     has_async_stop: bool = False
     parse_error: str | None = None
+    needs_path: bool = False
 
     @property
     def all_installed(self) -> bool:
@@ -60,6 +62,16 @@ class CaptureHealth:
     user_hooks: HookInstallState | None = None
     ingatan_on_path: bool = True
     warnings: tuple[str, ...] = field(default_factory=tuple)
+
+
+def _uses_existing_abs_command(handler: Any) -> bool:
+    if not isinstance(handler, dict):
+        return False
+    cmd = str(handler.get("command") or "").strip()  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
+    if not cmd:
+        return False
+    target = Path(cmd)
+    return target.is_absolute() and target.is_file()
 
 
 def _inspect_settings(path: Path) -> HookInstallState:
@@ -84,17 +96,24 @@ def _inspect_settings(path: Path) -> HookInstallState:
     installed: list[str] = []
     missing: list[str] = []
     has_async_stop = False
+    needs_path = False
     for event in HOOK_ENTRIES:
         entries: Any = hooks_obj.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
         if _has_ingatan_hook(entries):
             installed.append(event)
         else:
             missing.append(event)
-        if event == "Stop" and isinstance(entries, list):
+        if isinstance(entries, list):
             for entry in entries:  # pyright: ignore[reportUnknownVariableType]
                 handlers: Any = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
                 for handler in handlers if isinstance(handlers, list) else []:  # pyright: ignore[reportUnknownVariableType]
-                    if _runs_stop_hook(handler) and handler.get("async") is True:  # pyright: ignore[reportUnknownMemberType]
+                    if _runs_ingatan_hook(handler) and not _uses_existing_abs_command(handler):
+                        needs_path = True
+                    if (
+                        event == "Stop"
+                        and _runs_stop_hook(handler)
+                        and handler.get("async") is True  # pyright: ignore[reportUnknownMemberType]
+                    ):
                         has_async_stop = True
     return HookInstallState(
         path=path,
@@ -102,6 +121,7 @@ def _inspect_settings(path: Path) -> HookInstallState:
         installed_events=tuple(installed),
         missing_events=tuple(missing),
         has_async_stop=has_async_stop,
+        needs_path=needs_path,
     )
 
 
@@ -223,7 +243,7 @@ def inspect_capture_health(
             f"{ep_note}: Stop hook may not be running or finishing. "
             "Run `ingatan hooks install` and inspect `capture-errors.log`."
         )
-    if (proj_state.installed_events or user_state.installed_events) and not on_path:
+    if (proj_state.needs_path or user_state.needs_path) and not on_path:
         warnings.append(
             "`ingatan` was not found on PATH; Claude Code hooks cannot invoke it until it is."
         )

@@ -7,15 +7,14 @@ the folder behind and print its path.
 
 from __future__ import annotations
 
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from ingatan import facts, search
 from ingatan.cli._shared import app, cli_command
-from ingatan.scope import EmbeddingConfig, Scope, open_context
 
 
 @app.command("demo")
@@ -27,8 +26,10 @@ def demo(
     ] = False,
 ) -> None:
     """Try Ingatan in an isolated folder: remember + recall, no key, no model."""
-    ctx_cm = tempfile.TemporaryDirectory(prefix="ingatan-demo-")
-    tmp = Path(ctx_cm.name)
+    from ingatan import facts, search
+    from ingatan.scope import EmbeddingConfig, Scope, open_context
+
+    tmp = Path(tempfile.mkdtemp(prefix="ingatan-demo-"))
     ctx = open_context(
         Scope(
             business="demo",
@@ -60,7 +61,7 @@ def demo(
         if keep:
             ctx.close()
             typer.echo(f"demo folder kept at: {tmp}")
-            ctx_cm.cleanup = lambda: None  # pyright: ignore[reportAttributeAccessIssue]
     finally:
         ctx.close()
-        ctx_cm.cleanup()
+        if not keep:
+            shutil.rmtree(tmp, ignore_errors=True)

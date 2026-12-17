@@ -13,7 +13,6 @@ the server, so that the caller can report it.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -49,8 +48,6 @@ MCP_FILE = ".mcp.json"
 SERVER_NAME = "ingatan"
 SERVER_ENTRY: dict[str, Any] = {"command": "ingatan", "args": ["serve"]}
 BY_HAND = "Add the server yourself: claude mcp add --scope project ingatan -- ingatan serve"
-
-_FIRST_INDENT = re.compile(r"^([ \t]+)\S", re.MULTILINE)
 
 
 def _read(project_dir: Path) -> tuple[Path, str, dict[str, Any], dict[str, Any]]:
@@ -109,20 +106,22 @@ def mcp_entry_change(project_dir: Path) -> ConfigChange | None:
     that starts nothing (an `env` block alone, for example) is completed and keeps its
     other keys. Raises `ConfigError` when the file cannot be merged into.
     """
-    path, before, data, servers = _read(project_dir)
-    existing = servers.get(SERVER_NAME)
-    if _start_of(existing) is not None:
-        return None
-    entry: dict[str, Any] = (
-        {**existing, **SERVER_ENTRY} if isinstance(existing, dict) else dict(SERVER_ENTRY)
-    )
-    servers[SERVER_NAME] = entry
-    indent_match = _FIRST_INDENT.search(before)
-    indent: str | int = indent_match.group(1) if indent_match else 2
-    after = json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
-    if "\r\n" in before:
-        after = after.replace("\n", "\r\n")
-    return ConfigChange(path=path, before=before, after=after)
+    path = project_dir / MCP_FILE
+
+    def mutate(data: dict[str, Any]) -> bool:
+        servers = data.setdefault("mcpServers", {})
+        if not isinstance(servers, dict):
+            raise ConfigError(f"`mcpServers` in {path} is not a JSON object. {BY_HAND}")
+        existing = servers.get(SERVER_NAME)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        if _start_of(existing) is not None:
+            return False
+        entry: dict[str, Any] = (
+            {**existing, **SERVER_ENTRY} if isinstance(existing, dict) else dict(SERVER_ENTRY)  # pyright: ignore[reportUnknownArgumentType]
+        )
+        servers[SERVER_NAME] = entry
+        return True
+
+    return merge_json_file(path, mutate, by_hand_hint=BY_HAND)
 
 
 def global_mcp_change(home_dir: Path | None = None) -> ConfigChange | None:
@@ -169,7 +168,10 @@ def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
                     args.extend(["--harness", "claude-code", "--agent", "claude-code"])
                 handler["args"] = args
 
+    migrated = False
+
     def mutate(data: dict[str, Any]) -> bool:
+        nonlocal migrated
         hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
@@ -187,7 +189,6 @@ def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
                 current.append(entry)  # pyright: ignore[reportUnknownMemberType]
                 changed = True
         stop_entries = hooks.get("Stop")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-        migrated = False
         for entry in stop_entries if isinstance(stop_entries, list) else []:  # pyright: ignore[reportUnknownVariableType]
             handlers = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
             for handler in handlers if isinstance(handlers, list) else []:  # pyright: ignore[reportUnknownVariableType]
@@ -199,17 +200,11 @@ def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
     raw_change = merge_json_file(settings_path, mutate, by_hand_hint=_HOOKS_BY_HAND)
     if raw_change is None:
         return None
-    # Detect if migration happened by comparing before/after for async removal.
-    migrated_note = (
-        _MIGRATION_NOTE
-        if '"async": true' in raw_change.before and '"async": true' not in raw_change.after
-        else ""
-    )
     return ConfigChange(
         path=raw_change.path,
         before=raw_change.before,
         after=raw_change.after,
-        note=migrated_note,
+        note=_MIGRATION_NOTE if migrated else "",
     )
 
 
@@ -284,9 +279,16 @@ def _runs_ingatan_hook(handler: Any) -> bool:
 
 def _runs_stop_hook(handler: Any) -> bool:
     """Whether one hook handler runs `ingatan hook stop`, in whatever spelling."""
-    return _runs_ingatan_hook(handler) and " hook stop" in " " + " ".join(
-        [str(handler.get("command") or ""), *map(str, handler.get("args") or [])]  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportUnknownVariableType]
-    )
+    if not _runs_ingatan_hook(handler):
+        return False
+    command = str(handler.get("command") or "")  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
+    raw_args = handler.get("args")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+    args = [str(arg) for arg in raw_args] if isinstance(raw_args, list) else []  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
+    tokens = f"{command} {' '.join(args)}".split()
+    if "hook" not in tokens:
+        return False
+    hook_idx = tokens.index("hook")
+    return "stop" in tokens[hook_idx + 1 :]
 
 
 def _has_ingatan_hook(entries: Any) -> bool:
@@ -325,67 +327,55 @@ def hooks_change(settings_path: Path) -> ConfigChange | None:
     everything else in the file. None when nothing is missing. Raises `ConfigError` when
     the file cannot be merged into.
     """
-    try:
-        before = settings_path.read_bytes().decode("utf-8") if settings_path.is_file() else ""
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ConfigError(f"Cannot read {settings_path}: {exc}. {_HOOKS_BY_HAND}") from exc
-    data: dict[str, Any] = {}
-    if before.strip():
-        try:
-            parsed = json.loads(before)
-        except json.JSONDecodeError as exc:
-            raise ConfigError(
-                f"{settings_path} is not valid JSON ({exc}). {_HOOKS_BY_HAND}"
-            ) from exc
-        if not isinstance(parsed, dict):
-            raise ConfigError(f"{settings_path} does not hold a JSON object. {_HOOKS_BY_HAND}")
-        data = parsed  # pyright: ignore[reportUnknownVariableType]
-    hooks = data.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
-    changed = False
-    # An event the user-level file already runs would fire twice here (the brief injected
-    # twice, episodes offered twice), so it is left out of the project file.
-    covered = _user_level_events(settings_path)
-    if covered:
-        print(
-            f"ingatan: {Path.home() / SETTINGS_FILE} already runs the Ingatan hooks "
-            f"({', '.join(e for e in HOOK_ENTRIES if e in covered)}) for every project; "
-            f"adding them to {settings_path} would run them twice, so those were skipped.",
-            file=sys.stderr,
-        )
-    for event, entry in HOOK_ENTRIES.items():
-        if event in covered:
-            continue
-        current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-        if current is None:
-            hooks[event] = [json.loads(json.dumps(entry))]
-            changed = True
-        elif not isinstance(current, list):
-            raise ConfigError(f"`hooks.{event}` in {settings_path} is not a list. {_HOOKS_BY_HAND}")
-        elif not _has_ingatan_hook(current):
-            current.append(json.loads(json.dumps(entry)))  # pyright: ignore[reportUnknownMemberType]
-            changed = True
-    # Migration: older installs wrote the Stop hook with `"async": true`. Only Ingatan's own
-    # Stop handler loses that key; anyone else's hook keeps theirs.
     migrated = False
-    stop_entries = hooks.get("Stop")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-    for entry in stop_entries if isinstance(stop_entries, list) else []:  # pyright: ignore[reportUnknownVariableType]
-        handlers = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-        for handler in handlers if isinstance(handlers, list) else []:  # pyright: ignore[reportUnknownVariableType]
-            if _runs_stop_hook(handler) and handler.get("async") is True:  # pyright: ignore[reportUnknownMemberType]
-                del handler["async"]  # pyright: ignore[reportUnknownMemberType]
-                migrated = True
-    if not changed and not migrated:
+
+    def mutate(data: dict[str, Any]) -> bool:
+        nonlocal migrated
+        hooks = data.setdefault("hooks", {})
+        if not isinstance(hooks, dict):
+            raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
+        changed = False
+        # An event the user-level file already runs would fire twice here (the brief injected
+        # twice, episodes offered twice), so it is left out of the project file.
+        covered = _user_level_events(settings_path)
+        if covered:
+            print(
+                f"ingatan: {Path.home() / SETTINGS_FILE} already runs the Ingatan hooks "
+                f"({', '.join(e for e in HOOK_ENTRIES if e in covered)}) for every project; "
+                f"adding them to {settings_path} would run them twice, so those were skipped.",
+                file=sys.stderr,
+            )
+        for event, entry in HOOK_ENTRIES.items():
+            if event in covered:
+                continue
+            current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            if current is None:
+                hooks[event] = [json.loads(json.dumps(entry))]
+                changed = True
+            elif not isinstance(current, list):
+                raise ConfigError(
+                    f"`hooks.{event}` in {settings_path} is not a list. {_HOOKS_BY_HAND}"
+                )
+            elif not _has_ingatan_hook(current):
+                current.append(json.loads(json.dumps(entry)))  # pyright: ignore[reportUnknownMemberType]
+                changed = True
+        # Migration: older installs wrote the Stop hook with `"async": true`. Only Ingatan's own
+        # Stop handler loses that key; anyone else's hook keeps theirs.
+        stop_entries = hooks.get("Stop")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        for entry in stop_entries if isinstance(stop_entries, list) else []:  # pyright: ignore[reportUnknownVariableType]
+            handlers = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            for handler in handlers if isinstance(handlers, list) else []:  # pyright: ignore[reportUnknownVariableType]
+                if _runs_stop_hook(handler) and handler.get("async") is True:  # pyright: ignore[reportUnknownMemberType]
+                    del handler["async"]  # pyright: ignore[reportUnknownMemberType]
+                    migrated = True
+        return changed or migrated
+
+    raw_change = merge_json_file(settings_path, mutate, by_hand_hint=_HOOKS_BY_HAND)
+    if raw_change is None:
         return None
-    indent_match = _FIRST_INDENT.search(before)
-    indent: str | int = indent_match.group(1) if indent_match else 2
-    after = json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
-    if "\r\n" in before:
-        after = after.replace("\n", "\r\n")
     return ConfigChange(
-        path=settings_path,
-        before=before,
-        after=after,
+        path=raw_change.path,
+        before=raw_change.before,
+        after=raw_change.after,
         note=_MIGRATION_NOTE if migrated else "",
     )

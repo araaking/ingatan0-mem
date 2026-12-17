@@ -12,9 +12,6 @@ from typing import Annotated, Any
 
 import typer
 
-from ingatan import db, facts
-from ingatan.cli import doctor as doctor_checks
-from ingatan.cli import setup as setup_steps
 from ingatan.cli._shared import (
     AgentOption,
     BusinessOption,
@@ -234,12 +231,13 @@ def _setup_hermes(scope: Scope | None) -> None:
         )
         return
     block = _import("ingatan.integrations.hermes.install", "mcp_block")
+    cmd = _import("ingatan.integrations._shared", "resolve_ingatan_command")()
     typer.echo(
         "Hermes: add this to $HERMES_HOME/config.yaml (Ingatan does not edit that file), "
         "then run /reload-mcp:"
     )
     home = str(scope.home.resolve()) if os.environ.get("INGATAN_HOME", "").strip() else None
-    typer.echo(block(scope.business, scope.agent, home))
+    typer.echo(safe(block(scope.business, scope.agent, home, command=cmd), keep_newlines=True))
     typer.echo("The memory-provider plugin is described in docs/setup-hermes.md.")
 
 
@@ -266,7 +264,7 @@ def _setup_claude_code(*, assume_yes: bool, interactive: bool) -> None:
     own = _import(module, "own_start")(Path.cwd()) if change is None else None
     if own is not None:
         typer.echo(
-            f"Claude Code: .mcp.json already has an `ingatan` server, started with `{own}`. "
+            f"Claude Code: .mcp.json already has an `ingatan` server, started with `{safe(own)}`. "
             "Left as it is. To get the default (`ingatan serve`), remove that entry and run "
             "setup again."
         )
@@ -408,6 +406,8 @@ def setup(
                 else False
             )
         if semantic:
+            from ingatan.cli import setup as setup_steps
+
             setup_steps.enable_semantic(
                 model=None,
                 use_home_config=False,
@@ -416,6 +416,8 @@ def setup(
                 business=scope.business,
             )
     else:
+        from ingatan import db
+
         home = data_home()
         home.mkdir(parents=True, exist_ok=True)
         db.connect(db_path(home, GLOBAL_NAME)).close()
@@ -425,6 +427,8 @@ def setup(
                 with open_context(scope):
                     pass
         if semantic is True:
+            from ingatan.cli import setup as setup_steps
+
             setup_steps.enable_semantic(
                 model=None,
                 use_home_config=True,
@@ -485,6 +489,8 @@ def setup(
                     scope=scope,
                 )
 
+    from ingatan.cli import doctor as doctor_checks
+
     checks = doctor_checks.run_checks(require_business=scope is not None)
     typer.echo(doctor_checks.render(checks))
     if any(check.failed for check in checks):
@@ -541,6 +547,8 @@ def doctor(
     ] = False,
 ) -> None:
     """Check Python, SQLite features, config, embeddings, and the databases."""
+    from ingatan.cli import doctor as doctor_checks
+
     checks = doctor_checks.run_checks(
         business=_pick_business(business),
         agent=agent,
@@ -571,6 +579,8 @@ def gc(
     Only rows whose fact is gone from both files are deleted. Facts, log entries and
     proposals are never touched; with `--dry-run` nothing is deleted at all.
     """
+    from ingatan import facts
+
     with open_ctx(business=business, agent=agent) as ctx:
         preview = facts.collect_garbage(ctx, dry_run=True)
         if preview.removed_edges == 0 and preview.removed_conflicts == 0:
@@ -601,13 +611,18 @@ def _log_hook_failure(event: str, exc: BaseException) -> None:
         message = exc.message if isinstance(exc, IngatanError) else f"{type(exc).__name__}: {exc}"
         line = redact(f"hook {event}: {message}").replace("\r", " ").replace("\n", " ")
         folder = data_home()
-        folder.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            folder.chmod(0o700)
-        with (folder / "capture-errors.log").open("a", encoding="utf-8") as handle:
-            handle.write(f"{iso(now())}\t{line}\n")
-        with contextlib.suppress(OSError):
-            (folder / "capture-errors.log").chmod(0o600)
+        entry = f"{iso(now())}\t{line}\n"
+        try:
+            append_log = _import("ingatan.integrations._shared", "append_capped_log")
+            append_log(folder / "capture-errors.log", entry)
+        except Exception:
+            folder.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError):
+                folder.chmod(0o700)
+            with (folder / "capture-errors.log").open("a", encoding="utf-8") as handle:
+                handle.write(entry)
+            with contextlib.suppress(OSError):
+                (folder / "capture-errors.log").chmod(0o600)
     except Exception:  # the hook must stay silent whatever happens
         pass
 

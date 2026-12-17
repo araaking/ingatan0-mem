@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 import unicodedata
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ingatan.audit import Diff, LogEntry
+if TYPE_CHECKING:
+    from ingatan.audit import Diff, LogEntry
 
 __all__ = ["format_value", "log_line", "one_line", "render_diff", "safe", "shorten"]
 
