@@ -14,7 +14,7 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 <a href="https://pypi.org/project/ingatan/"><img src="https://img.shields.io/pypi/v/ingatan" alt="PyPI version"></a>
 <img src="https://img.shields.io/badge/status-early%20release-b45309" alt="Status: early release">
 <a href="https://github.com/araaking/ingatan0-mem/actions/workflows/ci.yml"><img src="https://github.com/araaking/ingatan0-mem/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-<img src="https://img.shields.io/badge/version-0.4.0-0f766e" alt="Version 0.4.0">
+<img src="https://img.shields.io/badge/version-0.5.0-0f766e" alt="Version 0.5.0">
 <img src="https://img.shields.io/badge/python-3.10%2B-3776ab" alt="Python 3.10 or newer">
 <img src="https://img.shields.io/badge/storage-SQLite%20FTS5-0f766e" alt="Storage: SQLite FTS5">
 <img src="https://img.shields.io/badge/protocol-MCP%20stdio-0f766e" alt="Protocol: MCP over stdio">
@@ -26,8 +26,8 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 </div>
 
 > [!WARNING]
-> **Early release (0.4.0).** Core MCP stdio usage has been exercised in real sessions. The Claude Code hooks were exercised in real headless sessions on 0.1.1, and the `SessionStart` brief runs in real interactive sessions on 0.3.0 builds; the other hook changes since then (chat directives, the Stop hook fix) and the setup for the other harnesses are covered by tests so far; the Hermes memory-provider plugin and HTTP behind a reverse proxy or private network are not yet verified end to end (`scripts/smoke_http.py` runs 7 checks against a real `ingatan serve --http` process on a loopback socket). Read [Status](#en-status) before you rely on it.<br>
-> **Rilis awal (0.4.0).** Pemakaian inti MCP stdio sudah dijalankan di sesi nyata. Hook Claude Code dijalankan di sesi headless nyata pada 0.1.1, dan brief `SessionStart` berjalan di sesi interaktif nyata pada build 0.3.0; perubahan hook lain sejak itu (chat directive, perbaikan hook Stop) dan setup untuk harness lain sejauh ini baru tercakup oleh tes. Plugin memory-provider Hermes dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (`scripts/smoke_http.py` menjalankan 7 pemeriksaan terhadap proses `ingatan serve --http` yang nyata di socket loopback). Baca [Status](#id-status) sebelum mengandalkannya.
+> **Early release (0.5.0).** Core MCP stdio usage has been exercised in real sessions. The Claude Code hooks were exercised in real headless sessions on 0.1.1, and the `SessionStart` brief runs in real interactive sessions on 0.3.0 builds; the other hook changes since then (chat directives, the Stop hook fix) and the setup for the other harnesses are covered by tests so far; the Hermes memory-provider plugin and HTTP behind a reverse proxy or private network are not yet verified end to end (`scripts/smoke_http.py` runs 7 checks against a real `ingatan serve --http` process on a loopback socket). Read [Status](#en-status) before you rely on it.<br>
+> **Rilis awal (0.5.0).** Pemakaian inti MCP stdio sudah dijalankan di sesi nyata. Hook Claude Code dijalankan di sesi headless nyata pada 0.1.1, dan brief `SessionStart` berjalan di sesi interaktif nyata pada build 0.3.0; perubahan hook lain sejak itu (chat directive, perbaikan hook Stop) dan setup untuk harness lain sejauh ini baru tercakup oleh tes. Plugin memory-provider Hermes dan HTTP di balik reverse proxy/jaringan privat belum diverifikasi ujung-ke-ujung (`scripts/smoke_http.py` menjalankan 7 pemeriksaan terhadap proses `ingatan serve --http` yang nyata di socket loopback). Baca [Status](#id-status) sebelum mengandalkannya.
 
 ## Benchmarks · Ringkasan Benchmark
 
