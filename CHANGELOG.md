@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
+1–2 hop `fact_entities` bridge recall, smart-seed session-aware O(K·N) MMR and `fts5vocab` corpus-true IDF veto, bilingual EN/ID relative-date anchoring and zero-LLM intent routing, symmetric `int8+scale` multi-chunk embeddings with `DeleteFence`, `PostToolUse`/`PreCompact` hooks and RSPM procedural distillation, L0 progressive disclosure (`recall(details=False)`), read-only `ingatan studio` CLI and local folder connectors, and modular `search/` and `mcp/` decomposition. Also adds 101 offline evals, 2 new offline benchmarks (`Ingatan-Epistemic-v1` 60-case & Action-Verified Agent Tasks v2 20-task), and refreshed LoCoMo / LongMemEval-S retrieval & live `muse-ember-1.1` QA benchmarks. Upgrade notes: schema migrations `0023` through `0025` run automatically on first open (except `borrowed=True` hooks) and cannot be read by `0.4.0` afterwards; existing `float32` vectors remain readable alongside new `int8+scale` multi-chunk vectors.
+
 ### Added
 - **L0 progressive disclosure & non-downgrading ledger (`mcp/schemas.py`, `mcp/formatters.py`, `search/assemble.py`)**: wired `recall(details=False)` for L0 compact formatting and updated `RecallLedger` so once a fact is served at full L2 detail in a session it is never downgraded to compact L0 on subsequent repeats.
 - **Per-business rules file & 1-hop note links (`brief/rules_file.py`, `ingest/markdown.py`, `search/notes.py`)**: added `<INGATAN_HOME>/<business>.AGENTS.md` alongside the global `AGENTS.md`, `resolve_note_links`, and 1-hop linked note companion retrieval.
