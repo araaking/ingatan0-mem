@@ -323,6 +323,20 @@ LoCoMo retrieval, the same 1,536 questions, `recall_any@5` / `recall_all@5`:
 | Ingatan, word index only (`locomo-turn`) | 0.895 | 0.780 |
 | Ingatan, with the local model (`locomo-turn-e5`) | 0.890 | 0.777 |
 
+### Published QA orientation (from peer papers, different harnesses)
+
+These figures were **not rerun by us**; peer systems below (`*`) use paid LLM extraction during ingestion, embeddings, and external vector/graph databases, evaluated under the unified `GPT-4.1-mini` protocol reported in the *EverMemOS* paper (`arXiv:2601.02163`), whereas Ingatan's rows use zero-LLM ingestion, zero embeddings, and plain SQLite (`muse-ember-1.1` / `claude-haiku-5-5` answerers). They are shown for architectural context only, not as an apples-to-apples ranking.
+
+| System | LLM on ingest? | Vector / graph DB? | LoCoMo QA | LongMemEval-S QA | Source / notes |
+|---|---|---|---:|---:|---|
+| EverMemOS (EverOS)\* | yes | yes (vector + index) | 93.1% | 83.0% | `arXiv:2601.02163` (`GPT-4.1-mini`) |
+| **Ingatan v0.5 (`muse-ember-1.1`)** | **no (0 LLM)** | **no (SQLite FTS5 only)** | **85.9%** | **81.3%** | This repo (`fc5fec8`, zero embeddings) |
+| Zep\* | yes | yes (graph + vector) | 85.2% | 63.8% | `arXiv:2601.02163` (`GPT-4.1-mini`) |
+| **Ingatan (`claude-haiku-5-5`)** | **no (0 LLM)** | **no (SQLite FTS5 only)** | **81.2%** | **78.5%** | This repo (2026-12-06 baseline) |
+| MemOS\* | yes | yes (multi-DB) | 80.8% | 77.8% | `arXiv:2601.02163` (`GPT-4.1-mini`) |
+| Mem0\* | yes | yes (vector + graph) | 64.2% | 66.4% | `arXiv:2601.02163` (`GPT-4.1-mini`; newer vendor configs report higher) |
+| MemU\* | yes | yes | 66.7% | 38.4% | `arXiv:2601.02163` (`GPT-4.1-mini`) |
+
 ## Recompute every number
 
 Each result file has a `.manifest.json` next to it with the dataset hash, models, dates and token
