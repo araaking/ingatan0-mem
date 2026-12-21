@@ -33,7 +33,12 @@ from ingatan.search.stopwords import (
     extract_figures,
     extract_resource_ids,
 )
-from ingatan.search.vocab import rare_symmetric_diff_veto
+from ingatan.search.vocab import (
+    PreparedRareCandidates,
+    _fact_term_dfs_checked,
+    prepare_rare_candidates,
+    rare_symmetric_diff_veto_prepared,
+)
 
 if TYPE_CHECKING:
     from ingatan.search.core import FactHit
@@ -433,14 +438,24 @@ def _score_similar_candidates(
 
     new_profile = _words_and_figures(text, new_res_ids, generic_words) if lexical_fallback else None
     new_codes = _extract_variant_codes(text)
+    new_rare_prep = prepare_rare_candidates(text) if total_valid >= 3 else None
     scored: list[tuple[float, float, int, int, str, sqlite3.Connection, sqlite3.Row]] = []
+    deferred_veto: list[
+        tuple[
+            tuple[float, float, int, int, str, sqlite3.Connection, sqlite3.Row],
+            PreparedRareCandidates,
+            set[str],
+            set[str],
+        ]
+    ] = []
+    vocab_lookup_terms: set[str] = set()
     for fid, (conn, row) in candidates.items():
         if fid == exclude_id or fid in skip_linked:
             continue
-        row_keys = set(row.keys())
-        same_slot = bool(slot and "slot" in row_keys and row["slot"] == slot)
+        same_slot = bool(slot and "slot" in set(row.keys()) and row["slot"] == slot)
+        cand_text = str(row["text"])
         if not same_slot and new_codes:
-            cand_codes = _extract_variant_codes(str(row["text"]))
+            cand_codes = _extract_variant_codes(cand_text)
             if _variant_codes_disjoint(new_codes, cand_codes):
                 continue
         row_entities = {e.casefold().strip() for e in _json_list(row["entities"]) if e.strip()}
@@ -454,7 +469,7 @@ def _score_similar_candidates(
         specific_shared = shared_ents - generic
         shared_ent_words = frozenset(w.casefold() for e in shared_ents for w in _WORD.findall(e))
         cand_tokens = extract_content_tokens(
-            str(row["text"]),
+            cand_text,
             " ".join(_json_list(row["keywords"])),
             exclude=generic_words,
         )
@@ -465,14 +480,14 @@ def _score_similar_candidates(
 
         cand_res_ids: set[str] | None = None
         if new_res_ids and ratio_all < RESOURCE_ID_OVERRIDE_RATIO:
-            cand_res_ids = extract_resource_ids(str(row["text"]))
+            cand_res_ids = extract_resource_ids(cand_text)
             if cand_res_ids and new_res_ids.isdisjoint(cand_res_ids):
                 continue
 
         if (
             kind == "volatile"
             and row["kind"] == "volatile"
-            and distinct_dated_snapshots(text, str(row["text"]))
+            and distinct_dated_snapshots(text, cand_text)
         ):
             continue
 
@@ -484,12 +499,12 @@ def _score_similar_candidates(
             accepted = True
         elif not shared_ents:
             if cand_res_ids is None:
-                cand_res_ids = extract_resource_ids(str(row["text"]))
+                cand_res_ids = extract_resource_ids(cand_text)
             if new_res_ids and cand_res_ids and new_res_ids.isdisjoint(cand_res_ids):
                 continue
             assert new_profile is not None
             accepted = _same_statement_new_figure(
-                new_profile, _words_and_figures(str(row["text"]), cand_res_ids, generic_words)
+                new_profile, _words_and_figures(cand_text, cand_res_ids, generic_words)
             )
         elif specific_shared:
             if (
@@ -508,33 +523,61 @@ def _score_similar_candidates(
         ):
             accepted = True
 
-        if (
-            accepted
-            and not same_slot
-            and rare_symmetric_diff_veto(
-                ctx,
-                text,
-                str(row["text"]),
-                new_tokens,
-                cand_tokens,
-                shared_ent_words=shared_ent_words,
-                total_valid=total_valid,
-            )
-        ):
-            accepted = False
+        if not accepted:
+            continue
 
-        if accepted:
-            scored.append(
-                (
-                    ratio_all,
-                    sem_sim,
-                    len(overlap_non_ent),
-                    len(specific_shared),
-                    fid,
-                    conn,
-                    row,
-                )
-            )
+        score_entry = (
+            ratio_all,
+            sem_sim,
+            len(overlap_non_ent),
+            len(specific_shared),
+            fid,
+            conn,
+            row,
+        )
+        if not same_slot and new_rare_prep is not None:
+            only_a = new_tokens - cand_tokens - shared_ent_words
+            only_b = cand_tokens - new_tokens - shared_ent_words
+            if (
+                only_a
+                and only_b
+                and only_a.isdisjoint(new_rare_prep.assignment_tokens)
+                and not only_a.isdisjoint(new_rare_prep.candidate_tokens)
+            ):
+                cand_rare_prep = prepare_rare_candidates(cand_text)
+                if only_b.isdisjoint(cand_rare_prep.assignment_tokens) and not only_b.isdisjoint(
+                    cand_rare_prep.candidate_tokens
+                ):
+                    for tok, _ in new_rare_prep.candidates:
+                        if tok in only_a:
+                            vocab_lookup_terms.add(tok)
+                    for tok, _ in cand_rare_prep.candidates:
+                        if tok in only_b:
+                            vocab_lookup_terms.add(tok)
+                    deferred_veto.append((score_entry, cand_rare_prep, only_a, only_b))
+                    continue
+
+        scored.append(score_entry)
+
+    if deferred_veto and new_rare_prep is not None:
+        dfs, has_vocab = _fact_term_dfs_checked(ctx, sorted(vocab_lookup_terms))
+        if not has_vocab:
+            scored.extend(item[0] for item in deferred_veto)
+        else:
+            new_figures = extract_figures(text)
+            for score_entry, cand_rare_prep, only_a, only_b in deferred_veto:
+                if not rare_symmetric_diff_veto_prepared(
+                    ctx,
+                    new_rare_prep,
+                    cand_rare_prep,
+                    only_a,
+                    only_b,
+                    total_valid=total_valid,
+                    dfs=dfs,
+                    has_vocab=has_vocab,
+                    figures_a=new_figures,
+                ):
+                    scored.append(score_entry)
 
     lexical_ranks = _competition_ranks({item[4]: item[0] for item in scored})
     semantic_ranks = _competition_ranks({item[4]: item[1] for item in scored}) if sem_map else {}
