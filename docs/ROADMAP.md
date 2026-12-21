@@ -20,10 +20,10 @@ this roadmap most:
 
 | Order | Item | Why here |
 |---|---|---|
-| 2 | [Deferred embedding](#2-deferred-embedding-on-write) | Built; the timing still has to be measured on a machine that has the model |
-| 3 | [Shared model process](#1-shared-model-process) | Built; the saving still has to be measured on a machine that has the model |
+| 2 | [Deferred embedding](#2-deferred-embedding-on-write) | Built & measured on Linux x86-64 (`remember` -45.6% to -53.6% with `xenova/multilingual-e5-small`); opt-in |
+| 3 | [Shared model process](#1-shared-model-process) | Built & measured on Linux x86-64 (3 sessions -53.9%, 2.17x smaller RAM); remains opt-in unless default flips |
 | 6 | [LLM fact extraction](#7-llm-fact-extraction-optional) | Built; the share of correct and invented facts still has to be measured with a real model |
-| 9 | [Static embedding model](#6-static-embedding-model) | Only if 275 MB is still too much after items 2 and 3 |
+| 9 | [Static embedding model](#6-static-embedding-model) | Runtime-free `static_vec.py` engine built (`STATIC_PROFILE` uncalibrated); awaiting a calibrated multilingual table |
 
 The numbers in the headings below are the ones the items were first discussed under; the
 table above is the order to build them in.
@@ -40,51 +40,66 @@ it is needed.
 
 ## 1. Shared model process
 
-**Status.** Built: `[embeddings] shared = true` (see the changelog and
-[EMBEDDINGS.md](EMBEDDINGS.md)). The two open decisions were settled as loopback TCP with a
-token that is proved, never sent, and a process that the first server starts by itself
-(`ingatan embeddings serve` runs it by hand). It is off by default.
+**Status.** Built and measured: `[embeddings] shared = true` (see the changelog,
+[RAM.md](RAM.md), and [EMBEDDINGS.md](EMBEDDINGS.md)). The two open decisions were settled
+as loopback TCP with a token that is proved, never sent, and a process that the first server
+starts by itself (`ingatan embeddings serve` runs it by hand). It stays **opt-in**
+(`default = false`) unless the maintainer decides to make `shared` the default for the local
+provider.
 
-**What is left.** The done-when is a measurement that needs the model on disk:
-`python scripts/measure_embed_ram.py --sessions 3` and the same with `--shared`, with both
-totals recorded in [RAM.md](RAM.md). After that, decide whether `shared` becomes the default
-for the local provider. This section goes when the numbers are in.
+**Measured (Linux x86-64, Python 3.13.5, commit `152c836`, `xenova/multilingual-e5-small`).**
+`scripts/measure_embed_ram.py --sessions 3` (matches [RAM.md](RAM.md) and [EMBEDDINGS.md](EMBEDDINGS.md)):
 
-**Done when.** `scripts/measure_embed_ram.py` shows the total for three sessions close to
-the total for one, and `docs/RAM.md` records it.
+| Mode | Session 1 | Session 2 | Session 3 | Shared proc | Total |
+|---|---:|---:|---:|---:|---:|
+| separate | 242.9 MB | 242.9 MB | 242.9 MB | — | **728.7 MB** |
+| `--shared` | 31.0 MB | 30.8 MB | 31.0 MB | 243.3 MB | **336.1 MB** |
+
+Saving: **-392.6 MB (-53.9%, 2.17x smaller)**; each added session costs ~30.9 MB instead
+of ~242.9 MB. (A prior `237262f` run on the same host measured `723.5 → 331.9 MB`, `-54.1%`.)
+
+**What is left.** Owner decision on whether `shared` becomes the default for `provider = "local"`.
 
 ## 2. Deferred embedding on write
 
-**Status.** Built: `[embeddings] defer = true` (see the changelog and
+**Status.** Built and measured: `[embeddings] defer = true` (see the changelog and
 [EMBEDDINGS.md](EMBEDDINGS.md)). Every fact gets its vector without a manual `reindex`, and
 a conflict found late is visible in `recall` and `ingatan conflicts`; both are covered by
 tests with a stand-in model.
 
-**What is left.** The first part of the done-when is a measurement, and it needs the model
-on disk: run `scripts/bench_scale.py` three ways (no embeddings, `--embeddings local`,
-`--embeddings local --defer`) and `python -m evals --embeddings local --defer`, and record
-the results in EMBEDDINGS.md. This section goes when those numbers are in.
+**Measured (Linux x86-64, Python 3.13.5, commit `237262f`, `xenova/multilingual-e5-small`, load avg 3.21).**
+`scripts/bench_scale.py --embeddings local [--defer] 500 1000`:
 
-**Done when.** `remember` with the local provider takes about as long as with
-`provider = "none"` (`scripts/bench_scale.py`), every fact gets its vector without a manual
-`reindex`, and a conflict found late is visible in `recall` and `ingatan conflicts`.
+| Mode | 800 facts (`remember` / `recall` / `fill`) | 1,300 facts (`remember` / `recall` / `fill`) |
+|---|---|---|
+| sync | 23.3 / 23.3 / — ms | 26.1 / 28.5 / — ms |
+| `--defer` | **10.8** / 23.3 / 18.2 ms | **14.2** / 27.5 / 21.7 ms |
+
+Defer cuts `remember` latency by **-53.6% (2.16x)** at 800 facts and **-45.6% (1.84x)** at
+1,300 facts (matching the 14.6 ms FTS5-only baseline on the same host), with recall unchanged.
+
+**What is left.** Optionally run `python -m evals --embeddings local --defer` on a machine
+with the model on disk and record the deferred figures in [EMBEDDINGS.md](EMBEDDINGS.md).
 
 ## 6. Static embedding model
 
-**Idea.** A static token-vector model (the model2vec family) needs no ONNX Runtime and is
-several times smaller than the current default. codebase-memory-mcp uses the same kind of
-runtime-free vectors.
+**Status.** Engine built, awaiting a calibrated multilingual table.
+`src/ingatan/search/static_vec.py` implements a runtime-free `ISTV` v1 `int8` token-vector
+lookup table using Python stdlib (`array`, `memoryview`, zero NumPy/ONNX Runtime/SentencePiece)
+with opt-in `[embeddings] provider = "static"` and trusted-only `[embeddings] static_table`
+(never downloaded by the server; fails open to FTS5 when absent or corrupt).
 
-**Why it is last.** Its quality is below the E5 model that is the default today, and items
-1 and 2 may make the memory question go away.
+**Why it stays opt-in.** Its quality is expected to sit below `xenova/multilingual-e5-small`,
+and its bundled `STATIC_PROFILE` (`recall_floor = 0.35`, `conflict = 0.82`,
+`conflict_strict = None`) is explicitly **uncalibrated**.
 
-**Constraints.** It gets its own `SimilarityProfile` from
-`scripts/calibrate_embeddings.py`; no cut-off is carried over from another model. It is
-added as another local model, not as a new default, unless the calibration numbers say it
-should be.
+**Constraints.** A production table gets its own `SimilarityProfile` from
+`scripts/calibrate_embeddings.py`; no cut-off is carried over from another model. It stays an
+opt-in local provider, not the default, unless calibration numbers justify changing it.
 
-**Done when.** `docs/EMBEDDINGS.md` and `docs/RAM.md` hold its measured numbers next to
-the current model's.
+**Done when.** A calibrated multilingual `ISTV` table is evaluated with
+`scripts/calibrate_embeddings.py` and [EMBEDDINGS.md](EMBEDDINGS.md) / [RAM.md](RAM.md) hold
+its measured numbers next to `multilingual-e5-small`.
 
 ## 7. LLM fact extraction (optional)
 

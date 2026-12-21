@@ -57,17 +57,17 @@ of importing upward. `mcp` and `cli` stay thin: no business logic that a test of
 | `src/ingatan/redact/` | Secret patterns and the `[redacted]` marker | `tests/redact/` (corpus files `corpus_secrets.txt`, `corpus_plain.txt`) |
 | `src/ingatan/scope/` | Config and environment resolution, tier visibility SQL, `Context`, `find_fact` | `tests/scope/`, `tests/facts/test_isolation.py` |
 | `src/ingatan/audit/` | Append-only log, `entries`, `diff`, `undo` (`_undo.py`) | `tests/audit/` |
-| `src/ingatan/search/` | BM25, trigram and entity signals, rank fusion, freshness, validity, statuses, conflict candidates, `stem_id.py` query expansion, and the optional embeddings (`embed.py`, `local.py`) | `tests/search/` |
-| `src/ingatan/facts/` | `remember`, `supersede`, `confirm`, `forget`, `history`, similar facts, conflict pairs | `tests/facts/` |
+| `src/ingatan/search/` | BM25, trigram and entity signals, rank fusion (`rrf`/`interleave`/`magnitude`), lexical PRF, matrix cache, freshness, validity, statuses, conflict candidates, `stem_id.py` / `stem_en.py`, `focus.py`, `maxsim.py`, optional embeddings (`embed.py`, `local.py`, `static_vec.py`, `rotsq.py`), and opt-in cross-encoder `rerank.py` | `tests/search/` |
+| `src/ingatan/facts/` | `remember`, `supersede`, `confirm`, `forget`, `history`, similar facts, conflict pairs, consolidation + `optimize_fts_indexes`, read-only `lessons.py`, `feedback_signals.py` | `tests/facts/` |
 | `src/ingatan/proposals/` | Proposal queue: pending, approve, reject | `tests/proposals/` |
 | `src/ingatan/episodes/` | Capture storage, truncation, offers, processed marks, retention | `tests/episodes/` |
-| `src/ingatan/brief/` | Brief builder, "check first" section, token budget | `tests/brief/` |
+| `src/ingatan/brief/` | Brief builder, "check first" section, token budget, opt-in ACT-R tail ranking (`actr.py`) | `tests/brief/` |
 | `src/ingatan/ingest/` | Markdown ingest into notes | `tests/ingest/` |
 | `src/ingatan/extract/` | Optional fact extraction with a model of your choice (`llm.py` is the chat client); off by default, never part of the server | `tests/extract/` |
 | `src/ingatan/reflect.py` | Optional cited natural-language answers over recalled facts (requires `[llm]`) | `tests/mcp/` |
 | `src/ingatan/studio.py` | Optional read-only stdlib web UI listing visible facts | `tests/mcp/` |
 | `src/ingatan/mcp/` | MCP stdio server (`MCPServer`) and the eight tool schemas | `tests/mcp/` |
-| `src/ingatan/cli/` | `typer` commands (`commands.py`), `doctor.py`, `conflicts.py`, `render.py` | `tests/cli/` |
+| `src/ingatan/cli/` | Lazy `typer` entry point + `hook` fast-path (`__init__.py`), `commands.py`, `cmd_lessons.py`, `doctor.py`, `conflicts.py`, `render.py` | `tests/cli/` |
 | `src/ingatan/integrations/claude_code/` | `ingatan hook <event>` handlers | `tests/integrations/test_claude_code_hooks.py` |
 | `src/ingatan/integrations/hermes/` | Hermes memory-provider plugin and `plugin.yaml` | `tests/integrations/test_hermes_plugin.py` |
 | `evals/` | Harness (`runner.py`, `driver.py`, `metrics.py`, `report.py`, `netguard.py`), scenarios, reports. Not shipped in the wheel | `tests/evals/` |

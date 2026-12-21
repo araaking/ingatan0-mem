@@ -72,6 +72,9 @@ note holds only numbers, never the text of other facts.
 - `tests/facts/test_consolidate_pass_fixes.py::test_forget_leaves_no_entity_or_slot_name_in_passes`
 - `tests/facts/test_pin_cap_approve.py::test_pin_cap_note_keeps_no_fact_text_in_the_log_after_forget`
 - `tests/test_stateful_forget.py::test_stateful_forget_leaves_zero_bytes_and_preserves_invariants`
+- `tests/db/test_perf_pragmas_and_indexes.py::test_migration_0026_creates_indexes_and_is_idempotent`
+- `tests/db/test_perf_pragmas_and_indexes.py::test_optimize_fts_indexes_merges_skips_read_only_and_fails_open`
+- `tests/db/test_perf_pragmas_and_indexes.py::test_byte_level_forget_remains_intact_with_perf_pragmas_and_fts_merge`
 - `tests/facts/test_delete_fence.py`
 - `tests/ingest/test_ingest.py`
 - `tests/benchmarks/test_epistemic_suite.py`
@@ -97,6 +100,12 @@ when a remote or shared model is unreachable.
 - `tests/search/test_shared_spawn.py`
 - `tests/search/test_int8_vectors.py`
 - `tests/search/test_chunk_pooling.py`
+- `tests/search/test_static_vec.py::test_static_vec_import_does_not_load_optional_packages`
+- `tests/search/test_rotsq.py::test_rotsq_import_does_not_load_optional_packages`
+- `tests/search/test_rerank.py::test_rerank_import_does_not_load_optional_packages`
+- `tests/search/test_embed_matrix_cache.py::test_matrix_cache_never_leaks_invisible_expired_retracted_or_superseded`
+- `tests/search/test_embed_matrix_cache.py::test_matrix_cache_cross_business_isolation_and_invalidation`
+- `tests/test_wave1_3_integration.py::test_drop_and_clear_caches_flush_embed_matrix_and_targeted_df`
 - `tests/facts/test_backfill.py`
 - `tests/facts/test_audit3b_failed_embedding_queue.py`
 - `tests/evals/test_run.py::test_a_scenario_that_needs_embeddings_is_skipped_without_a_model`
@@ -114,6 +123,7 @@ key); conflicts are surfaced for explicit `supersede` or `confirm`.
 
 **Guarded by.**
 - `tests/search/test_semantic_profiles.py`
+- `tests/search/test_static_vec.py::test_static_profile_is_shared_and_uncalibrated_strict_none`
 - `tests/search/test_phase2_retrieval.py`
 - `tests/search/test_audit3_lexical_conflict.py`
 - `tests/search/test_conflict_order.py`
@@ -183,7 +193,45 @@ one `hook-timeout` breadcrumb before stdout is ever flushed.
 
 **Guarded by.**
 - `tests/integrations/test_hook_deadline_and_borrowed_db.py`
+- `tests/cli/test_hook_fastpath.py::test_hook_fastpath_runs_in_subprocess_without_importing_typer`
 
 **Known gaps.**
 - POSIX main-thread deadlines use `SIGALRM` + `setitimer`; non-main threads and Windows fall back
   to a daemon `threading.Timer`, which cannot interrupt a blocked C-level syscall.
+
+## 9. Trusted Config Boundaries, Reranker Guards, Read-Only Lessons & ACT-R Brief Budget
+
+**Invariant.** Project `.ingatan.toml` files cannot enable `[embeddings] provider = "static"`,
+set `static_table`, change any reranker setting (`reranker`, `reranker_model`,
+`reranker_model_dir`, `reranker_multilingual`, `reranker_timeout_ms`), or override
+`[recall] touch_throttle_seconds` (capped to `[0.0, 3600.0]`); the embedding/reranker
+keys are trusted-only from `<INGATAN_HOME>/config.toml` or environment variables, and
+`touch_throttle_seconds` is read only from `<INGATAN_HOME>/config.toml`. Local cross-encoder reranking
+reads `reranker_model_dir` (never `model_dir`), rejects path traversal/escaping symlinks,
+accepts only `(1,)`, `(1, 1)`, or `(1, 2)` output shapes, and fails open outside SQLite
+transactions. `ingatan lessons` runs with `read_only=True` (zero DB writes) and obeys strict
+visibility over facts, conflicts, feedback, and retractions. Opt-in `[brief] actr_alpha`
+(capped to `[0.0, 10.0]`, default `0.0`) re-ranks only overflowing regular facts while
+preserving pinned, `rule`, and `procedure` priority and the brief character budget.
+
+**Guarded by.**
+- `tests/search/test_rerank.py::test_cross_encoder_output_shape_rejects_embedding_shapes`
+- `tests/search/test_rerank.py::test_local_onnx_reranker_fails_open_on_embedding_shape_output`
+- `tests/test_wave1_3_integration.py::test_static_provider_and_wave3_config_validation`
+- `tests/test_wave1_3_integration.py::test_recall_reranker_wiring_fail_open_and_transaction_guard`
+- `tests/facts/test_lessons_and_feedback_signals.py::test_lessons_strict_scope_isolation_and_read_only`
+- `tests/test_wave1_3_integration.py::test_lessons_cli_is_read_only_and_strictly_isolated`
+- `tests/brief/test_actr.py::test_select_by_actr_alpha_zero_matches_pure_recency`
+- `tests/brief/test_actr.py::test_select_by_actr_preserves_recency_head_and_promotes_reinforced_tail`
+- `tests/test_wave1_3_integration.py::test_focus_helper_and_actr_brief_opt_in`
+- `tests/test_wave1_3_integration.py::test_has_superseded_uses_facts_live_superseded_and_pre_0026_fallback`
+
+**Known gaps.**
+- In `ingatan lessons`, the `recall_misses` table has no `agent` column, so **Known dead ends**
+  are business-shared across agents of the same business (only redacted, stopword-stripped
+  content words are stored when `[stats] record_misses = true`).
+- `STATIC_PROFILE` in `src/ingatan/search/static_vec.py` is uncalibrated
+  (`conflict_strict = None`) until measured with `scripts/calibrate_embeddings.py`.
+- Read-write WAL connections use `PRAGMA synchronous = NORMAL` (process-crash safe, while OS
+  power loss may roll back the last uncheckpointed WAL commit; `forget` runs
+  `PRAGMA wal_checkpoint(TRUNCATE)` explicitly).
