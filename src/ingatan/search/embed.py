@@ -1120,7 +1120,11 @@ def _embed_raw_prepared(
     if cfg.provider == "local":
         return _embed_local_batch(cfg, model_name, [send_text], is_query=is_query)[0]
     if cfg.provider == "static":
-        return static_vec.embed_text(send_text, model_name=model_name, model_dir=cfg.model_dir)
+        return static_vec.embed_text(
+            send_text,
+            model_name=model_name,
+            model_dir=cfg.static_table or cfg.model_dir,
+        )
     if cfg.provider == "ollama":
         return _embed_ollama(cfg, model_name, send_text, is_query=is_query)
     if cfg.provider == "openai":
@@ -1261,7 +1265,9 @@ def embed_batch(
             return out
         if cfg.provider == "static":
             vecs = static_vec.embed_batch(
-                [t for _, t in wanted], model_name=model_name, model_dir=cfg.model_dir
+                [t for _, t in wanted],
+                model_name=model_name,
+                model_dir=cfg.static_table or cfg.model_dir,
             )
             _set_last_error("")
             for (index, _), vec in zip(wanted, vecs, strict=True):

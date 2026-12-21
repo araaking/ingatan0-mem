@@ -10,8 +10,22 @@ from typing import Any
 
 from ingatan import audit, facts, search
 from ingatan.search import RecallLedger, assemble_recall, classify_query_intent, fact_fingerprint
+from ingatan.search.focus import ContextFocusConfig, focus_dialogue
 
 NOTE_EXCERPT_CHARS = 400
+
+
+def focus_dialogue_text(
+    query: str,
+    text: str,
+    *,
+    config: ContextFocusConfig | None = None,
+) -> str:
+    """Opt-in helper to compress a long dialogue chunk for `query` (default formatter untouched)."""
+    cfg = config if config is not None else ContextFocusConfig(enabled=True)
+    return focus_dialogue(query, text, config=cfg)
+
+
 HISTORY_CHANGE_CHARS = 700
 # `history` of an entity shows this many entries, the newest ones: an entity can be on
 # hundreds of facts, and every entry is up to HISTORY_CHANGE_CHARS long.

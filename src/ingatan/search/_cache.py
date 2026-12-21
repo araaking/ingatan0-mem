@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Generic, TypeVar
 
 from ingatan import timeutil
@@ -150,6 +151,7 @@ GENERIC_ENTITY_FREQ_RATIO = 0.35
 # until a file changes. `_touch` writes on every recall but never changes an entity, so its
 # own writes are left out of the comparison.
 _GENERIC_CACHE_MAX = 16
+_TARGETED_DF_CACHE_MAX = 512
 _cache_lock = threading.Lock()
 _entity_counts_cache: OrderedDict[
     tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], dict[str, tuple[str, int]]]
@@ -161,6 +163,9 @@ _entity_df_cache: OrderedDict[
     tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], dict[str, int]]
 ] = OrderedDict()
 _entity_df_bounds: dict[tuple[object, ...], tuple[str, str]] = {}
+_entity_df_targeted_cache: OrderedDict[
+    tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], int, tuple[str, str]]
+] = OrderedDict()
 # Backwards-compatible alias for tests inspecting the entity cache directly.
 _generic_cache = _entity_counts_cache
 # Auxiliary per-connection caches keyed on `_change_marker` (excluding `_touch` writes).
@@ -267,6 +272,9 @@ def drop_connection_caches(conn: sqlite3.Connection) -> None:
             if conn in _entity_df_cache[key][0]:
                 _entity_df_cache.pop(key, None)
                 _entity_df_bounds.pop(key, None)
+        for key in list(_entity_df_targeted_cache):
+            if conn in _entity_df_targeted_cache[key][0]:
+                _entity_df_targeted_cache.pop(key, None)
         for key in list(_has_superseded_cache):
             if conn in _has_superseded_cache[key][0]:
                 _has_superseded_cache.pop(key, None)
@@ -278,6 +286,9 @@ def drop_connection_caches(conn: sqlite3.Connection) -> None:
             if conn in _valid_count_cache[key][0]:
                 _valid_count_cache.pop(key, None)
                 _valid_count_bounds.pop(key, None)
+    embed_mod = sys.modules.get("ingatan.search.embed")
+    if embed_mod is not None:
+        embed_mod.drop_matrix_cache(conn)
 
 
 def clear_caches() -> None:
@@ -287,6 +298,7 @@ def clear_caches() -> None:
         _entity_counts_bounds.clear()
         _entity_df_cache.clear()
         _entity_df_bounds.clear()
+        _entity_df_targeted_cache.clear()
         _aliases_cache.clear()
         _has_superseded_cache.clear()
         _open_conflicts_pairs_cache.clear()
@@ -295,6 +307,9 @@ def clear_caches() -> None:
         _valid_count_cache.clear()
         _valid_count_bounds.clear()
         _usage_writes.clear()
+    embed_mod = sys.modules.get("ingatan.search.embed")
+    if embed_mod is not None:
+        embed_mod.clear_matrix_cache()
 
 
 def _note_usage_writes(conn: sqlite3.Connection, rows: int) -> None:
@@ -545,6 +560,94 @@ def entity_doc_freqs(ctx: Context, now: str | None = None) -> dict[str, int]:
     return counts
 
 
+def entity_doc_freqs_for(
+    ctx: Context,
+    entities: Sequence[str],
+    now: str | None = None,
+) -> dict[str, int] | None:
+    """Cached targeted `{entity_norm: df}` via `fact_entities_norm` (returns `None` pre-0023).
+
+    Avoids both repeated indexed queries on warm entities and full-table `entity_doc_freqs`
+    scans on cold stores. Each cached entity tracks its own exact `(floor_ts, ceil_ts)`
+    validity interval so clock crossings invalidate cleanly.
+    """
+    unique = list(dict.fromkeys(ent for ent in entities if ent))
+    if not unique:
+        return {}
+    stamp = now if now is not None else _now()
+    conns = tuple(ctx.connections())
+    base_key = _cache_key(ctx, conns)
+    result: dict[str, int] = {}
+    missing: list[str] = []
+    with _cache_lock:
+        for ent in unique:
+            tkey = (*base_key, ent)
+            cached = _entity_df_targeted_cache.get(tkey)
+            if (
+                cached is not None
+                and cached[2][0] <= stamp < cached[2][1]
+                and all(a is b for a, b in zip(cached[0], conns, strict=True))
+            ):
+                _entity_df_targeted_cache.move_to_end(tkey)
+                result[ent] = cached[1]
+            else:
+                missing.append(ent)
+    if not missing:
+        return result
+
+    marks = ",".join(f":e{i}" for i in range(len(missing)))
+    params: dict[str, Any] = {f"e{i}": ent for i, ent in enumerate(missing)}
+    params["now"] = stamp
+    params.update(ctx.params)
+    agg_df: dict[str, int] = dict.fromkeys(missing, 0)
+    agg_floor: dict[str, str] = dict.fromkeys(missing, "")
+    agg_ceil: dict[str, str] = dict.fromkeys(missing, "\uffff")
+    for conn in conns:
+        try:
+            # Uses `fact_entities_norm (entity_norm, fact_seq)` covering index and
+            # `facts` integer PK; `(fact_seq, entity_norm)` is unique so `sum(...)` equals DF.
+            rows = conn.execute(
+                "SELECT fe.entity_norm AS entity_norm, "
+                "  sum(CASE WHEN f.valid_from <= :now "
+                "    AND (f.valid_to IS NULL OR f.valid_to > :now) "
+                "    THEN 1 ELSE 0 END) AS df, "
+                "  max(CASE WHEN f.valid_from <= :now THEN f.valid_from END) AS max_vf_past, "
+                "  max(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to <= :now "
+                "    THEN f.valid_to END) AS max_vt_past, "
+                "  min(CASE WHEN f.valid_from > :now THEN f.valid_from END) AS min_vf_future, "
+                "  min(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to > :now "
+                "    THEN f.valid_to END) AS min_vt_future "
+                "FROM fact_entities fe "
+                "JOIN facts f ON f.seq = fe.fact_seq "
+                f"WHERE fe.entity_norm IN ({marks}) "
+                "AND f.superseded_by IS NULL AND f.retracted_at IS NULL "
+                f"AND {ctx.visible_sql(conn, alias='f')} "
+                "GROUP BY fe.entity_norm",
+                params,
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return None
+        for row in rows:
+            ent = str(row["entity_norm"])
+            agg_df[ent] = agg_df.get(ent, 0) + int(row["df"] or 0)
+            for past_val in (row["max_vf_past"], row["max_vt_past"]):
+                if past_val is not None and str(past_val) > agg_floor[ent]:
+                    agg_floor[ent] = str(past_val)
+            for fut_val in (row["min_vf_future"], row["min_vt_future"]):
+                if fut_val is not None and str(fut_val) < agg_ceil[ent]:
+                    agg_ceil[ent] = str(fut_val)
+
+    with _cache_lock:
+        for ent in missing:
+            tkey = (*base_key, ent)
+            _entity_df_targeted_cache[tkey] = (conns, agg_df[ent], (agg_floor[ent], agg_ceil[ent]))
+            _entity_df_targeted_cache.move_to_end(tkey)
+            while len(_entity_df_targeted_cache) > _TARGETED_DF_CACHE_MAX:
+                _entity_df_targeted_cache.popitem(last=False)
+            result[ent] = agg_df[ent]
+    return result
+
+
 def _generic_entities(ctx: Context, total: int, now: str) -> set[str]:
     """Entities that represent the scope or appear too widely to signal a conflict."""
     generic = {ctx.scope.business.casefold(), ctx.scope.agent.casefold()}
@@ -641,11 +744,20 @@ def _has_superseded(ctx: Context) -> bool:
             return cached[1]
     found = False
     for conn in conns:
-        row = conn.execute(
-            "SELECT 1 FROM facts f WHERE f.superseded_by IS NOT NULL AND f.retracted_at IS NULL "
-            f"AND {ctx.visible_sql(conn, alias='f')} LIMIT 1",
-            ctx.params,
-        ).fetchone()
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM facts f INDEXED BY facts_live_superseded "
+                "WHERE f.superseded_by IS NOT NULL AND f.retracted_at IS NULL "
+                f"AND {ctx.visible_sql(conn, alias='f')} LIMIT 1",
+                ctx.params,
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = conn.execute(
+                "SELECT 1 FROM facts f "
+                "WHERE f.superseded_by IS NOT NULL AND f.retracted_at IS NULL "
+                f"AND {ctx.visible_sql(conn, alias='f')} LIMIT 1",
+                ctx.params,
+            ).fetchone()
         if row is not None:
             found = True
             break

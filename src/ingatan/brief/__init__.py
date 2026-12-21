@@ -14,6 +14,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 
 from ingatan import episodes, proposals, timeutil
+from ingatan.brief.actr import select_by_actr
 from ingatan.scope import DEFAULT_EPISODE_SHARE, Context
 from ingatan.search import CONFIDENCE_CHECK_FIRST, is_valid_sql, open_conflict_ids
 
@@ -73,6 +74,8 @@ class _Item:
     prefix: str = ""
     body: str = ""
     suffix: str = ""
+    created_at: str = ""
+    last_used: str = ""
 
     def clipped(self, cap: int) -> _Item:
         """This item with its text cut to make the line at most `cap` characters (best
@@ -131,11 +134,15 @@ def _item(row: sqlite3.Row, tags: list[str]) -> _Item:
         prefix=f"- [{row['id']}] ",
         body=_flat(row["text"]),
         suffix=suffix,
+        created_at=str(row["valid_from"]),
+        last_used=str(row["last_used"]) if row["last_used"] else "",
     )
 
 
 def _facts(
-    ctx: Context, *, exclude_ids: AbstractSet[str] = frozenset()
+    ctx: Context,
+    *,
+    exclude_ids: AbstractSet[str] = frozenset(),
 ) -> tuple[list[_Item], dict[str, list[_Item]], int]:
     """Valid, visible facts: (check-first items, items per tier, pins omitted past cap)."""
     now = timeutil.iso(timeutil.now())
@@ -318,6 +325,8 @@ def _fit_core(
     limit: int,
     omitted_pins: int = 0,
     profile: list[_Item] | None = None,
+    *,
+    actr_alpha: float = 0.0,
 ) -> str:
     """The core sections cut down to at most `limit` characters."""
     # No line may take more than a share of the brief: one very long fact must not push out
@@ -364,11 +373,56 @@ def _fit_core(
 
     # Drop the least used facts across the three sections. First a coarse cut: whatever lies
     # past `limit` characters of lines can never fit, which keeps this fast for huge stores.
-    everyone = sorted(
-        ((i, name) for name, items in tiers.items() for i in items),
-        key=lambda pair: pair[0].rank,
-        reverse=True,
-    )
+    use_actr = actr_alpha > 0.0 and n_facts > 1
+    if use_actr:
+        now_ref = timeutil.now()
+        pinned_all = sorted(
+            ((i, name) for name, items in tiers.items() for i in items if i.rank[0] == 1),
+            key=lambda pair: pair[0].rank,
+            reverse=True,
+        )
+        normal_all = sorted(
+            ((i, name) for name, items in tiers.items() for i in items if i.rank[0] == 0),
+            key=lambda pair: (pair[0].created_at, pair[0].rank[6], pair[0].rank[7]),
+            reverse=True,
+        )
+        overhead_base = len(
+            _core(header, shown_check, omitted_check, empty_tiers, total, shown_profile)
+        )
+        avail_for_facts = max(0, limit - overhead_base - 40)
+        pin_used = sum(len(item.line) + 1 for item, _ in pinned_all)
+        avail_normal = max(0, avail_for_facts - pin_used)
+        # Estimate how many normal items fit in `avail_normal`, then pick them via ACT-R.
+        avg_len = (
+            max(1, sum(len(item.line) + 1 for item, _ in normal_all) // len(normal_all))
+            if normal_all
+            else 1
+        )
+        fit_count = max(1, min(len(normal_all), avail_normal // avg_len)) if normal_all else 0
+        if 0 < fit_count < len(normal_all):
+            selected_normal = select_by_actr(
+                normal_all,
+                fit_count,
+                alpha=actr_alpha,
+                reference=now_ref,
+                created_at_fn=lambda pair: pair[0].created_at,
+                reinforcement_fn=lambda pair: (
+                    (pair[0].last_used[:10],) if pair[0].last_used else ()
+                ),
+            )
+            sel_ids = {id(pair[0]) for pair in selected_normal}
+            rest_normal = [pair for pair in normal_all if id(pair[0]) not in sel_ids]
+            everyone = [*pinned_all, *selected_normal, *rest_normal]
+        else:
+            everyone = [*pinned_all, *normal_all]
+        priority_of = {id(item): idx for idx, (item, _) in enumerate(everyone)}
+    else:
+        everyone = sorted(
+            ((i, name) for name, items in tiers.items() for i in items),
+            key=lambda pair: pair[0].rank,
+            reverse=True,
+        )
+        priority_of = {}
     used = 0
     kept: set[int] = set()
     for position, (item, _) in enumerate(everyone):
@@ -381,6 +435,11 @@ def _fit_core(
     tiers = {
         name: [item for item in items if id(item) in kept_objs] for name, items in tiers.items()
     }
+    if use_actr:
+        tiers = {
+            name: sorted(items, key=lambda item: priority_of.get(id(item), 10**9))
+            for name, items in tiers.items()
+        }
     while True:
         text = _core(
             header, shown_check, omitted_check, tiers, total - _count(tiers), shown_profile
@@ -390,7 +449,10 @@ def _fit_core(
         victims = [(items[-1], name) for name, items in tiers.items() if items]
         if not victims:
             break
-        _, name = min(victims, key=lambda pair: pair[0].rank)
+        if use_actr:
+            _, name = max(victims, key=lambda pair: priority_of.get(id(pair[0]), 10**9))
+        else:
+            _, name = min(victims, key=lambda pair: pair[0].rank)
         tiers[name].pop()
 
     # Not even the most used fact fits next to the check-first list. Dropping from the least
@@ -542,7 +604,9 @@ def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = Non
     check, tiers, omitted_pins = _facts(ctx, exclude_ids=profile_ids)
     text = _core(header, check, 0, tiers, omitted_pins, profile)
     if len(text) > limit:
-        text = _fit_core(header, check, tiers, limit, omitted_pins, profile)
+        text = _fit_core(
+            header, check, tiers, limit, omitted_pins, profile, actr_alpha=ctx.scope.actr_alpha
+        )
 
     if offer_episodes:
         found = _peek_episodes(ctx, episodes.MAX_OFFER)
@@ -554,7 +618,15 @@ def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = Non
                 len(_EPISODES_HEAD) + 1 + len(_episode_block(found[0], None, None)),
                 int(limit * share),
             )
-            smaller = _fit_core(header, check, tiers, limit - room, omitted_pins, profile)
+            smaller = _fit_core(
+                header,
+                check,
+                tiers,
+                limit - room,
+                omitted_pins,
+                profile,
+                actr_alpha=ctx.scope.actr_alpha,
+            )
             _, count = _with_episodes(smaller, found, limit)
             if count:
                 text = smaller
