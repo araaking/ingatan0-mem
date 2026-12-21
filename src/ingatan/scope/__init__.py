@@ -46,10 +46,12 @@ __all__ = [
     "GLOBAL_NAME",
     "HOME_CONFIG_NAME",
     "LLM_PROVIDERS",
+    "MAX_ACTR_ALPHA",
     "MAX_EMBED_THREADS",
     "MAX_EPISODE_SHARE",
     "MAX_HOOK_DEADLINE_MS",
     "MAX_RERANK_TIMEOUT_MS",
+    "MAX_TOUCH_THROTTLE_SECONDS",
     "MIN_HOOK_DEADLINE_MS",
     "NAME_PATTERN",
     "PROJECT_EMBED_PROVIDERS",
@@ -116,6 +118,8 @@ DEFAULT_RECALL_FUSION = "rrf"
 RECALL_FUSION_MODES = ("rrf", "interleave", "magnitude")
 DEFAULT_RERANK_TIMEOUT_MS = 150
 MAX_RERANK_TIMEOUT_MS = 10_000
+MAX_TOUCH_THROTTLE_SECONDS = 3600.0
+MAX_ACTR_ALPHA = 10.0
 DEFAULT_HOOK_DEADLINE_MS = 1800
 MIN_HOOK_DEADLINE_MS = 100
 MAX_HOOK_DEADLINE_MS = 10_000
@@ -175,6 +179,7 @@ class EmbeddingConfig:
     static_table: str = ""
     reranker: str = "none"
     reranker_model: str = ""
+    reranker_model_dir: str = ""
     reranker_multilingual: bool = False
     reranker_timeout_ms: int = DEFAULT_RERANK_TIMEOUT_MS
 
@@ -841,7 +846,7 @@ def parse_lexical_prf(config: Mapping[str, Any], origin: str) -> bool | None:
 
 
 def parse_touch_throttle_seconds(config: Mapping[str, Any], origin: str) -> float | None:
-    """`[recall] touch_throttle_seconds` (>= 0, finite), or None when unset."""
+    """`[recall] touch_throttle_seconds` (finite float in `[0.0, 3600.0]`), or None when unset."""
     sec = config.get("recall")
     if isinstance(sec, dict) and "touch_throttle_seconds" in sec:
         raw = sec["touch_throttle_seconds"]  # pyright: ignore[reportUnknownVariableType]
@@ -850,16 +855,38 @@ def parse_touch_throttle_seconds(config: Mapping[str, Any], origin: str) -> floa
             or not isinstance(raw, (int, float))
             or not math.isfinite(float(raw))
             or float(raw) < 0.0
+            or float(raw) > MAX_TOUCH_THROTTLE_SECONDS
         ):
             raise ConfigError(
-                f"[recall] touch_throttle_seconds in {origin} must be a non-negative finite number."
+                f"[recall] touch_throttle_seconds in {origin} must be a finite number "
+                f"between 0 and {MAX_TOUCH_THROTTLE_SECONDS:g}."
             )
         return float(raw)
     return None
 
 
+def _resolve_touch_throttle_seconds(
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> float:
+    home_tt = parse_touch_throttle_seconds(home_cfg, home_origin)
+    chosen = 0.0 if home_tt is None else home_tt
+    proj_sec = project_cfg.get("recall")
+    if isinstance(proj_sec, dict) and "touch_throttle_seconds" in proj_sec:
+        proj_tt = parse_touch_throttle_seconds(project_cfg, project_origin)
+        if proj_tt is not None and proj_tt != chosen:
+            _warn(
+                f"[recall] touch_throttle_seconds in {project_origin} is ignored: usage-write "
+                f"throttling is set only in {home_origin}, so a repository cannot disable "
+                "recall usage tracking."
+            )
+    return chosen
+
+
 def parse_actr_alpha(config: Mapping[str, Any], origin: str) -> float | None:
-    """`[brief] actr_alpha` (>= 0, finite), or None when unset."""
+    """`[brief] actr_alpha` (finite float in `[0.0, 10.0]`), or None when unset."""
     sec = config.get("brief")
     if isinstance(sec, dict) and "actr_alpha" in sec:
         raw = sec["actr_alpha"]  # pyright: ignore[reportUnknownVariableType]
@@ -868,9 +895,11 @@ def parse_actr_alpha(config: Mapping[str, Any], origin: str) -> float | None:
             or not isinstance(raw, (int, float))
             or not math.isfinite(float(raw))
             or float(raw) < 0.0
+            or float(raw) > MAX_ACTR_ALPHA
         ):
             raise ConfigError(
-                f"[brief] actr_alpha in {origin} must be a non-negative finite number."
+                f"[brief] actr_alpha in {origin} must be a finite number "
+                f"between 0 and {MAX_ACTR_ALPHA:g}."
             )
         return float(raw)
     return None
@@ -1167,9 +1196,14 @@ def _resolve_provider(
         return from_home, False
     allowed = " or ".join(f'"{name}"' for name in project_may_choose)
     model_note = " Its model setting is ignored with it." if "model" in project_sec else ""
+    reason = (
+        "because it loads a local table path that requires trusted home or environment config"
+        if section == "embeddings" and from_project == "static"
+        else "because this provider sends text off this machine"
+    )
     _warn(
         f'[{section}] provider = "{from_project}" in {project_origin} is ignored: a project '
-        f"file may only choose {allowed}, because this provider sends text off this machine."
+        f"file may only choose {allowed}, {reason}."
         f"{model_note} To use it, set it under [{section}] in {home_origin} or set {env_name}."
     )
     return from_home, True
@@ -1333,20 +1367,96 @@ def parse_embeddings(
                 f"got {static_table!r}."
             )
         static_table = str(expanded_static)
-    raw_reranker = pick_str("reranker", "INGATAN_RERANKER").casefold() or "none"
+
+    def warn_ignored_project_rerank(key: str, env_name: str, chosen: object) -> None:
+        if key not in proj_map or (source.get(env_name) or "").strip():
+            return
+        proj_val = proj_map[key]
+        if isinstance(proj_val, str) and isinstance(chosen, str):
+            if proj_val.strip().casefold() == chosen.strip().casefold():
+                return
+        elif proj_val == chosen:
+            return
+        _warn(
+            f"[embeddings] {key} in {project_origin} is ignored: reranker settings are read "
+            f"only from {home_origin} or {env_name}, so a repository cannot enable local "
+            "reranking, alter language guards, or stall recall."
+        )
+
+    def pick_trusted_int(
+        key: str,
+        env_name: str,
+        default: int,
+        *,
+        minimum: int,
+        maximum: int | None = None,
+    ) -> int:
+        from_env = (source.get(env_name) or "").strip()
+        raw_val: object = from_env if from_env else home_map.get(key, default)
+        bound = (
+            f"an integer between {minimum} and {maximum}"
+            if maximum is not None
+            else f"an integer >= {minimum}"
+        )
+        if isinstance(raw_val, bool):
+            raise ConfigError(f"[embeddings] {key} must be {bound}.")
+        if isinstance(raw_val, str):
+            try:
+                parsed = int(raw_val)
+            except ValueError as exc:
+                raise ConfigError(f"[embeddings] {key} must be {bound}.") from exc
+        elif isinstance(raw_val, int):
+            parsed = raw_val
+        else:
+            raise ConfigError(f"[embeddings] {key} must be {bound}.")
+        if parsed < minimum or (maximum is not None and parsed > maximum):
+            raise ConfigError(f"[embeddings] {key} must be {bound}.")
+        return parsed
+
+    def pick_trusted_bool(key: str, env_name: str) -> bool:
+        from_env = (source.get(env_name) or "").strip()
+        if from_env:
+            return parse_bool(from_env, label=env_name)
+        if key in home_map:
+            return parse_bool(home_map[key], label=f"[embeddings] {key}")
+        return False
+
+    raw_reranker = pick_trusted("reranker", "INGATAN_RERANKER").casefold() or "none"
     if raw_reranker not in RERANK_PROVIDERS:
         raise ConfigError(
             f"Unknown embeddings reranker {raw_reranker!r}. "
             f"Use one of: {', '.join(RERANK_PROVIDERS)}."
         )
-    reranker_model = pick_str("reranker_model", "INGATAN_RERANKER_MODEL")
-    reranker_multilingual = pick_bool("reranker_multilingual", "INGATAN_RERANKER_MULTILINGUAL")
-    reranker_timeout_ms = pick_int(
+    warn_ignored_project_rerank("reranker", "INGATAN_RERANKER", raw_reranker)
+    reranker_model = pick_trusted("reranker_model", "INGATAN_RERANKER_MODEL")
+    warn_ignored_project_rerank("reranker_model", "INGATAN_RERANKER_MODEL", reranker_model)
+    reranker_model_dir = pick_trusted("reranker_model_dir", "INGATAN_RERANKER_MODEL_DIR")
+    warn_ignored_project_rerank(
+        "reranker_model_dir", "INGATAN_RERANKER_MODEL_DIR", reranker_model_dir
+    )
+    if reranker_model_dir:
+        expanded_rr = Path(reranker_model_dir).expanduser()
+        if not expanded_rr.is_absolute():
+            raise ConfigError(
+                "[embeddings] reranker_model_dir (or INGATAN_RERANKER_MODEL_DIR) must be an "
+                f"absolute path, got {reranker_model_dir!r}."
+            )
+        reranker_model_dir = str(expanded_rr)
+    reranker_multilingual = pick_trusted_bool(
+        "reranker_multilingual", "INGATAN_RERANKER_MULTILINGUAL"
+    )
+    warn_ignored_project_rerank(
+        "reranker_multilingual", "INGATAN_RERANKER_MULTILINGUAL", reranker_multilingual
+    )
+    reranker_timeout_ms = pick_trusted_int(
         "reranker_timeout_ms",
         "INGATAN_RERANKER_TIMEOUT_MS",
         DEFAULT_RERANK_TIMEOUT_MS,
         minimum=1,
         maximum=MAX_RERANK_TIMEOUT_MS,
+    )
+    warn_ignored_project_rerank(
+        "reranker_timeout_ms", "INGATAN_RERANK_TIMEOUT_MS", reranker_timeout_ms
     )
     return EmbeddingConfig(
         provider=provider,
@@ -1365,6 +1475,7 @@ def parse_embeddings(
         static_table=static_table,
         reranker=raw_reranker,
         reranker_model=reranker_model,
+        reranker_model_dir=reranker_model_dir,
         reranker_multilingual=reranker_multilingual,
         reranker_timeout_ms=reranker_timeout_ms,
     )
@@ -1645,13 +1756,7 @@ def resolve_scope(
             )
         ),
         touch_throttle_seconds=(
-            proj_tt
-            if (proj_tt := parse_touch_throttle_seconds(config, project_origin)) is not None
-            else (
-                home_tt
-                if (home_tt := parse_touch_throttle_seconds(home_cfg, home_origin)) is not None
-                else 0.0
-            )
+            _resolve_touch_throttle_seconds(config, project_origin, home_cfg, home_origin)
         ),
         actr_alpha=(
             proj_actr

@@ -1193,7 +1193,7 @@ def recall(
         rr_cfg = rerank.RerankConfig(
             provider=rr_provider,
             model=emb_cfg.reranker_model,
-            model_dir=emb_cfg.model_dir,
+            model_dir=emb_cfg.reranker_model_dir,
             top_n=rerank.MAX_RERANK_POOL,
             timeout_ms=emb_cfg.reranker_timeout_ms,
             multilingual=emb_cfg.reranker_multilingual,

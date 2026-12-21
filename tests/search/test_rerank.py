@@ -7,6 +7,7 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -174,3 +175,82 @@ def test_local_onnx_reranker_fails_open_when_model_absent(tmp_path: Path) -> Non
     assert res.reason in ("error:FileNotFoundError", "error:ImportError")
     assert res.items == ["a", "b"]
     assert rerank.unload() == 0
+
+
+def test_cross_encoder_output_shape_rejects_embedding_shapes(tmp_path: Path) -> None:
+    class _FakeArray:
+        def __init__(self, shape: tuple[int, ...], values: list[Any]) -> None:
+            self.shape = shape
+            self._values = values
+
+        def __getitem__(self, idx: Any) -> Any:
+            if isinstance(idx, tuple):
+                cur: Any = self._values
+                for pos in idx:
+                    cur = cur[pos]
+                return cur
+            return self._values[idx]
+
+    assert rerank._extract_cross_encoder_score(_FakeArray((1,), [0.75])) == pytest.approx(0.75)
+    assert rerank._extract_cross_encoder_score(_FakeArray((1, 1), [[0.25]])) == pytest.approx(0.25)
+    assert rerank._extract_cross_encoder_score(_FakeArray((1, 2), [[-1.0, 2.5]])) == pytest.approx(
+        2.5
+    )
+
+    for bad_shape in ((1, 384), (1, 16, 384), (2, 2), ()):
+        with pytest.raises(ValueError, match="Unexpected reranker output shape"):
+            rerank._extract_cross_encoder_score(_FakeArray(bad_shape, [[0.1, 0.2]]))
+
+    # Traversal and missing named model folder refuse to load a different model in model_dir.
+    assert (
+        rerank._get_local_reranker(
+            rerank.RerankConfig(provider="local", model_dir=str(tmp_path), model="../escape")
+        )
+        is None
+    )
+    assert (
+        rerank._get_local_reranker(
+            rerank.RerankConfig(
+                provider="local", model_dir=str(tmp_path), model="nonexistent-model"
+            )
+        )
+        is None
+    )
+    sub = tmp_path / "bge-reranker"
+    sub.mkdir()
+    rr = rerank._get_local_reranker(
+        rerank.RerankConfig(provider="local", model_dir=str(tmp_path), model="bge-reranker")
+    )
+    assert rr is not None and rr._model_dir == sub.resolve()
+    rerank.unload()
+
+
+def test_local_onnx_reranker_fails_open_on_embedding_shape_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    np = pytest.importorskip("numpy")
+
+    class _FakeSession:
+        def __init__(self, output: Any) -> None:
+            self._output = output
+
+        def run(self, _names: Any, _feed: Any) -> list[Any]:
+            return [self._output]
+
+    class _FakeTokenizer:
+        def encode(self, text: str, out_type: Any = int) -> list[int]:
+            del out_type
+            return [1, 2][: max(1, len(text))]
+
+    for bad_out in (np.zeros((1, 384), dtype=np.float32), np.zeros((1, 4, 384), dtype=np.float32)):
+        rr = rerank.LocalOnnxReranker(tmp_path)
+        monkeypatch.setattr(
+            rr,
+            "_ensure_loaded",
+            lambda out=bad_out: (_FakeSession(out), _FakeTokenizer(), {"input_ids"}),
+        )
+        cfg = rerank.RerankConfig(provider="callable", timeout_ms=500)
+        res = rerank.rerank_candidates("shipping price", ["d1", "d2"], config=cfg, reranker=rr)
+        assert not res.reranked
+        assert res.reason == "error:ValueError"
+        assert res.items == ["d1", "d2"]

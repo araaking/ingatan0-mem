@@ -317,10 +317,7 @@ class LocalOnnxReranker:
             }
             output = session.run(None, {k: v for k, v in feed.items() if k in inputs})[0]
             arr = np.asarray(output, dtype=np.float64)
-            if arr.ndim == 2 and arr.shape[1] >= 2:
-                scores.append(float(arr[0, 1]))
-            else:
-                scores.append(float(arr.reshape(-1)[0]))
+            scores.append(_extract_cross_encoder_score(arr))
         return scores
 
     def unload(self) -> int:
@@ -332,6 +329,29 @@ class LocalOnnxReranker:
             return had
 
 
+def _extract_cross_encoder_score(arr: Any) -> float:
+    """Strictly extract one cross-encoder logit, rejecting embedding-shaped outputs."""
+    shape = tuple(int(dim) for dim in arr.shape)
+    if len(shape) == 1 and shape[0] == 1:
+        return float(arr[0])
+    if len(shape) == 2 and shape[0] == 1 and shape[1] == 1:
+        return float(arr[0, 0])
+    if len(shape) == 2 and shape[0] == 1 and shape[1] == 2:
+        return float(arr[0, 1])
+    raise ValueError(f"Unexpected reranker output shape {shape}; expected (1,), (1, 1), or (1, 2).")
+
+
+def _safe_model_name(name: str) -> str | None:
+    clean = name.strip()
+    if not clean:
+        return ""
+    if ".." in clean or "\\" in clean or "/" in clean or "\x00" in clean:
+        return None
+    if len(clean) >= 2 and clean[1] == ":":
+        return None
+    return clean
+
+
 _local_lock = threading.Lock()
 _local_cache: dict[tuple[str, str, int], LocalOnnxReranker] = {}
 
@@ -339,11 +359,25 @@ _local_cache: dict[tuple[str, str, int], LocalOnnxReranker] = {}
 def _get_local_reranker(cfg: RerankConfig) -> LocalOnnxReranker | None:
     if not cfg.model_dir.strip():
         return None
-    key = (str(Path(cfg.model_dir).resolve()), cfg.model.strip(), max(1, cfg.threads))
+    safe_model = _safe_model_name(cfg.model)
+    if safe_model is None:
+        return None
+    base = Path(cfg.model_dir).resolve()
+    if safe_model:
+        candidate = (base / safe_model).resolve()
+        if base in candidate.parents and candidate.is_dir():
+            target = candidate
+        elif base.name == safe_model and base.is_dir():
+            target = base
+        else:
+            return None
+    else:
+        target = base
+    key = (str(target), safe_model, max(1, cfg.threads))
     with _local_lock:
         found = _local_cache.get(key)
         if found is None:
-            found = LocalOnnxReranker(cfg.model_dir, threads=cfg.threads)
+            found = LocalOnnxReranker(target, threads=cfg.threads)
             _local_cache[key] = found
         return found
 

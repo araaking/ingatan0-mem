@@ -227,6 +227,7 @@ def _load_open_conflicts(
 
 
 def _load_dead_ends(ctx: Context, max_dead_ends: int) -> list[DeadEndLesson]:
+    """Load top recurring `recall_misses` (business-shared: table has no `agent` column)."""
     if max_dead_ends <= 0:
         return []
     merged: dict[str, tuple[str, int, str, str]] = {}

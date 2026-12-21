@@ -120,30 +120,63 @@ def test_static_provider_and_wave3_config_validation(
         'business = "tokoku"\nagent = "budi"\n'
         "[embeddings]\n"
         f'static_table = "{tmp_path / "untrusted.istv"}"\n'
+        'reranker = "local"\n'
+        'reranker_model = "evil-model"\n'
+        f'reranker_model_dir = "{tmp_path / "evil-dir"}"\n'
+        "reranker_multilingual = true\n"
+        "reranker_timeout_ms = 10000\n"
         "[recall]\n"
         'fusion = "magnitude"\n'
         "lexical_prf = true\n"
-        "touch_throttle_seconds = 30.0\n"
+        "touch_throttle_seconds = 999.0\n"
         "[brief]\n"
         "actr_alpha = 1.5\n",
         encoding="utf-8",
     )
     ingatan_home.mkdir(parents=True, exist_ok=True)
     (ingatan_home / "config.toml").write_text(
-        '[embeddings]\nprovider = "static"\nreranker = "none"\nreranker_timeout_ms = 200\n',
+        '[embeddings]\nprovider = "static"\nreranker = "none"\nreranker_timeout_ms = 200\n'
+        "[recall]\ntouch_throttle_seconds = 30.0\n",
         encoding="utf-8",
     )
     env = {"INGATAN_HOME": str(ingatan_home)}
     scope = resolve_scope(repo, env=env)
+    err = capsys.readouterr().err
     assert scope.embeddings.provider == "static"
     assert scope.embeddings.static_table == ""
     assert scope.embeddings.reranker == "none"
+    assert scope.embeddings.reranker_model == ""
+    assert scope.embeddings.reranker_model_dir == ""
+    assert scope.embeddings.reranker_multilingual is False
     assert scope.embeddings.reranker_timeout_ms == 200
     assert scope.fusion == "magnitude"
     assert scope.lexical_prf is True
     assert scope.touch_throttle_seconds == 30.0
     assert scope.actr_alpha == 1.5
-    assert "static_table" in capsys.readouterr().err
+    for ignored in (
+        "static_table",
+        "reranker",
+        "reranker_model",
+        "reranker_model_dir",
+        "reranker_multilingual",
+        "reranker_timeout_ms",
+        "touch_throttle_seconds",
+    ):
+        assert ignored in err, f"Expected warning for {ignored!r}, got: {err}"
+
+    # Project `.ingatan.toml` provider="static" warning cites local table path, not remote upload.
+    static_repo = tmp_path / "static-repo"
+    static_repo.mkdir()
+    (static_repo / ".ingatan.toml").write_text(
+        'business = "tokoku"\nagent = "budi"\n[embeddings]\nprovider = "static"\n',
+        encoding="utf-8",
+    )
+    (ingatan_home / "config.toml").write_text("", encoding="utf-8")
+    static_scope = resolve_scope(static_repo, env=env)
+    static_err = capsys.readouterr().err
+    assert static_scope.embeddings.provider == "none"
+    assert "local table path" in static_err
+    assert "off this machine" not in static_err
 
     # Absent static table fails open cleanly (FTS5 recall still works).
     assert embed.embed_text(scope.embeddings, "uji coba") is None
@@ -153,26 +186,33 @@ def test_static_provider_and_wave3_config_validation(
         res = search.recall(ctx, "tarif kurir reguler", touch=False)
         assert [hit.id for hit in res.facts] == [fid]
 
-    # Invalid static_table relative path rejected.
+    # Invalid static_table / reranker_model_dir relative paths rejected.
     with pytest.raises(ConfigError):
         resolve_scope(repo, env={**env, "INGATAN_STATIC_TABLE": "relative/table.istv"})
+    with pytest.raises(ConfigError):
+        resolve_scope(repo, env={**env, "INGATAN_RERANKER_MODEL_DIR": "relative/reranker"})
 
-    # Invalid fusion / negative throttle / negative actr_alpha / unknown reranker rejected.
+    # Invalid/unbounded fusion, throttle, actr_alpha, and reranker rejected.
     bad_repo = tmp_path / "bad"
     bad_repo.mkdir()
     for bad_toml in (
         'business = "tokoku"\nagent = "budi"\n[recall]\nfusion = "magic"\n',
         'business = "tokoku"\nagent = "budi"\n[recall]\ntouch_throttle_seconds = -1\n',
+        'business = "tokoku"\nagent = "budi"\n[recall]\ntouch_throttle_seconds = 3601\n',
         'business = "tokoku"\nagent = "budi"\n[brief]\nactr_alpha = -0.5\n',
-        'business = "tokoku"\nagent = "budi"\n[embeddings]\nreranker = "remote"\n',
+        'business = "tokoku"\nagent = "budi"\n[brief]\nactr_alpha = 11.0\n',
     ):
         (bad_repo / ".ingatan.toml").write_text(bad_toml, encoding="utf-8")
         with pytest.raises(ConfigError):
             resolve_scope(bad_repo, env=env)
+    with pytest.raises(ConfigError):
+        resolve_scope(repo, env={**env, "INGATAN_RERANKER": "remote"})
 
 
 def test_recall_reranker_wiring_fail_open_and_transaction_guard(
     make_ctx: MakeContext,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     ctx = make_ctx()
     fid_a = facts.remember(
@@ -205,6 +245,45 @@ def test_recall_reranker_wiring_fail_open_and_transaction_guard(
     reranked = search.recall(ctx, "laporan penjualan tokoku", touch=False, reranker=rev)
     assert rev.calls == 1
     assert [h.id for h in reranked.facts[:2]] == [second, first]
+
+    # core.py must never pass embedding `model_dir` into RerankConfig.
+    from ingatan.search import rerank as rerank_mod
+
+    seen_dirs: list[str] = []
+    orig_rr = rerank_mod.rerank_candidates
+
+    def spy_rr(*args: Any, **kwargs: Any) -> Any:
+        seen_dirs.append(kwargs["config"].model_dir)
+        return orig_rr(*args, **kwargs)
+
+    monkeypatch.setattr(rerank_mod, "rerank_candidates", spy_rr)
+    embed_only_dir = str(tmp_path / "embed-models")
+    rerank_only_dir = str(tmp_path / "rerank-models")
+    iso_scope = dataclasses.replace(
+        ctx.scope,
+        embeddings=EmbeddingConfig(
+            reranker="local",
+            model_dir=embed_only_dir,
+            reranker_model_dir="",
+        ),
+    )
+    iso_ctx = Context(iso_scope, ctx.business, ctx.glob)
+    res_no_rr_dir = search.recall(iso_ctx, "laporan penjualan tokoku", touch=False)
+    assert seen_dirs[-1] == ""
+    assert [h.id for h in res_no_rr_dir.facts[:2]] == [first, second]
+
+    iso_scope_2 = dataclasses.replace(
+        ctx.scope,
+        embeddings=EmbeddingConfig(
+            reranker="local",
+            model_dir=embed_only_dir,
+            reranker_model_dir=rerank_only_dir,
+        ),
+    )
+    iso_ctx_2 = Context(iso_scope_2, ctx.business, ctx.glob)
+    search.recall(iso_ctx_2, "laporan penjualan tokoku", touch=False)
+    assert seen_dirs[-1] == rerank_only_dir
+    monkeypatch.setattr(rerank_mod, "rerank_candidates", orig_rr)
 
     class BoomReranker:
         def score(self, query: str, documents: Sequence[str]) -> Sequence[float]:
@@ -375,3 +454,15 @@ def test_focus_helper_and_actr_brief_opt_in(
     actr_brief = brief.build(actr_ctx, offer_episodes=False, budget=130)
     assert newest_id in actr_brief  # newest recency head preserved
     assert old_reinf in actr_brief  # reinforced older fact promoted into tight budget
+
+    # When everything fits (no overflow), rank order (use_count) is preserved even with actr_alpha.
+    rule_id = facts.remember(
+        ctx, "Selalu kirim nota PDF setelah pembayaran lunas.", category="rule", tier="business"
+    ).fact_id
+    assert rule_id
+    full_default = brief.build(ctx, offer_episodes=False, budget=600)
+    full_actr = brief.build(actr_ctx, offer_episodes=False, budget=600)
+    assert rule_id in full_actr
+    assert full_actr.index(rule_id) < full_actr.index(newest_id)
+    assert full_actr.index(old_reinf) < full_actr.index(newest_id)
+    assert full_default.index(old_reinf) < full_default.index(newest_id)
