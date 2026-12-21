@@ -18,7 +18,6 @@ from ingatan.search import embed, trust
 from ingatan.search._cache import (
     _generic_entities,
     _json_dict,
-    _json_list,
     _open_conflict_ids,
     _valid_fact_count,
 )
@@ -27,6 +26,7 @@ from ingatan.search.dates import DateWindow, TemporalHints, temporal_alignment_s
 from ingatan.search.feedback import feedback_factor as _compute_feedback_factor
 from ingatan.search.feedback import feedback_for_facts
 from ingatan.search.lexical import (
+    _WORD,
     COVERAGE_WEIGHT,
     DATE_WEIGHT,
     EXPANDED_WEIGHT,
@@ -41,14 +41,15 @@ from ingatan.search.lexical import (
     SEMANTIC_PRF_WEIGHT,
     SEMANTIC_WEIGHT,
     TEMPORAL_SOFT_WEIGHT,
-    _bm25_scores,
     _Candidate,
     _competition_ranks,
     _entity_count,
+    _fact_match_ids,
     _fold,
     _is_proper_noun_token,
     _matched_term_count,
 )
+from ingatan.search.stopwords import CONFLICT_NOISE_WORDS, STOPWORDS
 from ingatan.search.vocab import RARE_TERM_COVERAGE_BOOST, RARE_TERM_MAX_DF
 
 RECENCY_BOOST = 0.04
@@ -61,6 +62,174 @@ CONFIDENCE_CHECK_FIRST = 0.35
 CONFIDENCE_MIN_FACTOR = 0.90
 ROLE_BOOST = 0.25 / (RRF_K + 1)
 VERIFIED_BOOST = 0.015
+
+MAGNITUDE_RANK_K = 20.0
+MAGNITUDE_DENSE_SPAN = 0.30
+MAGNITUDE_DENSE_ALPHA = 0.72
+MAGNITUDE_DENSE_RRF_BETA = 0.28
+MAGNITUDE_LEX_ALPHA = 0.75
+MAGNITUDE_LEX_RRF_BETA = 0.25
+MAGNITUDE_GEO_BONUS = 0.15
+MAGNITUDE_COV_BONUS = 0.15
+
+
+def rank_space_rrf_score(rank: int, weight: float, k: int = RRF_K) -> float:
+    """Rank-space boosted RRF score (`hindsight/recall_boost.py`).
+
+    Uses `1 / (k + rank / weight)` when `weight >= 1.0`, so a boosted arm at rank `r` beats
+    an unboosted arm at rank `s` iff `r < weight * s`, independent of `k` and pool size.
+    For `0 < weight < 1.0`, returns standard `weight / (k + rank)`.
+    """
+    if rank <= 0 or weight <= 0.0:
+        return 0.0
+    if weight >= 1.0:
+        return 1.0 / (k + rank / weight)
+    return weight / (k + rank)
+
+
+def rank_space_rrf_delta(rank: int, weight: float, k: int = RRF_K) -> float:
+    """Delta promoting an unboosted `1 / (k + rank)` contribution into rank space."""
+    if rank <= 0 or weight <= 1.0:
+        return 0.0
+    return 1.0 / (k + rank / weight) - 1.0 / (k + rank)
+
+
+def interleave_fusion(ranked_lists: Sequence[Sequence[str]]) -> list[str]:
+    """Round-robin fusion across ranked arms (`hindsight/fusion.py`), deduplicated."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+    max_len = max((len(arm) for arm in ranked_lists), default=0)
+    for rank_idx in range(max_len):
+        for arm in ranked_lists:
+            if rank_idx < len(arm):
+                item = arm[rank_idx]
+                if item not in seen:
+                    seen.add(item)
+                    ordered.append(item)
+    return ordered
+
+
+def _normalize_magnitude_channel(
+    raw_scores: Mapping[str, float],
+    *,
+    alpha: float,
+    beta: float,
+    rank_k: float,
+    floor_span: float | None = None,
+) -> dict[str, float]:
+    items = [(fid, float(val)) for fid, val in raw_scores.items() if val > 0.0]
+    if not items:
+        return {}
+    items.sort(key=lambda pair: (-pair[1], pair[0]))
+    max_val = items[0][1]
+    if floor_span is not None:
+        floor = max(max_val - floor_span, 0.0)
+        span = max(max_val - floor, 1e-6)
+    else:
+        floor = 0.0
+        span = max(max_val, 1e-6)
+    out: dict[str, float] = {}
+    for rank_idx, (fid, val) in enumerate(items):
+        mag = max(0.0, min(1.0, (val - floor) / span))
+        rrf = (rank_k + 1.0) / (rank_k + float(rank_idx) + 1.0)
+        out[fid] = alpha * mag + beta * rrf
+    return out
+
+
+def magnitude_hybrid_fusion(
+    dense_scores: Mapping[str, float],
+    lex_scores: Mapping[str, float],
+    idf_cov: Mapping[str, float] | None = None,
+    *,
+    dense_weight: float = 0.55,
+    lex_weight: float = 0.45,
+    geo_bonus: float = MAGNITUDE_GEO_BONUS,
+    cov_bonus: float = MAGNITUDE_COV_BONUS,
+    rank_k: float = MAGNITUDE_RANK_K,
+) -> dict[str, float]:
+    """Magnitude-preserving hybrid fusion (`eling/src/retrieval/channels.rs`).
+
+    Blends normalized score magnitude with rank decay (`0.72*mag + 0.28*rrf` dense,
+    `0.75*mag + 0.25*rrf` lexical), adds geometric consensus `sqrt(d * l)` when both
+    channels fire, and adds optional IDF query-term coverage.
+    """
+    dense_ch = _normalize_magnitude_channel(
+        dense_scores,
+        alpha=MAGNITUDE_DENSE_ALPHA,
+        beta=MAGNITUDE_DENSE_RRF_BETA,
+        rank_k=rank_k,
+        floor_span=MAGNITUDE_DENSE_SPAN,
+    )
+    lex_ch = _normalize_magnitude_channel(
+        lex_scores,
+        alpha=MAGNITUDE_LEX_ALPHA,
+        beta=MAGNITUDE_LEX_RRF_BETA,
+        rank_k=rank_k,
+    )
+    keys = set(dense_ch) | set(lex_ch)
+    if not keys:
+        return {}
+    has_both = bool(dense_ch) and bool(lex_ch)
+    out: dict[str, float] = {}
+    for fid in keys:
+        d = dense_ch.get(fid, 0.0)
+        lex_v = lex_ch.get(fid, 0.0)
+        if has_both:
+            score = dense_weight * d + lex_weight * lex_v + geo_bonus * math.sqrt(d * lex_v)
+        elif dense_ch:
+            score = d
+        else:
+            score = lex_v
+        if idf_cov is not None and fid in idf_cov:
+            score += cov_bonus * max(0.0, min(1.0, float(idf_cov[fid])))
+        out[fid] = score
+    return out
+
+
+def lexical_prf_terms(
+    pool_texts: Sequence[str],
+    query_tokens: AbstractSet[str] | Sequence[str],
+    corpus_dfs: Mapping[str, int],
+    *,
+    max_terms: int = 6,
+    total_docs: int = 0,
+) -> list[str]:
+    """RM3-lite zero-LLM pseudo-relevance feedback term selection from top BM25 hit texts.
+
+    Extracts up to `max_terms` rare content terms absent from `query_tokens`, scored by
+    saturated normalized TF across `pool_texts` times corpus IDF from `corpus_dfs`.
+    """
+    if max_terms <= 0 or not pool_texts:
+        return []
+    blocked = STOPWORDS | CONFLICT_NOISE_WORDS
+    q_folded = {_fold(tok) for tok in query_tokens if tok}
+    tf_weights: dict[str, float] = {}
+    for text in pool_texts:
+        counts: dict[str, int] = {}
+        doc_len = 0
+        for raw in _WORD.findall(text or ""):
+            folded = _fold(raw)
+            if len(folded) < 3 or folded.isdigit() or folded in blocked or folded in q_folded:
+                continue
+            counts[folded] = counts.get(folded, 0) + 1
+            doc_len += 1
+        if doc_len == 0:
+            continue
+        denom = math.log1p(doc_len) + 1.0
+        for term, tf in counts.items():
+            tf_weights[term] = tf_weights.get(term, 0.0) + (1.0 + math.log(tf)) / denom
+    if not tf_weights:
+        return []
+    n_ref = max(total_docs, max(corpus_dfs.values(), default=0) + 1, len(pool_texts), 2)
+    scored: list[tuple[float, int, str]] = []
+    for term, tf_w in tf_weights.items():
+        df = max(0, int(corpus_dfs.get(term, 0)))
+        if total_docs >= 10 and df * 4 > total_docs:
+            continue
+        idf = math.log(1.0 + (n_ref - df + 0.5) / (df + 0.5))
+        scored.append((-round(tf_w * idf, 12), df, term))
+    scored.sort()
+    return [term for _neg_score, _df, term in scored[:max_terms]]
 
 
 def _freshness_factor(row: sqlite3.Row, reference: datetime) -> float:
@@ -230,10 +399,11 @@ def _apply_date_and_entity_signals(
         frozenset(_generic_entities(ctx, total_valid, time_param)) if pool else frozenset()
     )
     expanded_query = f"{query} {' '.join(alias_phrases)}" if alias_phrases else query
+    lowered_expanded = _fold(expanded_query)
     entity_counts_map: dict[str, float] = {}
     for fact_id, cand in pool.items():
         count = _entity_count(
-            _json_list(cand.row["entities"]), expanded_query, exclude=generic_ents
+            cand.entities, expanded_query, exclude=generic_ents, lowered_query=lowered_expanded
         )
         if count:
             entity_counts_map[fact_id] = float(count)
@@ -333,8 +503,10 @@ def _apply_noise_and_tail_gates(
     category: str | None,
     match_tokens: str,
     dropped: dict[str, str] | None,
+    lexical_prf_bm: Mapping[str, float] | None = None,
 ) -> dict[str, _Candidate]:
     """Apply noise, off-topic collision, tail-ratio, between, and category gates."""
+    prf_bm: Mapping[str, float] = lexical_prf_bm if lexical_prf_bm is not None else {}
     if pool and len(tokens) >= MIN_NOISE_GATE_QUERY_TOKENS and non_noise:
         kept: dict[str, _Candidate] = {}
         same_terms = len(target_terms) == len(tokens)
@@ -348,6 +520,7 @@ def _apply_noise_and_tail_gates(
                 or fact_id in sem_scores
                 or fact_id in alias_word_bm
                 or fact_id in alias_tri_bm
+                or fact_id in prf_bm
             ) or (
                 not same_terms
                 and _matched_term_count(blobs[fact_id], tokens, extra, words=word_sets[fact_id])
@@ -395,6 +568,7 @@ def _apply_noise_and_tail_gates(
                     or fid in sem_scores
                     or fid in alias_word_bm
                     or fid in alias_tri_bm
+                    or fid in prf_bm
                     or (window is not None and (fid in date_scores or fid in near_date_scores))
                     or lexical_strength.get(fid, 0.0) >= LEXICAL_TAIL_RATIO
                 )
@@ -405,18 +579,20 @@ def _apply_noise_and_tail_gates(
     if between_window is not None and pool:
         pool = {fid: cand for fid, cand in pool.items() if fid in date_scores}
     if between_window is not None and dropped is not None and tokens:
-        outside: dict[str, _Candidate] = {}
-        _bm25_scores(
-            ctx, "facts_fts", match_tokens, validity_sql, time_param, outside, None, category
-        )
-        dropped.update({fid: "between_filter" for fid in outside if fid not in pool})
+        outside_ids: set[str] = set()
+        for conn in ctx.connections():
+            for row in _fact_match_ids(
+                ctx, conn, "facts_fts", match_tokens, validity_sql, time_param, category
+            ):
+                outside_ids.add(str(row["id"]))
+        dropped.update({fid: "between_filter" for fid in outside_ids if fid not in pool})
 
     if category is not None:
         before_cat = dict(pool) if dropped is not None else None
         pool = {
             fid: cand
             for fid, cand in pool.items()
-            if ("category" in set(cand.row.keys()) and cand.row["category"] == category)
+            if ("category" in cand.keys and cand.row["category"] == category)
         }
         if before_cat is not None and dropped is not None:
             dropped.update({fid: "category_filter" for fid in before_cat if fid not in pool})
@@ -485,18 +661,21 @@ def _apply_temporal_and_metadata_factors(
                 scores[fact_id] += delta
                 record_fn(fact_id, "temporal", None, align, TEMPORAL_SOFT_WEIGHT, delta)
 
-    def _effective_row(fid: str, cand: _Candidate) -> sqlite3.Row:
+    def _effective_row(fid: str, cand: _Candidate) -> tuple[sqlite3.Row, frozenset[str]]:
         end = live_ends.get(fid)
-        return end[0] if end is not None else cand.row
+        if end is not None:
+            return end[0], frozenset(end[0].keys())
+        return cand.row, cand.keys
 
     def _effective_id(fid: str) -> str:
         end = live_ends.get(fid)
         return str(end[0]["id"]) if end is not None else fid
 
+    eff_cache = {fid: _effective_row(fid, cand) for fid, cand in pool.items()}
+
     role_boosts: dict[str, float] | None = {} if explain else None
-    for fact_id, cand in pool.items():
-        eff_row = _effective_row(fact_id, cand)
-        keys = eff_row.keys()
+    for fact_id in pool:
+        eff_row, keys = eff_cache[fact_id]
         is_pinned = bool(eff_row["pinned"]) if "pinned" in keys else False
         cat = str(eff_row["category"]) if "category" in keys else "fact"
         if is_pinned or cat in ("rule", "procedure"):
@@ -511,8 +690,8 @@ def _apply_temporal_and_metadata_factors(
 
     freshness: dict[str, float] | None = {} if explain else None
     overdue_factors: dict[str, float] | None = {} if explain else None
-    for fact_id, cand in pool.items():
-        eff_row = _effective_row(fact_id, cand)
+    for fact_id in pool:
+        eff_row, eff_keys = eff_cache[fact_id]
         factor = _freshness_factor(eff_row, reference)
         if freshness is not None:
             freshness[fact_id] = factor
@@ -526,7 +705,6 @@ def _apply_temporal_and_metadata_factors(
                 and eff_row["review_after"] < time_param
             ):
                 overdue_factor = OVERDUE_FACTOR
-            eff_keys = set(eff_row.keys())
             eff_cat = (
                 str(eff_row["category"])
                 if "category" in eff_keys and eff_row["category"]
@@ -551,13 +729,11 @@ def _apply_temporal_and_metadata_factors(
 
     doubted = _open_conflict_ids(ctx) if resolved_as_of is None and pool else None
     usage_factors: dict[str, float] | None = {} if explain else None
-    if doubted is not None and any(
-        int(_effective_row(fid, c)["use_count"] or 0) > 0 for fid, c in pool.items()
-    ):
-        for fact_id, cand in pool.items():
+    if doubted is not None and any(int(eff_cache[fid][0]["use_count"] or 0) > 0 for fid in pool):
+        for fact_id in pool:
             eff_id = _effective_id(fact_id)
             if eff_id not in doubted:
-                factor = _usage_factor(_effective_row(fact_id, cand), reference)
+                factor = _usage_factor(eff_cache[fact_id][0], reference)
                 if usage_factors is not None:
                     usage_factors[fact_id] = factor
                 scores[fact_id] *= factor
@@ -639,11 +815,18 @@ def _open_conflict_pairs_for(ctx: Context, fact_ids: Sequence[str]) -> set[tuple
 _ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def _effective_stated_at(row: sqlite3.Row) -> str:
+def _effective_stated_at(
+    row: sqlite3.Row,
+    *,
+    keys: AbstractSet[str] | None = None,
+    source: Mapping[str, Any] | None = None,
+) -> str:
     """Return the earlier of `valid_from` and a valid `source.date` (for out-of-order imports)."""
     valid_from = str(row["valid_from"] or "")
-    raw_src = row["source"] if "source" in set(row.keys()) else None
-    source = _json_dict(raw_src) if raw_src else {}
+    if source is None:
+        row_keys = keys if keys is not None else frozenset(row.keys())
+        raw_src = row["source"] if "source" in row_keys else None
+        source = _json_dict(raw_src) if raw_src else {}
     raw_date = source.get("date")
     if not isinstance(raw_date, str) or not raw_date.strip():
         return valid_from
@@ -688,10 +871,18 @@ def _newer_of_a_pair_first(
     ref = reference if reference is not None else timeutil.now()
     trust_cache: dict[tuple[int, str, str], float] = {}
 
+    def _stated_at(fid: str) -> str:
+        cand = pool[fid]
+        if cand._source is None and "source" in cand.keys:
+            raw_src = cand.row["source"]
+            if isinstance(raw_src, str) and '"date"' not in raw_src and "\\u" not in raw_src:
+                return str(cand.row["valid_from"] or "")
+        return _effective_stated_at(cand.row, keys=cand.keys, source=cand.source)
+
     def _crt(fid: str) -> float:
         cand = pool[fid]
         row = cand.row
-        keys = set(row.keys())
+        keys = cand.keys
         agent = str(row["agent"]) if "agent" in keys and row["agent"] else ""
         category = str(row["category"]) if "category" in keys and row["category"] else "fact"
         evidence = str(row["evidence"]) if "evidence" in keys and row["evidence"] else "unverified"
@@ -701,7 +892,7 @@ def _newer_of_a_pair_first(
             tr = trust.load_trust(cand.conn, agent, category)
             trust_cache[cache_key] = tr
         try:
-            written = timeutil.parse(_effective_stated_at(row))
+            written = timeutil.parse(_stated_at(fid))
             age_days = max(0.0, (ref - written).total_seconds() / 86400.0)
         except ValidationError:
             age_days = 0.0
@@ -713,8 +904,8 @@ def _newer_of_a_pair_first(
         if abs(crt_a - crt_b) >= trust.CRT_TAU:
             newer_older.append((a, b) if crt_a > crt_b else (b, a))
             continue
-        written_a = _effective_stated_at(pool[a].row)
-        written_b = _effective_stated_at(pool[b].row)
+        written_a = _stated_at(a)
+        written_b = _stated_at(b)
         if written_a != written_b:
             newer_older.append((a, b) if written_a > written_b else (b, a))
     order = list(ordered)
