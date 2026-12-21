@@ -39,6 +39,8 @@ GLOBAL_LOG_OFFSET = 1_000_000_000
 _MIGRATION_NAME = re.compile(r"^(\d{4})_[A-Za-z0-9_]+\.sql$")
 _WHITESPACE = re.compile(r"\s+")
 _TRAILING_CHARS = ".!?,;: "
+_CACHE_SIZE_KIB = -16384  # 16 MiB per-connection page cache
+_MMAP_SIZE_BYTES = 67_108_864  # 64 MiB read mmap cap (optional per platform)
 
 
 @dataclass(frozen=True)
@@ -355,6 +357,16 @@ def _harden_db_files(path: Path) -> None:
         _harden_file(path.with_name(path.name + suffix))
 
 
+def _tune_connection(conn: sqlite3.Connection, *, read_write: bool) -> None:
+    """Apply connection-local SQLite performance pragmas without touching the file header."""
+    if read_write:
+        conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute(f"PRAGMA cache_size = {_CACHE_SIZE_KIB}")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    with suppress(sqlite3.Error):
+        conn.execute(f"PRAGMA mmap_size = {_MMAP_SIZE_BYTES}")
+
+
 def connect(
     path: str | Path, *, read_only: bool = False, borrowed: bool = False
 ) -> sqlite3.Connection:
@@ -383,6 +395,7 @@ def connect(
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout = 10000")
             conn.execute("PRAGMA query_only = ON")
+            _tune_connection(conn, read_write=False)
             current = _user_version(conn)
             if current < LATEST_VERSION:
                 raise SchemaError(
@@ -408,6 +421,7 @@ def connect(
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 10000")
         _enable_wal(conn)
+        _tune_connection(conn, read_write=True)
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA secure_delete = ON")
         if borrowed:
