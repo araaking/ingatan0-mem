@@ -17,10 +17,10 @@
   "date_parse_failures": 0,
   "facts_stored": 5882,
   "facts_refused": 0,
-  "ingatan_version": "0.1.1",
-  "git_commit": "3ce5aa08014790854ab881c90a0270e6bdf4880b",
-  "python": "3.14.3",
-  "platform": "Windows-11-10.0.26200-SP0",
-  "started": "2026-12-06T06:40:26Z",
-  "ended": "2026-12-06T06:41:49Z"
+  "ingatan_version": "0.5.0",
+  "git_commit": "152c83637101168e43ae2a2ebedc310c189b2cbf",
+  "python": "3.13.5",
+  "platform": "Linux-6.12.122+deb13-cloud-amd64-x86_64-with-glibc2.41",
+  "started": "2026-12-21T23:44:33Z",
+  "ended": "2026-12-21T23:46:48Z"
 }

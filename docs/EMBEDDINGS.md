@@ -2,8 +2,10 @@
 
 Ingatan works without an embedding model, and that is the default: `provider = "none"`,
 pure SQLite FTS5. This document says what switching a model on gives you, what it costs, and
-where the numbers come from. Every figure below was measured with the scripts named next to
-it, on one Windows 11 laptop (x86-64, 16 logical CPUs, Python 3.14.3, onnxruntime 1.32.0).
+where the numbers come from. The calibration and initial timing tables below were measured on
+one Windows 11 laptop (x86-64, 16 logical CPUs, Python 3.14.3, onnxruntime 1.32.0); later Linux
+measurements (`defer`, `shared`, matrix cache, and LoCoMo `-e5`) are labelled with their host,
+date, and commit inline.
 
 ## Switching it on
 
@@ -51,18 +53,21 @@ command at a mirror.
 |---|---|---|
 | `none` (default) | nowhere | FTS5 only |
 | `local` | the Ingatan process | ONNX Runtime + SentencePiece, offline after `pull` |
+| `static` | the Ingatan process | stdlib-only `ISTV` v1 int8 lookup table (`static_vec.py`); zero ML packages, offline, uncalibrated |
 | `ollama` | your Ollama daemon | one copy of the model for every agent session |
 | `openai` | any OpenAI-compatible endpoint | the fact text leaves the machine |
 | `gemini` | Google's API | the fact text leaves the machine |
 
 A project `.ingatan.toml` may choose only `none` or `local`, because a repository someone else
-wrote must not send text off the machine with your key. `ollama`, `openai` and `gemini` are
-set under `[embeddings]` in `config.toml` of the data folder or with `INGATAN_EMBED_PROVIDER`,
-and `api_base` and `api_key_env` come from the same two places only. In a project file a
-remote provider is ignored with a warning on stderr, together with that file's `model`, unless
-the data folder's config already names the same provider. A remote request never follows a
-redirect, and a loopback or private address (a local Ollama) is reached directly, not
-through the proxy set in the environment.
+wrote must not send text off the machine with your key (for `ollama`, `openai` and `gemini`)
+or load a local table path you did not approve (for `static`). `static`, `ollama`, `openai` and
+`gemini` are set under `[embeddings]` in `config.toml` of the data folder or with
+`INGATAN_EMBED_PROVIDER`, and `static_table`, `api_base` and `api_key_env` come from the same two
+places only (as `INGATAN_STATIC_TABLE`, `INGATAN_EMBED_API_BASE` and `INGATAN_EMBED_API_KEY_ENV`).
+In a project file a disallowed provider is ignored with a warning on stderr, together with that
+file's `model`, unless the data folder's config already names the same provider. A remote request
+never follows a redirect, and a loopback or private address (a local Ollama) is reached directly,
+not through the proxy set in the environment.
 
 ### Local models
 
@@ -79,6 +84,28 @@ The files live in `<INGATAN_HOME>/models/` unless `model_dir` under `[embeddings
 `config.toml` of the data folder, or `INGATAN_MODEL_DIR`, says otherwise. A project
 `.ingatan.toml` cannot set it (a warning says so), so a repository cannot make Ingatan load
 model files it ships. Memory figures are in [RAM.md](RAM.md).
+
+### Runtime-free static token vectors (`static`, uncalibrated)
+
+`src/ingatan/search/static_vec.py` implements an optional `model2vec`-style lookup-table provider
+(`provider = "static"`, default model name `static-bilingual-int8`). It imports neither `numpy`,
+`onnxruntime`, nor `sentencepiece` — everything runs on Python's stdlib (`array`, `memoryview`,
+`math`, `re`, `struct`) with IDF-weighted mean pooling and L2 normalization.
+
+- **Binary format (`ISTV` v1):** 16-byte header (`<4sHHII`: magic `b"ISTV"`, version `1`, `dims`,
+  `vocab_size`, `flags = 0`), `vocab_bytes_len` (`<I`), `uint32` token offsets, UTF-8 token bytes,
+  `float32` IDF weights, `float32` per-token quantization scales, and contiguous signed `int8`
+  vectors (`MAX_TABLE_BYTES = 256 MiB`).
+- **Path & trust boundary:** resolved from `static_table` / `INGATAN_STATIC_TABLE` (must be an
+  absolute path) or `<model_dir>/<model_name>.istv` (`<INGATAN_HOME>/models/` by default). Both
+  `provider = "static"` and `static_table` are trusted-only (`<INGATAN_HOME>/config.toml` or env
+  vars); project `.ingatan.toml` values are ignored with a warning.
+- **Fail-open & no downloads:** the server never downloads a table. If the file is missing or
+  corrupt, `embed_text` returns `None` and callers fall back to SQLite FTS5.
+- **Uncalibrated cut-offs:** `STATIC_PROFILE` uses tentative thresholds (`recall_floor = 0.35`,
+  `conflict = 0.82`, `conflict_strict = None` so entity-free conflict warnings stay off). Run
+  `scripts/calibrate_embeddings.py` against a real table and record the distributions here before
+  relying on those thresholds in production.
 
 ## What it does, and what it does not
 
@@ -261,8 +288,19 @@ The rest of what is worth knowing:
   yet, and the similar facts shown to the approver are worked out when it is proposed.
 - `ingatan doctor` shows `defer: on` and counts the facts that still wait.
 
-What it buys has to be measured on a machine that has the model. Run these three and compare
-the `remember` column; the last one also prints what the fill cost per fact:
+Measured with `scripts/bench_scale.py --embeddings local [--defer] --model-dir ... 500 1000`
+on Linux (2026-12-21, commit `237262f`, Linux 6.12.122+deb13-cloud-amd64 x86_64, Python 3.13.5,
+8 logical CPUs, `xenova/multilingual-e5-small`, load avg 3.21):
+
+| Facts | Mode | `remember` ms (median) | `recall` ms (median) | `fill` ms / fact |
+|---:|---|---:|---:|---:|
+| 800 | sync | 23.3 | 23.3 | - |
+| 800 | `--defer` | **10.8** (-53.6%, 2.16x) | 23.3 | 18.2 |
+| 1300 | sync | 26.1 | 28.5 | - |
+| 1300 | `--defer` | **14.2** (-45.6%, 1.84x) | 27.5 | 21.7 |
+
+With `--defer` on, `remember` latency at 1,300 facts (14.2 ms) matches the FTS5-only baseline
+measured on the same commit (14.6 ms) while `recall` latency is unchanged. Commands to rerun:
 
 ```bash
 python scripts/bench_scale.py 1000
@@ -270,9 +308,6 @@ python scripts/bench_scale.py --embeddings local 1000
 python scripts/bench_scale.py --embeddings local --defer 1000
 python -m evals --embeddings local --defer     # writes evals/reports/latest-semantic-defer.md
 ```
-
-No figure is given here yet: the code and its tests were written on a machine without the
-model, and numbers in this document come from runs, not from estimates.
 
 ## One model for several sessions (`shared`)
 
@@ -340,15 +375,25 @@ loads the model itself.
 One limit to know: one process holds one model. Servers of the same data folder that are
 configured for different local models make it load them in turn.
 
-What it saves has to be measured on a machine that has the model:
+Measured on Linux (2026-12-21, commit `152c836`, Linux 6.12.122+deb13-cloud-amd64 x86_64,
+Python 3.13.5, 8 logical CPUs, `xenova/multilingual-e5-small`; see [RAM.md](RAM.md)):
+
+| Mode | Session 1 MB | Session 2 MB | Session 3 MB | Shared process MB | Total MB |
+|---|---:|---:|---:|---:|---:|
+| separate (`--sessions 3`) | 242.9 | 242.9 | 242.9 | - | **728.7** |
+| `--shared` (`--sessions 3 --shared`) | 31.0 | 30.8 | 31.0 | 243.3 | **336.1** |
+
+Sharing one model process cuts total RSS by **392.6 MB (-53.9%, 2.17x smaller)** across three
+sessions; each additional session costs ~30.9 MB instead of 242.9 MB. (A prior run on `237262f`
+on the same host measured `723.5 MB -> 331.9 MB`, `-54.1%`.)
 
 ```bash
 python scripts/measure_embed_ram.py --sessions 3            # three copies
 python scripts/measure_embed_ram.py --sessions 3 --shared   # one shared process
 ```
 
-No figure is given here yet, for the same reason as above. HTTP mode (one process for every
-token) and the `ollama` provider already share one copy without this setting.
+HTTP mode (one process for every token) and the `ollama` provider already share one copy without
+this setting.
 
 ## How vectors are made and kept
 
@@ -356,16 +401,74 @@ token) and the `ollama` provider already share one copy without this setting.
   whole input, so in a batch a text's vector depends on its neighbours (cosine 0.997 against
   the same text alone). Alone it is exact and repeatable, and for this model also faster.
 - The text is embedded before any write lock is taken, once per `remember`.
-- Vectors are L2-normalized float32 BLOBs in the same SQLite file as the fact, stored with
-  the model name. `forget` removes them with the fact. Vectors of another model are ignored,
-  and `ingatan doctor` counts the facts that still need `ingatan reindex`.
+- Vectors are L2-normalized BLOBs in the same SQLite file as the fact, stored with the model
+  name: dual format supporting both legacy float32 (`scale = NULL`) and quantized int8 (`scale`
+  float, migration `0025`). `forget` removes them with the fact. Vectors of another model are
+  ignored, and `ingatan doctor` counts the facts that still need `ingatan reindex`.
+- Long texts are split with sliding-window chunking (`EMBED_CHUNK_CHARS = 1200`,
+  `EMBED_CHUNK_OVERLAP = 200`, `MAX_EMBED_CHUNKS = 8`) and combined with top-2 pooling
+  (`pool_chunk_scores`: `0.80 * s1 + 0.20 * ((s1 + s2) / 2.0)`). On LoCoMo (`152c836`,
+  2026-12-21; see [benchmarks/RESULTS.md](../benchmarks/RESULTS.md)), `locomo-session-e5`
+  recovered from `0.870 / 0.755` (`0.724` MRR) on `3ce5aa0` to **`0.926 / 0.806` (`0.797` MRR)**
+  (surpassing the word index `0.919 / 0.804`), and `locomo-turn-e5` rose from `0.890 / 0.777`
+  (`0.750` MRR) to **`0.906 / 0.791` (`0.786` MRR)** (surpassing the word index `0.895 / 0.780`).
 - A vector is written only while its fact or note row exists, in `ingatan reindex` too: a
   fact or note forgotten, or a note replaced by a new ingest, while the model ran gets no vector.
-- A search scores every stored vector of its model (no index), reading them 1,024 at a
-  time, so memory stays the same however many facts there are.
+- **Contiguous vector matrix cache** (`src/ingatan/search/embed.py`): when `numpy` is installed,
+  fact/note vectors are decoded once into a contiguous `float32` matrix held in a bounded LRU
+  cache (`MATRIX_CACHE_MAX_BYTES = 64 MiB`, `MATRIX_CACHE_MAX_ENTRIES = 16`), keyed on
+  `(id(conn), model, dims, data_version, total_changes, table)` with a live connection identity
+  check and auto-pruning of closed connections. Every query still runs a fresh SQL visibility and
+  validity filter (`validity_sql`, `visible_sql`, category, date window) against the matched IDs
+  before hydrating rows, so expired, retracted, superseded, or cross-agent/business rows are
+  never returned. Matrices exceeding the byte cap (or runs without `numpy`) fall back to the
+  `SCAN_CHUNK_ROWS = 1024` streaming scan. Measured on `152c836` via
+  `pytest -s tests/search/test_embed_matrix_cache.py -k test_matrix_cache_benchmark_1000_facts_384d`
+  (`1000x384` int8): `cold = 5.61 ms`, `warm = 0.59 ms`, **`9.54x`** speedup.
 - Quantized arithmetic can differ slightly between CPU families. The cut-offs were measured
   on x86-64; `tests/search/test_real_model.py` and the calibration script show whether they
   hold on another machine.
+
+### 4-bit rotated scalar quantization helper (`rotsq`)
+
+`src/ingatan/search/rotsq.py` provides an opt-in RaBitQ-family core helper (seeded ±1 diagonal
+sign flip + orthonormal Fast Walsh-Hadamard Transform + per-vector 4-bit nibble quantization +
+exact code-expansion inner-product estimator). It does not change the `0025` storage schema, and
+loads `numpy` lazily via `local.load_numpy()` only when available.
+
+- Compression vs raw float32:
+  - 384 dims (`1536 B` float32, padded to `512`) -> `256 B` codes + `12 B` metadata = **`268 B`
+    (`5.73x`)**, or `276 B` with the 20-byte `RSQ4` self-describing header (`5.57x`).
+  - 768 dims (`3072 B` float32, padded to `1024`) -> `512 B` codes + `12 B` metadata = **`524 B`
+    (`5.86x`)**, or `532 B` with the 20-byte `RSQ4` header (`5.77x`).
+
+### Optional cross-encoder reranker (`rerank`)
+
+`src/ingatan/search/rerank.py` adds an opt-in cross-encoder reranking stage for the top-24 head
+pool (`MAX_RERANK_POOL = 24`; tail rows stay in original RRF order), disabled by default
+(`reranker = "none"`). It imports no ML packages at module load time, downloads nothing, writes
+no DB state, and is skipped inside active DB transactions.
+
+All five keys are **trusted-only** (read from `<INGATAN_HOME>/config.toml` or env vars; project
+`.ingatan.toml` values are ignored with a warning on stderr):
+
+| Config key (`[embeddings]`) | Env var | Default | Notes |
+|---|---|---|---|
+| `reranker` | `INGATAN_RERANKER` | `"none"` | `"none"` or `"local"` (programmatic callers may also pass a `callable`) |
+| `reranker_model` | `INGATAN_RERANKER_MODEL` | `""` | Safe directory name under `reranker_model_dir` (no path traversal) |
+| `reranker_model_dir` | `INGATAN_RERANKER_MODEL_DIR` | `""` | Must be an absolute path |
+| `reranker_multilingual` | `INGATAN_RERANKER_MULTILINGUAL` | `false` | Disables the English-only language guard when `true` |
+| `reranker_timeout_ms` | `INGATAN_RERANKER_TIMEOUT_MS` | `150` | Integer `1..10000`; hard fail-open wall-clock timeout |
+
+Safety guards:
+- **Fail-open timeout & concurrency cap:** runs on a daemon thread capped at 4 concurrent slots
+  (`_MAX_INFLIGHT_RERANKS = 4`); timeouts, errors, length mismatches, or non-finite/bool scores
+  preserve the original retrieval order.
+- **Strict output shape guard:** `_extract_cross_encoder_score` accepts only `(1,)`, `(1, 1)`, or
+  `(1, 2)` outputs and rejects embedding-shaped tensors.
+- **Bilingual guard (`rerank_cannot_read_query`):** when `reranker_multilingual = false`, skips
+  queries/candidates with non-Latin scripts or common Indonesian markers so an English-only
+  reranker cannot demote valid bilingual matches.
 
 ## Checking it yourself
 

@@ -7,10 +7,10 @@
   "leak_rate": 0.0,
   "forget_byte_leaks": 0,
   "mean_token_saving_pct": 48.91,
-  "ingatan_version": "0.4.0",
-  "git_commit": "c43d0906808e4be6244156578ecc93ab7d1ed006",
+  "ingatan_version": "0.5.0",
+  "git_commit": "152c83637101168e43ae2a2ebedc310c189b2cbf",
   "python": "3.13.5",
-  "platform": "Linux-6.12.121+deb13-cloud-amd64-x86_64-with-glibc2.41",
-  "started": "2026-12-17T19:43:27Z",
-  "ended": "2026-12-17T19:43:31Z"
+  "platform": "Linux-6.12.122+deb13-cloud-amd64-x86_64-with-glibc2.41",
+  "started": "2026-12-21T23:44:18Z",
+  "ended": "2026-12-21T23:44:22Z"
 }
