@@ -6,10 +6,140 @@ import json
 import sqlite3
 import threading
 from collections import OrderedDict
-from typing import Any
+from collections.abc import Callable, Mapping
+from typing import Any, Generic, TypeVar
 
 from ingatan import timeutil
 from ingatan.scope import Context
+
+PAGE_SHIFT = 8
+PAGE_SIZE = 1 << PAGE_SHIFT
+
+_T = TypeVar("_T")
+
+
+class PageRevisionCache(Generic[_T]):
+    """Bounded LRU cache organized into fixed 256-row (`PAGE_SHIFT=8`) pages.
+
+    Each cached page is tagged with its caller-supplied `revision` token and keyed by
+    `(scope_key, page_id)` so callers can invalidate or reload only dirty pages without
+    evicting clean historical pages or leaking across scopes/connections.
+    """
+
+    def __init__(self, *, max_pages: int = 64, page_shift: int = PAGE_SHIFT) -> None:
+        if max_pages <= 0:
+            raise ValueError("max_pages must be positive")
+        if page_shift < 0:
+            raise ValueError("page_shift must be non-negative")
+        self._max_pages = max_pages
+        self._page_shift = page_shift
+        self._lock = threading.Lock()
+        self._pages: OrderedDict[tuple[tuple[object, ...], int], tuple[object, dict[int, _T]]] = (
+            OrderedDict()
+        )
+
+    @property
+    def page_shift(self) -> int:
+        return self._page_shift
+
+    @property
+    def page_size(self) -> int:
+        return 1 << self._page_shift
+
+    def page_id(self, seq: int) -> int:
+        if seq < 0:
+            raise ValueError("seq must be non-negative")
+        return seq >> self._page_shift
+
+    def page_bounds(self, page_id: int) -> tuple[int, int]:
+        """Return half-open `[lo_seq, hi_seq)` bounds for `page_id`."""
+        if page_id < 0:
+            raise ValueError("page_id must be non-negative")
+        lo = page_id << self._page_shift
+        return lo, lo + (1 << self._page_shift)
+
+    def get_page(
+        self, scope_key: tuple[object, ...], page_id: int, revision: object
+    ) -> dict[int, _T] | None:
+        if page_id < 0:
+            raise ValueError("page_id must be non-negative")
+        cache_key = (scope_key, page_id)
+        with self._lock:
+            entry = self._pages.get(cache_key)
+            if entry is None:
+                return None
+            if entry[0] != revision:
+                self._pages.pop(cache_key, None)
+                return None
+            self._pages.move_to_end(cache_key)
+            return entry[1]
+
+    def put_page(
+        self,
+        scope_key: tuple[object, ...],
+        page_id: int,
+        revision: object,
+        values: Mapping[int, _T],
+    ) -> dict[int, _T]:
+        if page_id < 0:
+            raise ValueError("page_id must be non-negative")
+        cache_key = (scope_key, page_id)
+        stored = dict(values)
+        with self._lock:
+            self._pages[cache_key] = (revision, stored)
+            self._pages.move_to_end(cache_key)
+            while len(self._pages) > self._max_pages:
+                self._pages.popitem(last=False)
+        return stored
+
+    def get_or_load_page(
+        self,
+        scope_key: tuple[object, ...],
+        page_id: int,
+        revision: object,
+        loader: Callable[[int, int], Mapping[int, _T]],
+    ) -> dict[int, _T]:
+        cached = self.get_page(scope_key, page_id, revision)
+        if cached is not None:
+            return cached
+        lo, hi = self.page_bounds(page_id)
+        loaded = loader(lo, hi)
+        return self.put_page(scope_key, page_id, revision, loaded)
+
+    def get_item(self, scope_key: tuple[object, ...], seq: int, revision: object) -> _T | None:
+        page = self.get_page(scope_key, self.page_id(seq), revision)
+        return None if page is None else page.get(seq)
+
+    def invalidate_page(self, scope_key: tuple[object, ...], page_id: int) -> None:
+        if page_id < 0:
+            raise ValueError("page_id must be non-negative")
+        with self._lock:
+            self._pages.pop((scope_key, page_id), None)
+
+    def invalidate_seq(self, scope_key: tuple[object, ...], seq: int) -> None:
+        self.invalidate_page(scope_key, self.page_id(seq))
+
+    def invalidate_from(self, scope_key: tuple[object, ...], min_seq: int) -> None:
+        min_page = self.page_id(min_seq)
+        with self._lock:
+            for key in list(self._pages):
+                if key[0] == scope_key and key[1] >= min_page:
+                    self._pages.pop(key, None)
+
+    def invalidate_scope(self, scope_key: tuple[object, ...]) -> None:
+        with self._lock:
+            for key in list(self._pages):
+                if key[0] == scope_key:
+                    self._pages.pop(key, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._pages.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._pages)
+
 
 # Conflict detection tuning (prevents false positives on generic entities and noisy overlaps).
 GENERIC_ENTITY_MIN_FACTS = 10
@@ -43,6 +173,14 @@ _has_superseded_cache: OrderedDict[
 _open_conflicts_pairs_cache: OrderedDict[
     int, tuple[sqlite3.Connection, tuple[int, int], tuple[tuple[str, str], ...]]
 ] = OrderedDict()
+_open_conflict_ids_cache: OrderedDict[
+    tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], frozenset[str]]
+] = OrderedDict()
+_open_conflict_ids_bounds: dict[tuple[object, ...], tuple[str, str]] = {}
+_valid_count_cache: OrderedDict[tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], int]] = (
+    OrderedDict()
+)
+_valid_count_bounds: dict[tuple[object, ...], tuple[str, str]] = {}
 # Rows `_touch` changed, per connection (the connection is kept so its id is not reused).
 _usage_writes: OrderedDict[int, tuple[sqlite3.Connection, int]] = OrderedDict()
 
@@ -132,6 +270,14 @@ def drop_connection_caches(conn: sqlite3.Connection) -> None:
         for key in list(_has_superseded_cache):
             if conn in _has_superseded_cache[key][0]:
                 _has_superseded_cache.pop(key, None)
+        for key in list(_open_conflict_ids_cache):
+            if conn in _open_conflict_ids_cache[key][0]:
+                _open_conflict_ids_cache.pop(key, None)
+                _open_conflict_ids_bounds.pop(key, None)
+        for key in list(_valid_count_cache):
+            if conn in _valid_count_cache[key][0]:
+                _valid_count_cache.pop(key, None)
+                _valid_count_bounds.pop(key, None)
 
 
 def clear_caches() -> None:
@@ -144,6 +290,10 @@ def clear_caches() -> None:
         _aliases_cache.clear()
         _has_superseded_cache.clear()
         _open_conflicts_pairs_cache.clear()
+        _open_conflict_ids_cache.clear()
+        _open_conflict_ids_bounds.clear()
+        _valid_count_cache.clear()
+        _valid_count_bounds.clear()
         _usage_writes.clear()
 
 
@@ -166,20 +316,59 @@ def _change_marker(conn: sqlite3.Connection) -> tuple[int, int]:
     return version, conn.total_changes - usage
 
 
+def _cache_key(ctx: Context, conns: tuple[sqlite3.Connection, ...]) -> tuple[object, ...]:
+    return (
+        tuple(id(conn) for conn in conns),
+        tuple(_change_marker(conn) for conn in conns),
+        ctx.scope.agent,
+    )
+
+
+def _update_bounds(
+    floor_ts: str, ceil_ts: str, stamp: str, valid_from: str, valid_to: str | None
+) -> tuple[str, str]:
+    if valid_from <= stamp:
+        if valid_from > floor_ts:
+            floor_ts = valid_from
+    elif valid_from < ceil_ts:
+        ceil_ts = valid_from
+    if valid_to is not None:
+        if valid_to <= stamp:
+            if valid_to > floor_ts:
+                floor_ts = valid_to
+        elif valid_to < ceil_ts:
+            ceil_ts = valid_to
+    return floor_ts, ceil_ts
+
+
+def _store_bounded_cache(
+    cache: OrderedDict[tuple[object, ...], tuple[tuple[sqlite3.Connection, ...], _T]],
+    bounds_map: dict[tuple[object, ...], tuple[str, str]],
+    key: tuple[object, ...],
+    conns: tuple[sqlite3.Connection, ...],
+    value: _T,
+    bounds: tuple[str, str],
+) -> None:
+    cache[key] = (conns, value)
+    bounds_map[key] = bounds
+    cache.move_to_end(key)
+    while len(cache) > _GENERIC_CACHE_MAX:
+        evicted_key, _ = cache.popitem(last=False)
+        bounds_map.pop(evicted_key, None)
+
+
 def entity_counts(ctx: Context, now: str | None = None) -> dict[str, tuple[str, int]]:
     """Cached `{casefold_entity: (most_common_spelling, valid_fact_count)}` for `ctx`.
 
     Counted inside SQLite so no fact row is read into Python, and cached until a file
     changes (excluding `_touch` usage writes) or a fact crosses a `valid_from`/`valid_to`
-    boundary. Shared by `_generic_entities` and F10 entity-drift hints.
+    boundary. Reuses cached validity bounds from `_valid_count_bounds` when warm, and
+    otherwise warms `_valid_count_cache` in the same combined bounds pass. Shared by
+    `_generic_entities` and F10 entity-drift hints.
     """
     stamp = now if now is not None else _now()
     conns = tuple(ctx.connections())
-    key = (
-        tuple(id(conn) for conn in conns),
-        tuple(_change_marker(conn) for conn in conns),
-        ctx.scope.agent,
-    )
+    key = _cache_key(ctx, conns)
     with _cache_lock:
         cached = _entity_counts_cache.get(key)
         bounds = _entity_counts_bounds.get(key)
@@ -191,17 +380,31 @@ def entity_counts(ctx: Context, now: str | None = None) -> dict[str, tuple[str, 
         ):
             _entity_counts_cache.move_to_end(key)
             return cached[1]
+        cached_vbounds = _valid_count_bounds.get(key)
+        cached_vconns = _valid_count_cache.get(key)
+        reuse_bounds = (
+            cached_vbounds
+            if (
+                cached_vconns is not None
+                and cached_vbounds is not None
+                and cached_vbounds[0] <= stamp < cached_vbounds[1]
+                and all(a is b for a, b in zip(cached_vconns[0], conns, strict=True))
+            )
+            else None
+        )
     # Track exact spelling counts per casefolded entity so we return the canonical spelling.
     per_cf: dict[str, dict[str, int]] = {}
     floor_ts = ""
     ceil_ts = "\uffff"
+    valid_count = 0
+    params = {"now": stamp, **ctx.params}
     for conn in conns:
         rows = conn.execute(
             "SELECT j.value AS entity, count(DISTINCT f.seq) AS n "
             "FROM facts f, json_each(f.entities) j "
             f"WHERE {is_valid_sql('f')} AND {ctx.visible_sql(conn, alias='f')} "
             "GROUP BY j.value",
-            {"now": stamp, **ctx.params},
+            params,
         )
         for row in rows:
             raw_name = str(row["entity"]).strip()
@@ -209,37 +412,44 @@ def entity_counts(ctx: Context, now: str | None = None) -> dict[str, tuple[str, 
             if cf:
                 bucket = per_cf.setdefault(cf, {})
                 bucket[raw_name] = bucket.get(raw_name, 0) + int(row["n"])
-        b_row = conn.execute(
-            "SELECT "
-            "  max(CASE WHEN f.valid_from <= :now THEN f.valid_from END) AS max_vf_past, "
-            "  max(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to <= :now "
-            "    THEN f.valid_to END) AS max_vt_past, "
-            "  min(CASE WHEN f.valid_from > :now THEN f.valid_from END) AS min_vf_future, "
-            "  min(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to > :now "
-            "    THEN f.valid_to END) AS min_vt_future "
-            f"FROM facts f WHERE f.superseded_by IS NULL AND f.retracted_at IS NULL "
-            f"AND {ctx.visible_sql(conn, alias='f')}",
-            {"now": stamp, **ctx.params},
-        ).fetchone()
-        if b_row is not None:
-            for past_val in (b_row["max_vf_past"], b_row["max_vt_past"]):
-                if past_val is not None and str(past_val) > floor_ts:
-                    floor_ts = str(past_val)
-            for fut_val in (b_row["min_vf_future"], b_row["min_vt_future"]):
-                if fut_val is not None and str(fut_val) < ceil_ts:
-                    ceil_ts = str(fut_val)
+        if reuse_bounds is None:
+            b_row = conn.execute(
+                "SELECT "
+                "  sum(CASE WHEN f.valid_from <= :now "
+                "    AND (f.valid_to IS NULL OR f.valid_to > :now) "
+                "    THEN 1 ELSE 0 END) AS valid_count, "
+                "  max(CASE WHEN f.valid_from <= :now THEN f.valid_from END) AS max_vf_past, "
+                "  max(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to <= :now "
+                "    THEN f.valid_to END) AS max_vt_past, "
+                "  min(CASE WHEN f.valid_from > :now THEN f.valid_from END) AS min_vf_future, "
+                "  min(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to > :now "
+                "    THEN f.valid_to END) AS min_vt_future "
+                f"FROM facts f WHERE f.superseded_by IS NULL AND f.retracted_at IS NULL "
+                f"AND {ctx.visible_sql(conn, alias='f')}",
+                params,
+            ).fetchone()
+            if b_row is not None:
+                valid_count += int(b_row["valid_count"] or 0)
+                for past_val in (b_row["max_vf_past"], b_row["max_vt_past"]):
+                    if past_val is not None and str(past_val) > floor_ts:
+                        floor_ts = str(past_val)
+                for fut_val in (b_row["min_vf_future"], b_row["min_vt_future"]):
+                    if fut_val is not None and str(fut_val) < ceil_ts:
+                        ceil_ts = str(fut_val)
     result: dict[str, tuple[str, int]] = {}
     for cf, spellings in per_cf.items():
         total_n = sum(spellings.values())
         best_spelling = max(spellings.items(), key=lambda kv: (kv[1], kv[0]))[0]
         result[cf] = (best_spelling, total_n)
+    new_bounds = reuse_bounds if reuse_bounds is not None else (floor_ts, ceil_ts)
     with _cache_lock:
-        _entity_counts_cache[key] = (conns, result)
-        _entity_counts_bounds[key] = (floor_ts, ceil_ts)
-        _entity_counts_cache.move_to_end(key)
-        while len(_entity_counts_cache) > _GENERIC_CACHE_MAX:
-            evicted_key, _ = _entity_counts_cache.popitem(last=False)
-            _entity_counts_bounds.pop(evicted_key, None)
+        _store_bounded_cache(
+            _entity_counts_cache, _entity_counts_bounds, key, conns, result, new_bounds
+        )
+        if reuse_bounds is None:
+            _store_bounded_cache(
+                _valid_count_cache, _valid_count_bounds, key, conns, valid_count, new_bounds
+            )
     return result
 
 
@@ -247,11 +457,7 @@ def entity_doc_freqs(ctx: Context, now: str | None = None) -> dict[str, int]:
     """Cached `{entity_norm: df}` via `fact_entities` (pre-0023 `json_each` fallback)."""
     stamp = now if now is not None else _now()
     conns = tuple(ctx.connections())
-    key = (
-        tuple(id(conn) for conn in conns),
-        tuple(_change_marker(conn) for conn in conns),
-        ctx.scope.agent,
-    )
+    key = _cache_key(ctx, conns)
     with _cache_lock:
         cached = _entity_df_cache.get(key)
         bounds = _entity_df_bounds.get(key)
@@ -263,10 +469,23 @@ def entity_doc_freqs(ctx: Context, now: str | None = None) -> dict[str, int]:
         ):
             _entity_df_cache.move_to_end(key)
             return cached[1]
+        cached_vbounds = _valid_count_bounds.get(key)
+        cached_vconns = _valid_count_cache.get(key)
+        reuse_bounds = (
+            cached_vbounds
+            if (
+                cached_vconns is not None
+                and cached_vbounds is not None
+                and cached_vbounds[0] <= stamp < cached_vbounds[1]
+                and all(a is b for a, b in zip(cached_vconns[0], conns, strict=True))
+            )
+            else None
+        )
 
     counts: dict[str, int] = {}
     floor_ts = ""
     ceil_ts = "\uffff"
+    valid_count = 0
     params = {"now": stamp, **ctx.params}
     for conn in conns:
         try:
@@ -291,33 +510,38 @@ def entity_doc_freqs(ctx: Context, now: str | None = None) -> dict[str, int]:
             norm = str(row["entity_norm"]).strip()
             if norm:
                 counts[norm] = counts.get(norm, 0) + int(row["df"])
-        b_row = conn.execute(
-            "SELECT "
-            "  max(CASE WHEN f.valid_from <= :now THEN f.valid_from END) AS max_vf_past, "
-            "  max(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to <= :now "
-            "    THEN f.valid_to END) AS max_vt_past, "
-            "  min(CASE WHEN f.valid_from > :now THEN f.valid_from END) AS min_vf_future, "
-            "  min(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to > :now "
-            "    THEN f.valid_to END) AS min_vt_future "
-            f"FROM facts f WHERE f.superseded_by IS NULL AND f.retracted_at IS NULL "
-            f"AND {ctx.visible_sql(conn, alias='f')}",
-            params,
-        ).fetchone()
-        if b_row is not None:
-            for past_val in (b_row["max_vf_past"], b_row["max_vt_past"]):
-                if past_val is not None and str(past_val) > floor_ts:
-                    floor_ts = str(past_val)
-            for fut_val in (b_row["min_vf_future"], b_row["min_vt_future"]):
-                if fut_val is not None and str(fut_val) < ceil_ts:
-                    ceil_ts = str(fut_val)
+        if reuse_bounds is None:
+            b_row = conn.execute(
+                "SELECT "
+                "  sum(CASE WHEN f.valid_from <= :now "
+                "    AND (f.valid_to IS NULL OR f.valid_to > :now) "
+                "    THEN 1 ELSE 0 END) AS valid_count, "
+                "  max(CASE WHEN f.valid_from <= :now THEN f.valid_from END) AS max_vf_past, "
+                "  max(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to <= :now "
+                "    THEN f.valid_to END) AS max_vt_past, "
+                "  min(CASE WHEN f.valid_from > :now THEN f.valid_from END) AS min_vf_future, "
+                "  min(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to > :now "
+                "    THEN f.valid_to END) AS min_vt_future "
+                f"FROM facts f WHERE f.superseded_by IS NULL AND f.retracted_at IS NULL "
+                f"AND {ctx.visible_sql(conn, alias='f')}",
+                params,
+            ).fetchone()
+            if b_row is not None:
+                valid_count += int(b_row["valid_count"] or 0)
+                for past_val in (b_row["max_vf_past"], b_row["max_vt_past"]):
+                    if past_val is not None and str(past_val) > floor_ts:
+                        floor_ts = str(past_val)
+                for fut_val in (b_row["min_vf_future"], b_row["min_vt_future"]):
+                    if fut_val is not None and str(fut_val) < ceil_ts:
+                        ceil_ts = str(fut_val)
 
+    new_bounds = reuse_bounds if reuse_bounds is not None else (floor_ts, ceil_ts)
     with _cache_lock:
-        _entity_df_cache[key] = (conns, counts)
-        _entity_df_bounds[key] = (floor_ts, ceil_ts)
-        _entity_df_cache.move_to_end(key)
-        while len(_entity_df_cache) > _GENERIC_CACHE_MAX:
-            evicted_key, _ = _entity_df_cache.popitem(last=False)
-            _entity_df_bounds.pop(evicted_key, None)
+        _store_bounded_cache(_entity_df_cache, _entity_df_bounds, key, conns, counts, new_bounds)
+        if reuse_bounds is None:
+            _store_bounded_cache(
+                _valid_count_cache, _valid_count_bounds, key, conns, valid_count, new_bounds
+            )
     return counts
 
 
@@ -337,16 +561,67 @@ def _valid_fact_count(
 ) -> int:
     """How many visible facts the search runs over: valid now, or at `time_param` by
     `validity_sql` (written for the alias `f`) for a point-in-time or closed-fact recall."""
-    where = validity_sql if validity_sql is not None else is_valid_sql("f")
+    default_validity = is_valid_sql("f")
+    where = validity_sql if validity_sql is not None else default_validity
     when = time_param if time_param is not None else _now()
+    if where != default_validity:
+        total = 0
+        for conn in ctx.connections():
+            total += int(
+                conn.execute(
+                    f"SELECT count(*) FROM facts f WHERE {where} "
+                    f"AND {ctx.visible_sql(conn, alias='f')}",
+                    {"now": when, **ctx.params},
+                ).fetchone()[0]
+            )
+        return total
+
+    conns = tuple(ctx.connections())
+    key = _cache_key(ctx, conns)
+    with _cache_lock:
+        cached = _valid_count_cache.get(key)
+        bounds = _valid_count_bounds.get(key)
+        if (
+            cached is not None
+            and bounds is not None
+            and bounds[0] <= when < bounds[1]
+            and all(a is b for a, b in zip(cached[0], conns, strict=True))
+        ):
+            _valid_count_cache.move_to_end(key)
+            return cached[1]
+
     total = 0
-    for conn in ctx.connections():
-        total += int(
-            conn.execute(
-                f"SELECT count(*) FROM facts f WHERE {where} "
-                f"AND {ctx.visible_sql(conn, alias='f')}",
-                {"now": when, **ctx.params},
-            ).fetchone()[0]
+    floor_ts = ""
+    ceil_ts = "\uffff"
+    params = {"now": when, **ctx.params}
+    for conn in conns:
+        b_row = conn.execute(
+            "SELECT "
+            "  sum(CASE WHEN f.valid_from <= :now "
+            "    AND (f.valid_to IS NULL OR f.valid_to > :now) "
+            "    THEN 1 ELSE 0 END) AS valid_count, "
+            "  max(CASE WHEN f.valid_from <= :now THEN f.valid_from END) AS max_vf_past, "
+            "  max(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to <= :now "
+            "    THEN f.valid_to END) AS max_vt_past, "
+            "  min(CASE WHEN f.valid_from > :now THEN f.valid_from END) AS min_vf_future, "
+            "  min(CASE WHEN f.valid_to IS NOT NULL AND f.valid_to > :now "
+            "    THEN f.valid_to END) AS min_vt_future "
+            "FROM facts f WHERE f.superseded_by IS NULL AND f.retracted_at IS NULL "
+            f"AND {ctx.visible_sql(conn, alias='f')}",
+            params,
+        ).fetchone()
+        if b_row is not None:
+            total += int(b_row["valid_count"] or 0)
+            for past_val in (b_row["max_vf_past"], b_row["max_vt_past"]):
+                if past_val is not None and str(past_val) > floor_ts:
+                    floor_ts = str(past_val)
+            for fut_val in (b_row["min_vf_future"], b_row["min_vt_future"]):
+                if fut_val is not None and str(fut_val) < ceil_ts:
+                    ceil_ts = str(fut_val)
+
+    with _cache_lock:
+        _store_bounded_cache(
+            _valid_count_cache, _valid_count_bounds, key, conns, total, (floor_ts, ceil_ts)
         )
     return total
 
@@ -428,8 +703,24 @@ def _open_conflict_ids(ctx: Context) -> set[str]:
     other fact of the pair is still valid and visible to the caller. Pairs live in the
     business file; the facts they name may be in either file.
     """
+    stamp = _now()
+    conns = tuple(ctx.connections())
+    markers = tuple(_change_marker(conn) for conn in conns)
+    key = (tuple(id(conn) for conn in conns), markers, ctx.scope.agent)
+    with _cache_lock:
+        cached = _open_conflict_ids_cache.get(key)
+        bounds = _open_conflict_ids_bounds.get(key)
+        if (
+            cached is not None
+            and bounds is not None
+            and bounds[0] <= stamp < bounds[1]
+            and all(a is b for a, b in zip(cached[0], conns, strict=True))
+        ):
+            _open_conflict_ids_cache.move_to_end(key)
+            return set(cached[1])
+
     biz = ctx.business
-    marker = _change_marker(biz)
+    marker = markers[conns.index(biz)] if biz in conns else _change_marker(biz)
     with _cache_lock:
         cached_pairs = _open_conflicts_pairs_cache.get(id(biz))
         if cached_pairs is not None and cached_pairs[0] is biz and cached_pairs[1] == marker:
@@ -448,20 +739,48 @@ def _open_conflict_ids(ctx: Context) -> set[str]:
             while len(_open_conflicts_pairs_cache) > _GENERIC_CACHE_MAX:
                 _open_conflicts_pairs_cache.popitem(last=False)
     if not pairs:
+        empty: frozenset[str] = frozenset()
+        with _cache_lock:
+            _store_bounded_cache(
+                _open_conflict_ids_cache,
+                _open_conflict_ids_bounds,
+                key,
+                conns,
+                empty,
+                ("", "\uffff"),
+            )
         return set()
     named = json.dumps(sorted({fact_id for pair in pairs for fact_id in pair}))
     live: set[str] = set()
-    for conn in ctx.connections():
-        live.update(
-            str(row["id"])
-            for row in conn.execute(
-                "SELECT id FROM facts WHERE id IN (SELECT value FROM json_each(:ids)) "
-                f"AND {is_valid_sql()} AND {ctx.visible_sql(conn)}",
-                {"ids": named, "now": _now(), **ctx.params},
-            )
+    floor_ts = ""
+    ceil_ts = "\uffff"
+    for conn in conns:
+        rows = conn.execute(
+            "SELECT f.id, f.valid_from, f.valid_to "
+            "FROM json_each(:ids) j CROSS JOIN facts f ON f.id = j.value "
+            "WHERE f.superseded_by IS NULL AND f.retracted_at IS NULL "
+            f"AND {ctx.visible_sql(conn, alias='f')}",
+            {"ids": named, **ctx.params},
         )
+        for row in rows:
+            vf = str(row["valid_from"])
+            vt_raw = row["valid_to"]
+            vt = str(vt_raw) if vt_raw is not None else None
+            floor_ts, ceil_ts = _update_bounds(floor_ts, ceil_ts, stamp, vf, vt)
+            if vf <= stamp and (vt is None or vt > stamp):
+                live.add(str(row["id"]))
     # Both must be live: a fact the caller cannot see is never named, not even here.
-    return {fact_id for pair in pairs if live.issuperset(pair) for fact_id in pair}
+    result = frozenset(fact_id for pair in pairs if live.issuperset(pair) for fact_id in pair)
+    with _cache_lock:
+        _store_bounded_cache(
+            _open_conflict_ids_cache,
+            _open_conflict_ids_bounds,
+            key,
+            conns,
+            result,
+            (floor_ts, ceil_ts),
+        )
+    return set(result)
 
 
 open_conflict_ids = _open_conflict_ids
