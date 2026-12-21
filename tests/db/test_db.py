@@ -540,17 +540,30 @@ def test_lookup_indexes_exist_and_serve_their_queries(tmp_path: Path) -> None:
 
 
 def test_migration_8_adds_the_retraction_columns_and_no_index(tmp_path: Path) -> None:
+    migration_8 = (
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "ingatan"
+        / "db"
+        / "migrations"
+        / "0008_retraction.sql"
+    )
+    sql_8 = migration_8.read_text(encoding="utf-8")
+    assert "CREATE INDEX" not in sql_8.upper()
     conn = db.connect(tmp_path / "toko.db")
     try:
         columns = {r[1] for r in conn.execute("PRAGMA table_info(facts)")}
         assert {"retracted_at", "retract_reason"} <= columns
+        # Only migration 26's partial index (`facts_live_superseded`) references `retracted_at`.
         indexed = {
-            r[0]
+            r[0]: r[1]
             for r in conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'facts'"
+                "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'facts'"
             )
-            if r[0]
+            if r[1]
         }
-        assert not any("retract" in sql for sql in indexed)
+        assert not any(
+            "retract" in sql for name, sql in indexed.items() if name != "facts_live_superseded"
+        )
     finally:
         conn.close()

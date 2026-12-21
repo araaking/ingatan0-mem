@@ -61,6 +61,7 @@ __all__ = [
     "finish_pass",
     "fold_day_notes",
     "is_due",
+    "optimize_fts_indexes",
     "preview_work",
     "render_work_list",
     "start_pass",
@@ -840,6 +841,35 @@ def abandon_pass(ctx: Context, pass_id: int) -> None:
         )
 
 
+_FTS_TABLES = ("facts_fts", "facts_tri", "notes_fts", "notes_tri")
+
+
+def optimize_fts_indexes(conn: sqlite3.Connection, *, pages: int = 8) -> int:
+    """Incrementally merge FTS5 index segments without blocking normal traffic.
+
+    Skips when `PRAGMA query_only` is enabled or `pages <= 0`, and fails open on
+    `sqlite3.OperationalError` (for example lock contention or partial schemas).
+    Returns the number of FTS5 tables merged.
+    """
+    step = int(pages)
+    if step <= 0:
+        return 0
+    try:
+        row = conn.execute("PRAGMA query_only").fetchone()
+        if row is not None and int(row[0]) != 0:
+            return 0
+    except sqlite3.OperationalError:
+        return 0
+    merged = 0
+    for table in _FTS_TABLES:
+        try:
+            conn.execute(f"INSERT INTO {table} ({table}, rank) VALUES ('merge', ?)", (step,))
+        except sqlite3.OperationalError:
+            continue
+        merged += 1
+    return merged
+
+
 def finish_pass(ctx: Context, pass_id: int) -> FinishPassResult:
     """Close an open pass and move the agent's cursor to everything the pass saw."""
     now = now_iso()
@@ -862,6 +892,9 @@ def finish_pass(ctx: Context, pass_id: int) -> FinishPassResult:
             "cursor_seq = ?, cursor_seq_global = ?, holds = '{}' WHERE id = ?",
             (now, new_cursor_biz, new_cursor_glob, int(pass_id)),
         )
+    if not ctx.scope.read_only:
+        for conn in ctx.connections():
+            optimize_fts_indexes(conn)
     logged = len(audit.entries(ctx, pass_id=pass_id))
     return FinishPassResult(
         pass_id=int(pass_id),

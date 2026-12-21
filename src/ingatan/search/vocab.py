@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 from ingatan.scope import Context
 from ingatan.search.lexical import _WORD, _fold
@@ -13,10 +15,17 @@ __all__ = [
     "IDF_VETO_MAX_DF",
     "RARE_TERM_COVERAGE_BOOST",
     "RARE_TERM_MAX_DF",
+    "PreparedRareCandidates",
     "fact_term_dfs",
     "note_term_dfs",
+    "prepare_rare_candidates",
     "rare_symmetric_diff_veto",
+    "rare_symmetric_diff_veto_prepared",
 ]
+
+_ASCII_WORD_RE = re.compile(r"[A-Za-z0-9]+")
+_ASCII_ALPHA_RE = re.compile(r"[A-Za-z]")
+_ASCII_UPPER_OR_DIGIT_RE = re.compile(r"[A-Z0-9]")
 
 RARE_TERM_MAX_DF = 3
 RARE_TERM_COVERAGE_BOOST = 0.35
@@ -270,11 +279,27 @@ def note_term_dfs(ctx: Context, terms: Sequence[str]) -> dict[str, int]:
     return res if res is not None else {}
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedRareCandidates:
+    """Pre-scanned rare-subject metadata for one fact text."""
+
+    text: str
+    candidates: tuple[tuple[str, str | None], ...]
+    candidate_tokens: frozenset[str]
+    assignment_tokens: frozenset[str]
+
+
 def _is_distinctive_token(raw: str, idx: int, folded: str) -> bool:
-    if len(folded) < 4 or folded.isdigit() or folded in _NON_VETO_WORDS:
+    if len(folded) < 4 or folded in _NON_VETO_WORDS or folded.isdigit():
         return False
-    has_alpha = any(ch.isalpha() for ch in raw)
-    if not has_alpha:
+    if raw.isascii():
+        first = raw[0]
+        if idx > 0 and "A" <= first <= "Z":
+            return True
+        if _ASCII_ALPHA_RE.search(raw) is None:
+            return False
+        return "0" <= first <= "9" or _ASCII_UPPER_OR_DIGIT_RE.search(raw, 1) is not None
+    if not any(ch.isalpha() for ch in raw):
         return False
     has_digit = any(ch.isdigit() for ch in raw)
     if idx > 0 and raw[0].isupper():
@@ -282,6 +307,39 @@ def _is_distinctive_token(raw: str, idx: int, folded: str) -> bool:
     if any(ch.isupper() for ch in raw[1:]):
         return True
     return has_digit
+
+
+def prepare_rare_candidates(text: str) -> PreparedRareCandidates:
+    """Scan `text` once for assignment-position tokens and distinctive rare candidates."""
+    raw_text = text or ""
+    if raw_text.isascii():
+        words = _ASCII_WORD_RE.findall(raw_text)
+        folded_words = [w.lower() for w in words]
+    else:
+        words = _WORD.findall(raw_text)
+        folded_words = [_fold(w) for w in words]
+    candidates: list[tuple[str, str | None]] = []
+    candidate_tokens: set[str] = set()
+    assignment_tokens: set[str] = set()
+    n = len(words)
+    for idx in range(n):
+        folded = folded_words[idx]
+        prev1 = folded_words[idx - 1] if idx >= 1 else ""
+        prev2 = folded_words[idx - 2] if idx >= 2 else ""
+        if prev1 in _ASSIGNMENT_CUES or (prev1 in _VALUE_HEAD_NOUNS and prev2 in _ASSIGNMENT_CUES):
+            assignment_tokens.add(folded)
+            continue
+        if not _is_distinctive_token(words[idx], idx, folded):
+            continue
+        cat_noun = prev1 if prev1 in _CATEGORY_NOUNS else None
+        candidates.append((folded, cat_noun))
+        candidate_tokens.add(folded)
+    return PreparedRareCandidates(
+        text=raw_text,
+        candidates=tuple(candidates),
+        candidate_tokens=frozenset(candidate_tokens),
+        assignment_tokens=frozenset(assignment_tokens),
+    )
 
 
 def _extract_subject_rare_candidates(
@@ -292,26 +350,67 @@ def _extract_subject_rare_candidates(
     Returns `(candidates, saw_assignment_diff)` where `saw_assignment_diff` is True if any
     allowed differing token appears in an assignment/value position (e.g. after `adalah`).
     """
-    words = _WORD.findall(text or "")
-    folded_words = [_fold(w) for w in words]
-    candidates: list[tuple[str, str | None]] = []
-    saw_assignment = False
-    for idx, (raw, folded) in enumerate(zip(words, folded_words, strict=True)):
-        if folded not in allowed:
-            continue
-        prev1 = folded_words[idx - 1] if idx >= 1 else ""
-        prev2 = folded_words[idx - 2] if idx >= 2 else ""
-        in_assignment = prev1 in _ASSIGNMENT_CUES or (
-            prev1 in _VALUE_HEAD_NOUNS and prev2 in _ASSIGNMENT_CUES
-        )
-        if in_assignment:
-            saw_assignment = True
-            continue
-        if not _is_distinctive_token(raw, idx, folded):
-            continue
-        cat_noun = prev1 if prev1 in _CATEGORY_NOUNS else None
-        candidates.append((folded, cat_noun))
+    prep = prepare_rare_candidates(text)
+    saw_assignment = not allowed.isdisjoint(prep.assignment_tokens)
+    if allowed.isdisjoint(prep.candidate_tokens):
+        return [], saw_assignment
+    candidates = [item for item in prep.candidates if item[0] in allowed]
     return candidates, saw_assignment
+
+
+def rare_symmetric_diff_veto_prepared(
+    ctx: Context,
+    prep_a: PreparedRareCandidates,
+    prep_b: PreparedRareCandidates,
+    only_a: set[str],
+    only_b: set[str],
+    *,
+    total_valid: int,
+    dfs: Mapping[str, int] | None = None,
+    has_vocab: bool | None = None,
+    figures_a: set[str] | None = None,
+    figures_b: set[str] | None = None,
+) -> bool:
+    """Prepared fast path for `rare_symmetric_diff_veto` with optional batched vocab `dfs`."""
+    if total_valid < 3 or not only_a or not only_b:
+        return False
+    if (
+        not only_a.isdisjoint(prep_a.assignment_tokens)
+        or not only_b.isdisjoint(prep_b.assignment_tokens)
+        or only_a.isdisjoint(prep_a.candidate_tokens)
+        or only_b.isdisjoint(prep_b.candidate_tokens)
+    ):
+        return False
+
+    cand_a = [item for item in prep_a.candidates if item[0] in only_a]
+    cand_b = [item for item in prep_b.candidates if item[0] in only_b]
+    if not cand_a or not cand_b:
+        return False
+
+    if dfs is None or has_vocab is None:
+        lookup_terms = [tok for tok, _ in cand_a] + [tok for tok, _ in cand_b]
+        dfs, has_vocab = _fact_term_dfs_checked(ctx, lookup_terms)
+    if not has_vocab:
+        return False
+
+    rare_a = [(tok, cat) for tok, cat in cand_a if dfs.get(tok, 0) <= IDF_VETO_MAX_DF]
+    rare_b = [(tok, cat) for tok, cat in cand_b if dfs.get(tok, 0) <= IDF_VETO_MAX_DF]
+    if not rare_a or not rare_b:
+        return False
+
+    cats_a = {cat for _, cat in rare_a if cat is not None}
+    cats_b = {cat for _, cat in rare_b if cat is not None}
+    if cats_a & cats_b:
+        return True
+
+    figs_a = figures_a if figures_a is not None else extract_figures(prep_a.text)
+    figs_b = figures_b if figures_b is not None else extract_figures(prep_b.text)
+    if figs_a != figs_b:
+        return False
+
+    rare_tokens_a = {tok for tok, _ in rare_a}
+    rare_tokens_b = {tok for tok, _ in rare_b}
+    return only_a <= rare_tokens_a and only_b <= rare_tokens_b
 
 
 def rare_symmetric_diff_veto(
@@ -337,29 +436,12 @@ def rare_symmetric_diff_veto(
     if not only_a or not only_b:
         return False
 
-    cand_a, assign_a = _extract_subject_rare_candidates(text_a, only_a)
-    cand_b, assign_b = _extract_subject_rare_candidates(text_b, only_b)
-    if assign_a or assign_b or not cand_a or not cand_b:
+    prep_a = prepare_rare_candidates(text_a)
+    if not only_a.isdisjoint(prep_a.assignment_tokens) or only_a.isdisjoint(
+        prep_a.candidate_tokens
+    ):
         return False
-
-    lookup_terms = [tok for tok, _ in cand_a] + [tok for tok, _ in cand_b]
-    dfs, has_vocab = _fact_term_dfs_checked(ctx, lookup_terms)
-    if not has_vocab:
-        return False
-
-    rare_a = [(tok, cat) for tok, cat in cand_a if dfs.get(tok, 0) <= IDF_VETO_MAX_DF]
-    rare_b = [(tok, cat) for tok, cat in cand_b if dfs.get(tok, 0) <= IDF_VETO_MAX_DF]
-    if not rare_a or not rare_b:
-        return False
-
-    cats_a = {cat for _, cat in rare_a if cat is not None}
-    cats_b = {cat for _, cat in rare_b if cat is not None}
-    if cats_a & cats_b:
-        return True
-
-    if extract_figures(text_a) != extract_figures(text_b):
-        return False
-
-    rare_tokens_a = {tok for tok, _ in rare_a}
-    rare_tokens_b = {tok for tok, _ in rare_b}
-    return only_a <= rare_tokens_a and only_b <= rare_tokens_b
+    prep_b = prepare_rare_candidates(text_b)
+    return rare_symmetric_diff_veto_prepared(
+        ctx, prep_a, prep_b, only_a, only_b, total_valid=total_valid
+    )

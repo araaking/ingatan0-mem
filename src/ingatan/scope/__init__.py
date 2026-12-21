@@ -39,18 +39,25 @@ __all__ = [
     "DEFAULT_EPISODE_SHARE",
     "DEFAULT_HOOK_DEADLINE_MS",
     "DEFAULT_MAX_PINNED",
+    "DEFAULT_RECALL_FUSION",
+    "DEFAULT_RERANK_TIMEOUT_MS",
     "DEFAULT_TOKEN_BUDGET",
     "EMBED_PROVIDERS",
     "GLOBAL_NAME",
     "HOME_CONFIG_NAME",
     "LLM_PROVIDERS",
+    "MAX_ACTR_ALPHA",
     "MAX_EMBED_THREADS",
     "MAX_EPISODE_SHARE",
     "MAX_HOOK_DEADLINE_MS",
+    "MAX_RERANK_TIMEOUT_MS",
+    "MAX_TOUCH_THROTTLE_SECONDS",
     "MIN_HOOK_DEADLINE_MS",
     "NAME_PATTERN",
     "PROJECT_EMBED_PROVIDERS",
     "PROJECT_LLM_PROVIDERS",
+    "RECALL_FUSION_MODES",
+    "RERANK_PROVIDERS",
     "VISIBLE_SQL",
     "VISIBLE_SQL_GLOBAL",
     "WINDOWS_DEVICE_NAMES",
@@ -72,15 +79,19 @@ __all__ = [
     "load_home_config",
     "open_context",
     "open_context_with_retry",
+    "parse_actr_alpha",
     "parse_bool",
     "parse_embeddings",
     "parse_env_timezone",
     "parse_episode_share",
     "parse_episodes_config",
     "parse_hook_deadline_ms",
+    "parse_lexical_prf",
     "parse_llm",
     "parse_max_pinned",
+    "parse_recall_fusion",
     "parse_token_budget",
+    "parse_touch_throttle_seconds",
     "resolve_allowed_businesses",
     "resolve_episode_share",
     "resolve_episodes_config",
@@ -103,6 +114,12 @@ NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 DEFAULT_TOKEN_BUDGET = 1000
 DEFAULT_MAX_PINNED = 20
 DEFAULT_MMR_LAMBDA = 0.78
+DEFAULT_RECALL_FUSION = "rrf"
+RECALL_FUSION_MODES = ("rrf", "interleave", "magnitude")
+DEFAULT_RERANK_TIMEOUT_MS = 150
+MAX_RERANK_TIMEOUT_MS = 10_000
+MAX_TOUCH_THROTTLE_SECONDS = 3600.0
+MAX_ACTR_ALPHA = 10.0
 DEFAULT_HOOK_DEADLINE_MS = 1800
 MIN_HOOK_DEADLINE_MS = 100
 MAX_HOOK_DEADLINE_MS = 10_000
@@ -112,7 +129,8 @@ MAX_HOOK_DEADLINE_MS = 10_000
 DEFAULT_EPISODE_SHARE = 0.20
 MAX_EPISODE_SHARE = 0.5
 MAX_EMBED_THREADS = 64
-EMBED_PROVIDERS = ("none", "local", "ollama", "openai", "gemini")
+EMBED_PROVIDERS = ("none", "local", "static", "ollama", "openai", "gemini")
+RERANK_PROVIDERS = ("none", "local")
 LLM_PROVIDERS = ("none", "ollama", "openai")
 # What a project `.ingatan.toml` may choose. Every other provider sends text to a server, so
 # only the user's own `<INGATAN_HOME>/config.toml` or the environment can switch it on.
@@ -158,6 +176,12 @@ class EmbeddingConfig:
     recall_floor: float | None = None
     conflict_similarity: float | None = None
     conflict_strict_similarity: float | None = None
+    static_table: str = ""
+    reranker: str = "none"
+    reranker_model: str = ""
+    reranker_model_dir: str = ""
+    reranker_multilingual: bool = False
+    reranker_timeout_ms: int = DEFAULT_RERANK_TIMEOUT_MS
 
 
 @dataclass(frozen=True)
@@ -218,6 +242,10 @@ class Scope:
     mmr_lambda: float = DEFAULT_MMR_LAMBDA
     expand_neighbors: bool = True
     tool_receipts: bool = True
+    fusion: str = DEFAULT_RECALL_FUSION
+    lexical_prf: bool = False
+    touch_throttle_seconds: float = 0.0
+    actr_alpha: float = 0.0
 
 
 def _warn(message: str) -> None:
@@ -790,6 +818,93 @@ def parse_expand_neighbors(config: Mapping[str, Any], origin: str) -> bool | Non
     return None
 
 
+def parse_recall_fusion(config: Mapping[str, Any], origin: str) -> str | None:
+    """`[recall] fusion` (`rrf` | `interleave` | `magnitude`), or None when unset."""
+    sec = config.get("recall")
+    if isinstance(sec, dict) and "fusion" in sec:
+        raw = sec["fusion"]  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(raw, str):
+            raise ConfigError(
+                f"[recall] fusion in {origin} must be one of: {', '.join(RECALL_FUSION_MODES)}."
+            )
+        cleaned = raw.strip().casefold()
+        if cleaned not in RECALL_FUSION_MODES:
+            raise ConfigError(
+                f"[recall] fusion in {origin} must be one of: "
+                f"{', '.join(RECALL_FUSION_MODES)} (got {raw!r})."
+            )
+        return cleaned
+    return None
+
+
+def parse_lexical_prf(config: Mapping[str, Any], origin: str) -> bool | None:
+    """`[recall] lexical_prf` of one config file, or None when unset."""
+    sec = config.get("recall")
+    if isinstance(sec, dict) and "lexical_prf" in sec:
+        return parse_bool(sec["lexical_prf"], label=f"[recall] lexical_prf in {origin}")
+    return None
+
+
+def parse_touch_throttle_seconds(config: Mapping[str, Any], origin: str) -> float | None:
+    """`[recall] touch_throttle_seconds` (finite float in `[0.0, 3600.0]`), or None when unset."""
+    sec = config.get("recall")
+    if isinstance(sec, dict) and "touch_throttle_seconds" in sec:
+        raw = sec["touch_throttle_seconds"]  # pyright: ignore[reportUnknownVariableType]
+        if (
+            isinstance(raw, bool)
+            or not isinstance(raw, (int, float))
+            or not math.isfinite(float(raw))
+            or float(raw) < 0.0
+            or float(raw) > MAX_TOUCH_THROTTLE_SECONDS
+        ):
+            raise ConfigError(
+                f"[recall] touch_throttle_seconds in {origin} must be a finite number "
+                f"between 0 and {MAX_TOUCH_THROTTLE_SECONDS:g}."
+            )
+        return float(raw)
+    return None
+
+
+def _resolve_touch_throttle_seconds(
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> float:
+    home_tt = parse_touch_throttle_seconds(home_cfg, home_origin)
+    chosen = 0.0 if home_tt is None else home_tt
+    proj_sec = project_cfg.get("recall")
+    if isinstance(proj_sec, dict) and "touch_throttle_seconds" in proj_sec:
+        proj_tt = parse_touch_throttle_seconds(project_cfg, project_origin)
+        if proj_tt is not None and proj_tt != chosen:
+            _warn(
+                f"[recall] touch_throttle_seconds in {project_origin} is ignored: usage-write "
+                f"throttling is set only in {home_origin}, so a repository cannot disable "
+                "recall usage tracking."
+            )
+    return chosen
+
+
+def parse_actr_alpha(config: Mapping[str, Any], origin: str) -> float | None:
+    """`[brief] actr_alpha` (finite float in `[0.0, 10.0]`), or None when unset."""
+    sec = config.get("brief")
+    if isinstance(sec, dict) and "actr_alpha" in sec:
+        raw = sec["actr_alpha"]  # pyright: ignore[reportUnknownVariableType]
+        if (
+            isinstance(raw, bool)
+            or not isinstance(raw, (int, float))
+            or not math.isfinite(float(raw))
+            or float(raw) < 0.0
+            or float(raw) > MAX_ACTR_ALPHA
+        ):
+            raise ConfigError(
+                f"[brief] actr_alpha in {origin} must be a finite number "
+                f"between 0 and {MAX_ACTR_ALPHA:g}."
+            )
+        return float(raw)
+    return None
+
+
 _parse_recall_budget = parse_recall_token_budget
 
 
@@ -1081,9 +1196,14 @@ def _resolve_provider(
         return from_home, False
     allowed = " or ".join(f'"{name}"' for name in project_may_choose)
     model_note = " Its model setting is ignored with it." if "model" in project_sec else ""
+    reason = (
+        "because it loads a local table path that requires trusted home or environment config"
+        if section == "embeddings" and from_project == "static"
+        else "because this provider sends text off this machine"
+    )
     _warn(
         f'[{section}] provider = "{from_project}" in {project_origin} is ignored: a project '
-        f"file may only choose {allowed}, because this provider sends text off this machine."
+        f"file may only choose {allowed}, {reason}."
         f"{model_note} To use it, set it under [{section}] in {home_origin} or set {env_name}."
     )
     return from_home, True
@@ -1226,6 +1346,118 @@ def parse_embeddings(
                 f"got {model_dir!r}."
             )
         model_dir = str(expanded)
+    static_table = pick_trusted("static_table", "INGATAN_STATIC_TABLE")
+    project_static = proj_map.get("static_table")
+    if (
+        isinstance(project_static, str)
+        and project_static.strip()
+        and project_static.strip() != static_table
+        and not (source.get("INGATAN_STATIC_TABLE") or "").strip()
+    ):
+        _warn(
+            f"[embeddings] static_table in {project_origin} is ignored: the static table path "
+            f"is set only in {home_origin} or INGATAN_STATIC_TABLE, so a repository cannot make "
+            "Ingatan load arbitrary files it ships."
+        )
+    if static_table:
+        expanded_static = Path(static_table).expanduser()
+        if not expanded_static.is_absolute():
+            raise ConfigError(
+                f"[embeddings] static_table (or INGATAN_STATIC_TABLE) must be an absolute path, "
+                f"got {static_table!r}."
+            )
+        static_table = str(expanded_static)
+
+    def warn_ignored_project_rerank(key: str, env_name: str, chosen: object) -> None:
+        if key not in proj_map or (source.get(env_name) or "").strip():
+            return
+        proj_val = proj_map[key]
+        if isinstance(proj_val, str) and isinstance(chosen, str):
+            if proj_val.strip().casefold() == chosen.strip().casefold():
+                return
+        elif proj_val == chosen:
+            return
+        _warn(
+            f"[embeddings] {key} in {project_origin} is ignored: reranker settings are read "
+            f"only from {home_origin} or {env_name}, so a repository cannot enable local "
+            "reranking, alter language guards, or stall recall."
+        )
+
+    def pick_trusted_int(
+        key: str,
+        env_name: str,
+        default: int,
+        *,
+        minimum: int,
+        maximum: int | None = None,
+    ) -> int:
+        from_env = (source.get(env_name) or "").strip()
+        raw_val: object = from_env if from_env else home_map.get(key, default)
+        bound = (
+            f"an integer between {minimum} and {maximum}"
+            if maximum is not None
+            else f"an integer >= {minimum}"
+        )
+        if isinstance(raw_val, bool):
+            raise ConfigError(f"[embeddings] {key} must be {bound}.")
+        if isinstance(raw_val, str):
+            try:
+                parsed = int(raw_val)
+            except ValueError as exc:
+                raise ConfigError(f"[embeddings] {key} must be {bound}.") from exc
+        elif isinstance(raw_val, int):
+            parsed = raw_val
+        else:
+            raise ConfigError(f"[embeddings] {key} must be {bound}.")
+        if parsed < minimum or (maximum is not None and parsed > maximum):
+            raise ConfigError(f"[embeddings] {key} must be {bound}.")
+        return parsed
+
+    def pick_trusted_bool(key: str, env_name: str) -> bool:
+        from_env = (source.get(env_name) or "").strip()
+        if from_env:
+            return parse_bool(from_env, label=env_name)
+        if key in home_map:
+            return parse_bool(home_map[key], label=f"[embeddings] {key}")
+        return False
+
+    raw_reranker = pick_trusted("reranker", "INGATAN_RERANKER").casefold() or "none"
+    if raw_reranker not in RERANK_PROVIDERS:
+        raise ConfigError(
+            f"Unknown embeddings reranker {raw_reranker!r}. "
+            f"Use one of: {', '.join(RERANK_PROVIDERS)}."
+        )
+    warn_ignored_project_rerank("reranker", "INGATAN_RERANKER", raw_reranker)
+    reranker_model = pick_trusted("reranker_model", "INGATAN_RERANKER_MODEL")
+    warn_ignored_project_rerank("reranker_model", "INGATAN_RERANKER_MODEL", reranker_model)
+    reranker_model_dir = pick_trusted("reranker_model_dir", "INGATAN_RERANKER_MODEL_DIR")
+    warn_ignored_project_rerank(
+        "reranker_model_dir", "INGATAN_RERANKER_MODEL_DIR", reranker_model_dir
+    )
+    if reranker_model_dir:
+        expanded_rr = Path(reranker_model_dir).expanduser()
+        if not expanded_rr.is_absolute():
+            raise ConfigError(
+                "[embeddings] reranker_model_dir (or INGATAN_RERANKER_MODEL_DIR) must be an "
+                f"absolute path, got {reranker_model_dir!r}."
+            )
+        reranker_model_dir = str(expanded_rr)
+    reranker_multilingual = pick_trusted_bool(
+        "reranker_multilingual", "INGATAN_RERANKER_MULTILINGUAL"
+    )
+    warn_ignored_project_rerank(
+        "reranker_multilingual", "INGATAN_RERANKER_MULTILINGUAL", reranker_multilingual
+    )
+    reranker_timeout_ms = pick_trusted_int(
+        "reranker_timeout_ms",
+        "INGATAN_RERANKER_TIMEOUT_MS",
+        DEFAULT_RERANK_TIMEOUT_MS,
+        minimum=1,
+        maximum=MAX_RERANK_TIMEOUT_MS,
+    )
+    warn_ignored_project_rerank(
+        "reranker_timeout_ms", "INGATAN_RERANK_TIMEOUT_MS", reranker_timeout_ms
+    )
     return EmbeddingConfig(
         provider=provider,
         model=model,
@@ -1240,6 +1472,12 @@ def parse_embeddings(
         recall_floor=pick_similarity("recall_floor"),
         conflict_similarity=pick_similarity("conflict_similarity"),
         conflict_strict_similarity=pick_similarity("conflict_strict_similarity"),
+        static_table=static_table,
+        reranker=raw_reranker,
+        reranker_model=reranker_model,
+        reranker_model_dir=reranker_model_dir,
+        reranker_multilingual=reranker_multilingual,
+        reranker_timeout_ms=reranker_timeout_ms,
     )
 
 
@@ -1499,6 +1737,36 @@ def resolve_scope(
             )
         ),
         tool_receipts=_parse_tool_receipts(source, config, project_origin, home_cfg, home_origin),
+        fusion=(
+            proj_fusion
+            if (proj_fusion := parse_recall_fusion(config, project_origin)) is not None
+            else (
+                home_fusion
+                if (home_fusion := parse_recall_fusion(home_cfg, home_origin)) is not None
+                else DEFAULT_RECALL_FUSION
+            )
+        ),
+        lexical_prf=(
+            proj_prf
+            if (proj_prf := parse_lexical_prf(config, project_origin)) is not None
+            else (
+                home_prf
+                if (home_prf := parse_lexical_prf(home_cfg, home_origin)) is not None
+                else False
+            )
+        ),
+        touch_throttle_seconds=(
+            _resolve_touch_throttle_seconds(config, project_origin, home_cfg, home_origin)
+        ),
+        actr_alpha=(
+            proj_actr
+            if (proj_actr := parse_actr_alpha(config, project_origin)) is not None
+            else (
+                home_actr
+                if (home_actr := parse_actr_alpha(home_cfg, home_origin)) is not None
+                else 0.0
+            )
+        ),
     )
 
 
