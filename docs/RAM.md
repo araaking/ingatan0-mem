@@ -20,6 +20,7 @@ long enough to be unloaded (300 seconds by default).
 | 2026-12-02 | Linux 6.18.44-fc-v1098 (x86_64) | 3.13.18 | 2.3.0 | none | 500 | 71.5 | 75.7 | 75.7 |
 | 2026-12-02 | Linux 6.18.44-fc-v1098 (x86_64) | 3.13.18 | 2.3.0 | local (default model) | 500 | 71.5 | 285.9 | 319.8 |
 | 2026-12-17 | Linux 6.12.121+deb13-cloud-amd64 (x86_64) | 3.13.5 | 2.3.0 | none | 500 | 75.5 | 80.3 | 80.3 |
+| 2026-12-21 | Linux 6.12.122+deb13-cloud-amd64 (x86_64) | 3.13.5 | 2.3.0 | none | 500 | 76.2 | 83.1 | 83.1 |
 
 Without a model the server imports neither NumPy nor ONNX Runtime, whether or not they are
 installed.
@@ -82,8 +83,17 @@ python scripts/measure_embed_ram.py --sessions 3 --shared   # three sessions, on
 ```
 
 The last two add up the resident memory of processes that are alive at the same time
-(`[embeddings] shared`, see [EMBEDDINGS.md](EMBEDDINGS.md)). They have not been run on a
-machine with the model yet, so this page has no figure for them.
+(`[embeddings] shared`, see [EMBEDDINGS.md](EMBEDDINGS.md)). Measured on Linux
+(2026-12-21, commit `152c836`, Linux 6.12.122+deb13-cloud-amd64 x86_64, Python 3.13.5,
+8 logical CPUs, `xenova/multilingual-e5-small`):
+
+| Mode | Session 1 MB | Session 2 MB | Session 3 MB | Shared process MB | Total MB |
+|---|---:|---:|---:|---:|---:|
+| separate (`--sessions 3`) | 242.9 | 242.9 | 242.9 | - | **728.7** |
+| shared (`--sessions 3 --shared`) | 31.0 | 30.8 | 31.0 | 243.3 | **336.1** |
+
+Sharing one model process cuts total RSS by **392.6 MB (-53.9%, 2.17x smaller)** across
+three sessions; each added session costs ~30.9 MB instead of 242.9 MB.
 
 Both scripts start subprocesses in a temporary data folder and read memory with the
 standard library: `K32GetProcessMemoryInfo` on Windows, `/proc/<pid>/status` on Linux,
@@ -93,5 +103,5 @@ standard library: `K32GetProcessMemoryInfo` on Windows, `/proc/<pid>/status` on 
 
 - Windows 11: measured, tables above. The first row is from Python 3.11.16 and the others
   from Python 3.14.3, so the two baselines (70 MB and 76 MB) are not directly comparable.
-- Linux: measured on two x86_64 hosts (2026-12-02 container with Python 3.13.18, both `none` and `local`; and 2026-12-17 cloud VM with Python 3.13.5, `none`); `local` on the 2026-12-17 VM and `measure_embed_ram.py` on Linux are not measured yet. OQ-19 (the threshold) stays open.
+- Linux: measured on two x86_64 hosts (2026-12-02 container with Python 3.13.18, both `none` and `local`; and 2026-12-17 / 2026-12-21 cloud VM with Python 3.13.5, `none` and `--sessions 3` separate vs `--shared` above). `local` single-server `measure_ram.py` on the cloud VM and the step-by-step `measure_embed_ram.py` table on Linux are not measured yet. OQ-19 (the threshold) stays open.
 - macOS: not measured.
