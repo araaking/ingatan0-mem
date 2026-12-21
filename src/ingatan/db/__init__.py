@@ -360,6 +360,9 @@ def _harden_db_files(path: Path) -> None:
 def _tune_connection(conn: sqlite3.Connection, *, read_write: bool) -> None:
     """Apply connection-local SQLite performance pragmas without touching the file header."""
     if read_write:
+        # WAL + NORMAL is safe against process crashes and preserves DB integrity;
+        # OS power loss may roll back the last uncheckpointed WAL commit. `forget`
+        # explicitly runs `PRAGMA wal_checkpoint(TRUNCATE)` for byte-level scrubbing.
         conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute(f"PRAGMA cache_size = {_CACHE_SIZE_KIB}")
     conn.execute("PRAGMA temp_store = MEMORY")

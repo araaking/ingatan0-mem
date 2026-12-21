@@ -381,27 +381,49 @@ def _fit_core(
             key=lambda pair: pair[0].rank,
             reverse=True,
         )
-        normal_all = sorted(
-            ((i, name) for name, items in tiers.items() for i in items if i.rank[0] == 0),
-            key=lambda pair: (pair[0].created_at, pair[0].rank[6], pair[0].rank[7]),
+        role_all = sorted(
+            (
+                (i, name)
+                for name, items in tiers.items()
+                for i in items
+                if i.rank[0] == 0 and i.rank[3] == 1
+            ),
+            key=lambda pair: pair[0].rank,
+            reverse=True,
+        )
+        fact_rank_sorted = sorted(
+            (
+                (i, name)
+                for name, items in tiers.items()
+                for i in items
+                if i.rank[0] == 0 and i.rank[3] == 0
+            ),
+            key=lambda pair: pair[0].rank,
             reverse=True,
         )
         overhead_base = len(
             _core(header, shown_check, omitted_check, empty_tiers, total, shown_profile)
         )
         avail_for_facts = max(0, limit - overhead_base - 40)
-        pin_used = sum(len(item.line) + 1 for item, _ in pinned_all)
-        avail_normal = max(0, avail_for_facts - pin_used)
-        # Estimate how many normal items fit in `avail_normal`, then pick them via ACT-R.
+        fixed_used = sum(len(item.line) + 1 for item, _ in (*pinned_all, *role_all))
+        avail_normal = max(0, avail_for_facts - fixed_used)
+        # Apply ACT-R only to overflowing regular facts; when everything fits, keep rank order.
         avg_len = (
-            max(1, sum(len(item.line) + 1 for item, _ in normal_all) // len(normal_all))
-            if normal_all
+            max(1, sum(len(item.line) + 1 for item, _ in fact_rank_sorted) // len(fact_rank_sorted))
+            if fact_rank_sorted
             else 1
         )
-        fit_count = max(1, min(len(normal_all), avail_normal // avg_len)) if normal_all else 0
-        if 0 < fit_count < len(normal_all):
+        fit_count = (
+            max(1, min(len(fact_rank_sorted), avail_normal // avg_len)) if fact_rank_sorted else 0
+        )
+        if 0 < fit_count < len(fact_rank_sorted):
+            normal_newest = sorted(
+                fact_rank_sorted,
+                key=lambda pair: (pair[0].created_at, pair[0].rank[6], pair[0].rank[7]),
+                reverse=True,
+            )
             selected_normal = select_by_actr(
-                normal_all,
+                normal_newest,
                 fit_count,
                 alpha=actr_alpha,
                 reference=now_ref,
@@ -411,10 +433,10 @@ def _fit_core(
                 ),
             )
             sel_ids = {id(pair[0]) for pair in selected_normal}
-            rest_normal = [pair for pair in normal_all if id(pair[0]) not in sel_ids]
-            everyone = [*pinned_all, *selected_normal, *rest_normal]
+            rest_normal = [pair for pair in normal_newest if id(pair[0]) not in sel_ids]
+            everyone = [*pinned_all, *role_all, *selected_normal, *rest_normal]
         else:
-            everyone = [*pinned_all, *normal_all]
+            everyone = [*pinned_all, *role_all, *fact_rank_sorted]
         priority_of = {id(item): idx for idx, (item, _) in enumerate(everyone)}
     else:
         everyone = sorted(
