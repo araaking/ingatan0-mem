@@ -6,10 +6,13 @@ import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from typing import Any
 
 from ingatan.search._cache import _json_dict
-from ingatan.search.lexical import _Candidate
-from ingatan.search.stopwords import extract_content_tokens
+from ingatan.search.lexical import _WORD, _Candidate
+from ingatan.search.stopwords import CONFLICT_NOISE_WORDS, STOPWORDS, extract_content_tokens
+
+_MMR_BLOCKED = STOPWORDS | CONFLICT_NOISE_WORDS
 
 __all__ = [
     "MMR_CROSS_SESSION_JACC_FLOOR",
@@ -23,6 +26,7 @@ __all__ = [
     "SMART_SEED_FLOOR_RATIO",
     "SMART_SEED_HIGH_RATIO",
     "apply_long_identifier_eligibility",
+    "extract_mmr_window",
     "has_long_identifier",
     "select_mmr",
 ]
@@ -73,12 +77,17 @@ def has_long_identifier(query: str) -> list[str]:
     return found
 
 
-def _row_contains_any_identifier(row: sqlite3.Row, lower_identifiers: Sequence[str]) -> bool:
-    keys = set(row.keys())
+def _row_contains_any_identifier(
+    row: sqlite3.Row,
+    lower_identifiers: Sequence[str],
+    *,
+    keys: AbstractSet[str] | None = None,
+) -> bool:
+    row_keys = keys if keys is not None else frozenset(row.keys())
     parts = [str(row["text"])]
-    if "entities" in keys and row["entities"]:
+    if "entities" in row_keys and row["entities"]:
         parts.append(str(row["entities"]))
-    if "keywords" in keys and row["keywords"]:
+    if "keywords" in row_keys and row["keywords"]:
         parts.append(str(row["keywords"]))
     blob = " ".join(parts).casefold()
     return any(ident in blob for ident in lower_identifiers)
@@ -99,7 +108,7 @@ def partition_long_identifier_eligibility(
         return list(ordered), []
     lower_ids = [ident.casefold() for ident in identifiers]
     contains = {
-        fid: _row_contains_any_identifier(pool[fid].row, lower_ids)
+        fid: _row_contains_any_identifier(pool[fid].row, lower_ids, keys=pool[fid].keys)
         for fid in ordered
         if fid in pool
     }
@@ -137,17 +146,25 @@ def apply_long_identifier_eligibility(
     return [*eligible, *demoted]
 
 
-def _session_of(row: sqlite3.Row) -> str:
-    keys = set(row.keys())
-    if "source_session" in keys:
+def _session_of(
+    row: sqlite3.Row,
+    *,
+    keys: AbstractSet[str] | None = None,
+    cand: _Candidate | None = None,
+) -> str:
+    row_keys = keys if keys is not None else frozenset(row.keys())
+    if "source_session" in row_keys:
         raw = row["source_session"]
         if raw is not None:
             cleaned = str(raw).strip()
             if cleaned:
                 return cleaned
-    if "source" in keys and row["source"]:
-        raw_src = row["source"]
-        src = _json_dict(raw_src) if isinstance(raw_src, str) else raw_src
+    if "source" in row_keys and row["source"]:
+        if cand is not None:
+            src: Any = cand.source
+        else:
+            raw_src = row["source"]
+            src = _json_dict(raw_src) if isinstance(raw_src, str) else raw_src
         if isinstance(src, Mapping):
             sess = src.get("session")
             if sess is not None:
@@ -155,6 +172,84 @@ def _session_of(row: sqlite3.Row) -> str:
                 if cleaned:
                     return cleaned
     return ""
+
+
+def extract_mmr_window(
+    text: str,
+    query_tokens: AbstractSet[str] | None = None,
+    *,
+    cap: int = MMR_TOKEN_TEXT_CAP,
+) -> str:
+    """Return a `cap`-char slice centered on the densest matched `query_tokens` span.
+
+    Falls back to the leading `cap` characters when `text` is short, `query_tokens` is empty,
+    or no query token appears in `text`. Keeps long session chunks from blinding MMR when the
+    relevant turn sits past offset `MMR_TOKEN_TEXT_CAP`.
+    """
+    if len(text) <= cap or not query_tokens:
+        return text[:cap]
+    norm_qtokens = {tok.casefold() for tok in query_tokens if tok}
+    if not norm_qtokens:
+        return text[:cap]
+    low = text.casefold()
+    if not any(tok in low for tok in norm_qtokens):
+        return text[:cap]
+    hits: list[tuple[int, int]] = []
+    for match in _WORD.finditer(text):
+        if match.group(0).casefold() in norm_qtokens:
+            hits.append((match.start(), match.end()))
+    if not hits:
+        return text[:cap]
+    best_count = 0
+    best_left = 0
+    best_right = 0
+    left = 0
+    for right, (_r_start, r_end) in enumerate(hits):
+        while left < right and r_end - hits[left][0] > cap:
+            left += 1
+        count = right - left + 1
+        if count > best_count:
+            best_count = count
+            best_left = left
+            best_right = right
+    mid = (hits[best_left][0] + hits[best_right][1]) // 2
+    start = max(0, min(len(text) - cap, mid - cap // 2))
+    return text[start : start + cap]
+
+
+def _candidate_mmr_tokens(
+    cand: _Candidate,
+    query_tokens: AbstractSet[str] | None,
+    norm_key: tuple[str, ...],
+) -> set[str]:
+    text = str(cand.row["text"])
+    cache = cand._mmr_tokens
+    if len(text) <= MMR_TOKEN_TEXT_CAP:
+        window_key: tuple[str, ...] = ()
+        if cache is not None and window_key in cache:
+            return cache[window_key]
+        if cand._text_word_set is not None:
+            toks = {
+                w
+                for w in cand._text_word_set
+                if len(w) >= 3 and w not in _MMR_BLOCKED and not w.isdigit()
+            }
+        else:
+            toks = extract_content_tokens(text)
+        if cache is None:
+            cache = {}
+            cand._mmr_tokens = cache
+        cache[window_key] = toks
+        return toks
+    if cache is not None and norm_key in cache:
+        return cache[norm_key]
+    window_text = extract_mmr_window(text, query_tokens, cap=MMR_TOKEN_TEXT_CAP)
+    toks = extract_content_tokens(window_text)
+    if cache is None:
+        cache = {}
+        cand._mmr_tokens = cache
+    cache[norm_key] = toks
+    return toks
 
 
 def _jaccard(a: set[str], b: set[str]) -> float:
@@ -176,6 +271,8 @@ def select_mmr(
     limit: int,
     conflict_pairs: AbstractSet[tuple[str, str]] = frozenset(),
     mmr_lambda: float = MMR_LAMBDA,
+    query_tokens: AbstractSet[str] | None = None,
+    token_sets: Mapping[str, set[str]] | None = None,
 ) -> list[str]:
     """Select up to `limit` diverse facts via incremental O(K * N) session-aware MMR.
 
@@ -187,6 +284,9 @@ def select_mmr(
       displacing strong candidates (`>= SMART_SEED_HIGH_RATIO`).
     - Reranks up to `MMR_MAX_RERANK` slots via greedy MMR, preserving original score order
       beyond that cap.
+    - Long texts (`> MMR_TOKEN_TEXT_CAP`) center their token window around the densest matched
+      `query_tokens` span (falling back to the leading characters when absent or unmatched).
+    - Optional `token_sets` reuses precomputed token sets to skip duplicate tokenization.
     """
     if limit <= 0 or not ordered:
         return []
@@ -199,12 +299,19 @@ def select_mmr(
     if top_score <= 0.0:
         return list(ordered[:limit])
 
+    norm_key = (
+        tuple(sorted({tok.casefold() for tok in query_tokens if tok})) if query_tokens else ()
+    )
     norm: dict[str, float] = {fid: scores.get(fid, 0.0) / top_score for fid in window}
-    tokens: dict[str, set[str]] = {
-        fid: extract_content_tokens(str(pool[fid].row["text"])[:MMR_TOKEN_TEXT_CAP])
-        for fid in window
-    }
-    sessions: dict[str, str] = {fid: _session_of(pool[fid].row) for fid in window}
+    tokens: dict[str, set[str]] = {}
+    sessions: dict[str, str] = {}
+    for fid in window:
+        cand = pool[fid]
+        if token_sets is not None and fid in token_sets:
+            tokens[fid] = token_sets[fid]
+        else:
+            tokens[fid] = _candidate_mmr_tokens(cand, query_tokens, norm_key)
+        sessions[fid] = _session_of(cand.row, keys=cand.keys, cand=cand)
     rank_in_window: dict[str, int] = {fid: idx for idx, fid in enumerate(window)}
 
     mmr_k = min(limit, MMR_MAX_RERANK)

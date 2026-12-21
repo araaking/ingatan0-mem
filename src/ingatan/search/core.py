@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -31,8 +32,6 @@ from ingatan.search._cache import (
     _cached_aliases,
     _has_superseded,
     _in_open_conflict,
-    _json_dict,
-    _json_list,
     _note_usage_writes,
     _now,
     _only_superseded_sql,
@@ -67,6 +66,11 @@ from ingatan.search._ranking import (
     _newer_of_a_pair_first,
     _open_conflict_pairs_for,
     _score_rrf_signals,
+    interleave_fusion,
+    lexical_prf_terms,
+    magnitude_hybrid_fusion,
+    rank_space_rrf_delta,
+    rank_space_rrf_score,
 )
 from ingatan.search.aliases import expand_query_with_aliases
 from ingatan.search.conflict_sim import similar_facts, similar_facts_after_seq
@@ -89,6 +93,8 @@ from ingatan.search.lexical import (
     BIGRAM_PHRASE_WEIGHT,
     EXPANDED_WEIGHT,
     IDENTIFIER_WEIGHT,
+    LEXICAL_PRF_LIMIT,
+    LEXICAL_PRF_WEIGHT,
     LITERAL_MIN_QUERY,
     LITERAL_TRIGGER_HITS,
     LITERAL_WEIGHT,
@@ -100,14 +106,15 @@ from ingatan.search.lexical import (
     _bm25_scores,
     _Candidate,
     _expansions,
-    _fact_matches,
+    _fact_match_ids,
+    _hydrate_candidates,
     _literal_scores,
     _match,
     _qualifier_phrases,
-    _row_blob,
     _term_coverage,
     _tokens,
     _tri_expansions,
+    select_selective_query_tokens,
 )
 from ingatan.search.mmr import (
     MMR_MIN_POOL,
@@ -138,6 +145,8 @@ _entity_counts_cache = _cache._entity_counts_cache
 _generic_cache = _cache._generic_cache
 _generic_entities = _cache._generic_entities
 _has_superseded_cache = _cache._has_superseded_cache
+_json_dict = _cache._json_dict
+_json_list = _cache._json_list
 _open_conflict_ids = _cache._open_conflict_ids
 _open_conflicts_pairs_cache = _cache._open_conflicts_pairs_cache
 _usage_writes = _cache._usage_writes
@@ -205,11 +214,13 @@ _MENTION_OVERLAP_SQL = lexical._MENTION_OVERLAP_SQL
 _competition_ranks = lexical._competition_ranks
 _entity_count = lexical._entity_count
 _escape_like = lexical._escape_like
+_fact_matches = lexical._fact_matches
 _fold = lexical._fold
 _is_first_person_user_query = lexical._is_first_person_user_query
 _is_proper_noun_token = lexical._is_proper_noun_token
 _matched_term_count = lexical._matched_term_count
 _quoted = lexical._quoted
+_row_blob = lexical._row_blob
 MIN_NOTES_FOR_TAIL_GATE = notes.MIN_NOTES_FOR_TAIL_GATE
 NOTE_TAIL_RATIO = notes.NOTE_TAIL_RATIO
 _NOTE_FTS_WEIGHTS = notes._NOTE_FTS_WEIGHTS
@@ -222,6 +233,8 @@ _REEXPORTS_KEEPALIVE = (embed, stem_en, stem_id, trust)
 __all__ = [
     "CATEGORIES",
     "CONFIDENCE_CHECK_FIRST",
+    "FUSION_MODES",
+    "TOUCH_THROTTLE_SECONDS",
     "FactHit",
     "NoteHit",
     "RecallExplain",
@@ -231,9 +244,15 @@ __all__ = [
     "drop_connection_caches",
     "entity_counts",
     "entity_doc_freqs",
+    "interleave_fusion",
     "is_valid_sql",
+    "lexical_prf_terms",
+    "magnitude_hybrid_fusion",
     "open_conflict_ids",
+    "rank_space_rrf_delta",
+    "rank_space_rrf_score",
     "recall",
+    "select_selective_query_tokens",
     "similar_facts",
     "similar_facts_after_seq",
     "status_of",
@@ -241,6 +260,7 @@ __all__ = [
 ]
 
 CATEGORIES = ("fact", "rule", "procedure", "preference")
+FUSION_MODES = ("rrf", "interleave", "magnitude")
 
 MAX_QUERY_CHARS = 1000
 MAX_RECALL_LIMIT = 50
@@ -251,6 +271,10 @@ RECALL_MISS_RETENTION_DAYS = 60
 
 # How long a recall waits for a locked file to count its hits as used (see `_touch`).
 TOUCH_BUSY_TIMEOUT_MS = 250
+# Minimum gap (seconds) before rewriting `last_used`/`use_count` on repeated recalls.
+# Default 0 preserves per-call counting (`test_recall_touches_returned_facts_only`); set > 0
+# (or pass `touch_throttle_seconds=60`) to avoid bumping `PRAGMA data_version` on read bursts.
+TOUCH_THROTTLE_SECONDS = 0.0
 
 
 @dataclass(frozen=True)
@@ -318,12 +342,13 @@ def status_of(
     *,
     open_conflicts: set[str] | None = None,
     misleading_ids: set[str] | None = None,
+    row_keys: AbstractSet[str] | None = None,
 ) -> str:
     """`valid`, `check first`, `possible conflict` (both joined with a comma),
     or for a closed fact `retracted` / `superseded` / `expired`."""
     row: Any = fact_row
     now = _now()
-    keys = row.keys()
+    keys = row_keys if row_keys is not None else row.keys()
     if "retracted_at" in keys and row["retracted_at"] is not None:
         return "retracted"
     if row["superseded_by"] is not None:
@@ -385,8 +410,8 @@ def _hit(
     event_dates: tuple[str, ...] = (),
 ) -> FactHit:
     row = cand.row
-    source = _json_dict(row["source"])
-    keys = row.keys()
+    keys = cand.keys
+    source = cand.source
     category = str(row["category"]) if "category" in keys and row["category"] else "fact"
     pinned = bool(row["pinned"]) if "pinned" in keys else False
     basis = str(row["basis"]) if "basis" in keys and row["basis"] else "stated"
@@ -405,7 +430,13 @@ def _hit(
     status = (
         "valid (as of)"
         if as_of is not None
-        else status_of(ctx, row, open_conflicts=open_conflicts, misleading_ids=misleading_ids)
+        else status_of(
+            ctx,
+            row,
+            open_conflicts=open_conflicts,
+            misleading_ids=misleading_ids,
+            row_keys=keys,
+        )
     )
     return FactHit(
         id=row["id"],
@@ -414,8 +445,8 @@ def _hit(
         source=source,
         date=str(source.get("date") or row["valid_from"][:10]),
         status=status,
-        entities=_json_list(row["entities"]),
-        keywords=_json_list(row["keywords"]),
+        entities=cand.entities,
+        keywords=cand.keywords,
         score=cand.score,
         category=category,
         pinned=pinned,
@@ -498,13 +529,39 @@ def _record_miss(ctx: Context, query: str, *, reference: datetime) -> None:
         conn.execute(f"PRAGMA busy_timeout = {saved}")
 
 
-def _touch(hits: list[FactHit], pool: dict[str, _Candidate]) -> None:
-    """Count the returned facts as used. Best effort: a busy file skips the count."""
-    now = _now()
+def _touch(
+    hits: list[FactHit],
+    pool: dict[str, _Candidate],
+    *,
+    throttle_seconds: float | None = None,
+) -> None:
+    """Count the returned facts as used. Best effort: a busy file skips the count.
+
+    When `throttle_seconds` (or `TOUCH_THROTTLE_SECONDS`) is > 0, skips hits whose
+    `use_count > 0` and `last_used` is newer than the throttle window, avoiding write
+    transactions that bump `PRAGMA data_version` and invalidate peer caches.
+    """
+    eff_throttle = TOUCH_THROTTLE_SECONDS if throttle_seconds is None else throttle_seconds
+    now_dt = timeutil.now()
+    now = timeutil.iso(now_dt)
     by_conn: dict[int, tuple[sqlite3.Connection, list[str]]] = {}
     for hit in hits:
-        conn = pool[hit.id].conn
+        cand = pool[hit.id]
+        if eff_throttle > 0.0:
+            keys = cand.keys
+            use_count = int(cand.row["use_count"] or 0) if "use_count" in keys else 0
+            raw_last = cand.row["last_used"] if "last_used" in keys else None
+            if use_count > 0 and raw_last:
+                try:
+                    age = (now_dt - timeutil.parse(str(raw_last))).total_seconds()
+                    if 0.0 <= age < eff_throttle:
+                        continue
+                except ValidationError:
+                    pass
+        conn = cand.conn
         by_conn.setdefault(id(conn), (conn, []))[1].append(hit.id)
+    if not by_conn:
+        return
     for conn, ids in by_conn.values():
         before = conn.total_changes
         if conn.in_transaction:
@@ -537,8 +594,15 @@ def recall(
     explain: bool = False,
     between: Sequence[str] | None = None,
     record_miss: bool | None = None,
+    fusion: str = "rrf",
+    lexical_prf: bool = False,
+    touch_throttle_seconds: float | None = None,
 ) -> RecallResult:
     """Facts (both files, visibility applied), document notes, and related facts."""
+    if fusion not in FUSION_MODES:
+        raise ValidationError(
+            f"Unknown fusion mode '{fusion}'. Use one of: {', '.join(FUSION_MODES)}."
+        )
     if category is not None and category not in CATEGORIES:
         raise ValidationError(
             f"Unknown category '{category}'. Use one of: {', '.join(CATEGORIES)}."
@@ -570,7 +634,7 @@ def recall(
     window = between_window if between_window is not None else date_window
     temporal_hints = parse_temporal_hints(query or "")
 
-    raw_tokens = _tokens(search_query)
+    raw_tokens = _tokens(search_query, limit=None)
     if limit <= 0 or (not raw_tokens and window is None):
         return RecallResult()
 
@@ -589,7 +653,12 @@ def recall(
         for t in raw_tokens
         if t.casefold() not in STOPWORDS and (not has_multi_content or t.casefold() != "a")
     ]
-    tokens = non_stop_tokens or raw_tokens
+    if len(non_stop_tokens) > MAX_QUERY_TOKENS:
+        tokens = select_selective_query_tokens(ctx, non_stop_tokens, max_tokens=MAX_QUERY_TOKENS)
+    elif non_stop_tokens:
+        tokens = non_stop_tokens
+    else:
+        tokens = raw_tokens[:MAX_QUERY_TOKENS]
     non_noise = [t for t in tokens if t.casefold() not in CONFLICT_NOISE_WORDS]
     trigram_tokens = [t for t in tokens if len(t) >= MIN_TRIGRAM_LENGTH]
     phrases = extract_identifier_phrases(search_query)
@@ -613,6 +682,7 @@ def recall(
     alias_tri = [p for p in alias_terms if len(p) >= MIN_TRIGRAM_LENGTH]
 
     pool: dict[str, _Candidate] = {}
+    deferred_lex: dict[int, tuple[sqlite3.Connection, dict[str, int]]] = {}
     lexical_strength: dict[str, float] = {}
     sup_rows: dict[str, tuple[sqlite3.Row, sqlite3.Connection]] = {}
     sup_signals: dict[str, dict[str, float]] = {}
@@ -635,11 +705,12 @@ def recall(
             category,
             window=between_window,
             tops=tops,
+            deferred=deferred_lex,
         )
         if superseded_in_play:
             signal_scores[name] = (live, strength)
             for conn in ctx.connections():
-                dead = _fact_matches(
+                dead = _fact_match_ids(
                     ctx,
                     conn,
                     table,
@@ -648,14 +719,16 @@ def recall(
                     time_param,
                     category,
                     limit=SUPERSEDED_CANDIDATES_PER_SIGNAL,
+                    include_superseded_by=True,
                 )
                 base = tops.get(id(conn), 0.0) or max(
                     (abs(float(r["bm"])) for r in dead), default=0.0
                 )
                 for row in dead:
+                    fid = str(row["id"])
                     share = abs(float(row["bm"])) / base if base > 0.0 else 1.0
-                    sup_rows.setdefault(str(row["id"]), (row, conn))
-                    sup_signals.setdefault(str(row["id"]), {})[name] = share
+                    sup_rows.setdefault(fid, (row, conn))
+                    sup_signals.setdefault(fid, {})[name] = share
         return live
 
     word_bm = lexical("word", "facts_fts", tokens, lexical_strength)
@@ -685,6 +758,43 @@ def recall(
     extra_tri = _tri_expansions(tokens)
     exp_word_bm = lexical("exp_word", "facts_fts", extra, lexical_strength)
     exp_tri_bm = lexical("exp_tri", "facts_tri", extra_tri, lexical_strength)
+    # Phase-2 hydration: fetch full `facts.*` rows once per unique seq across all lexical signals.
+    _hydrate_candidates(pool, deferred_lex)
+
+    lexical_prf_bm: dict[str, float] = {}
+    if lexical_prf and word_bm:
+        top2_ids = [
+            fid
+            for fid, _s in sorted(word_bm.items(), key=lambda kv: (-kv[1], kv[0]))
+            if fid in pool
+        ][:2]
+        top2_texts = [str(pool[fid].row["text"]) for fid in top2_ids]
+        prf_cand_terms = list(
+            dict.fromkeys(
+                w.casefold()
+                for text in top2_texts
+                for w in _WORD.findall(text)
+                if len(w) >= 3 and not w.isdigit() and w.casefold() not in STOPWORDS
+            )
+        )
+        prf_dfs = fact_term_dfs(ctx, prf_cand_terms) if prf_cand_terms else {}
+        prf_total = _valid_fact_count(ctx, validity_sql, time_param) if prf_cand_terms else 0
+        prf_terms = lexical_prf_terms(
+            top2_texts, tokens, prf_dfs, max_terms=6, total_docs=prf_total
+        )
+        if prf_terms:
+            lexical_prf_bm = _bm25_scores(
+                ctx,
+                "facts_fts",
+                _match(prf_terms),
+                validity_sql,
+                time_param,
+                pool,
+                None,
+                category,
+                limit=LEXICAL_PRF_LIMIT,
+                window=between_window,
+            )
 
     query_vec, sem_scores, prf_scores = _collect_semantic_signals(
         ctx,
@@ -714,9 +824,23 @@ def recall(
             category=category,
             max_chain=MAX_SUPERSEDE_CHAIN,
         )
+        admitted_pending: dict[int, tuple[sqlite3.Connection, dict[str, int]]] = {}
         for old in admitted:
             row, conn = sup_rows[old]
-            pool[old] = _Candidate(row, conn)
+            if old in pool:
+                continue
+            row_keys = row.keys()
+            if "text" in row_keys:
+                pool[old] = _Candidate(row, conn)
+            else:
+                admitted_pending.setdefault(id(conn), (conn, {}))[1].setdefault(
+                    old, int(row["seq"])
+                )
+        if admitted_pending:
+            _hydrate_candidates(pool, admitted_pending)
+        for old in admitted:
+            if old not in pool:
+                continue
             for name, share in sup_signals[old].items():
                 live, strength = signal_scores[name]
                 live[old] = share
@@ -739,25 +863,22 @@ def recall(
             return
         details.setdefault(fid, {})[name] = SignalDetail(rank, raw, weight, delta)
 
-    _score_rrf_signals(
-        (
-            (word_bm, 1.0, "word"),
-            (tri_bm, 1.0, "tri"),
-            (phrase_bm, PHRASE_WEIGHT, "phrase"),
-            (identifier_bm, IDENTIFIER_WEIGHT, "identifier"),
-            (literal_bm, LITERAL_WEIGHT, "literal"),
-            (bigram_bm, BIGRAM_PHRASE_WEIGHT, "bigram"),
-            (qualifier_bm, QUALIFIER_WEIGHT, "qualifier"),
-            (alias_word_bm, ALIAS_WEIGHT, "alias_word"),
-            (alias_tri_bm, ALIAS_WEIGHT, "alias_tri"),
-            (exp_word_bm, EXPANDED_WEIGHT, "exp_word"),
-            (exp_tri_bm, EXPANDED_WEIGHT, "exp_tri"),
-        ),
-        sem_scores,
-        prf_scores,
-        scores,
-        _record,
-    )
+    signal_tuples: list[tuple[Mapping[str, float], float, str]] = [
+        (word_bm, 1.0, "word"),
+        (tri_bm, 1.0, "tri"),
+        (phrase_bm, PHRASE_WEIGHT, "phrase"),
+        (identifier_bm, IDENTIFIER_WEIGHT, "identifier"),
+        (literal_bm, LITERAL_WEIGHT, "literal"),
+        (bigram_bm, BIGRAM_PHRASE_WEIGHT, "bigram"),
+        (qualifier_bm, QUALIFIER_WEIGHT, "qualifier"),
+        (alias_word_bm, ALIAS_WEIGHT, "alias_word"),
+        (alias_tri_bm, ALIAS_WEIGHT, "alias_tri"),
+        (exp_word_bm, EXPANDED_WEIGHT, "exp_word"),
+        (exp_tri_bm, EXPANDED_WEIGHT, "exp_tri"),
+    ]
+    if lexical_prf_bm:
+        signal_tuples.append((lexical_prf_bm, LEXICAL_PRF_WEIGHT, "lexical_prf"))
+    _score_rrf_signals(signal_tuples, sem_scores, prf_scores, scores, _record)
 
     date_scores = _window_membership(pool, window) if window is not None else {}
     near_date_scores, entity_counts_map, total_valid = _apply_date_and_entity_signals(
@@ -782,9 +903,9 @@ def recall(
     matched_indices_by_fact: dict[str, set[int]] = {}
     coverage_bonuses: dict[str, float] | None = {} if explain else None
     for fact_id, cand in pool.items():
-        blob = _row_blob(cand.row)
+        blob = cand.blob
         blobs[fact_id] = blob
-        words = {w.casefold() for w in _WORD.findall(blob)}
+        words = cand.word_set
         word_sets[fact_id] = words
         exact_spec, root_spec, matched_idx = _term_coverage(blob, target_terms, extra, words=words)
         specific_counts[fact_id] = exact_spec + root_spec
@@ -836,6 +957,7 @@ def recall(
         category=category,
         match_tokens=_match(tokens),
         dropped=dropped,
+        lexical_prf_bm=lexical_prf_bm,
     )
     gate_rejected = pre_gate_ids - set(pool)
     for fid in gate_rejected:
@@ -845,6 +967,7 @@ def recall(
         if coverage_bonuses is not None:
             coverage_bonuses.pop(fid, None)
 
+    bridge_scores: dict[str, float] = {}
     if pool:
         seed_candidates = [
             (fid, pool[fid], scores[fid])
@@ -888,6 +1011,40 @@ def recall(
                 delta = weight / (RRF_K + rank)
                 scores[fid] += delta
                 _record(fid, "entity_bridge", rank, bridge_scores[fid], weight, delta)
+
+    if fusion == "magnitude" and pool:
+        sem_pool = {fid: val for fid, val in sem_scores.items() if fid in pool}
+        lex_raw: dict[str, float] = {}
+        cov_ratio: dict[str, float] = {}
+        n_target = len(target_terms)
+        for fid in pool:
+            lex_val = max(
+                word_bm.get(fid, 0.0),
+                tri_bm.get(fid, 0.0),
+                phrase_bm.get(fid, 0.0),
+                identifier_bm.get(fid, 0.0),
+                literal_bm.get(fid, 0.0),
+                bigram_bm.get(fid, 0.0),
+                qualifier_bm.get(fid, 0.0),
+                alias_word_bm.get(fid, 0.0),
+                alias_tri_bm.get(fid, 0.0),
+                EXPANDED_WEIGHT * exp_word_bm.get(fid, 0.0),
+                EXPANDED_WEIGHT * exp_tri_bm.get(fid, 0.0),
+                LEXICAL_PRF_WEIGHT * lexical_prf_bm.get(fid, 0.0),
+            )
+            if lex_val > 0.0:
+                lex_raw[fid] = lex_val
+            if n_target > 0 and fid in cov_counts:
+                ex_c, rt_c = cov_counts[fid]
+                cov_ratio[fid] = min(1.0, (ex_c + EXPANDED_WEIGHT * rt_c) / n_target)
+        mag_scores = magnitude_hybrid_fusion(sem_pool, lex_raw, cov_ratio)
+        for fid in pool:
+            if fid in mag_scores:
+                scores[fid] = mag_scores[fid]
+            elif fid in bridge_scores:
+                scores[fid] = 0.25 * bridge_scores[fid]
+            elif fid in date_scores:
+                scores[fid] = 0.25
 
     reference = timeutil.parse(time_param)
     (
@@ -972,7 +1129,45 @@ def recall(
         | set(alias_tri_bm)
         | set(exp_word_bm)
         | set(exp_tri_bm)
+        | set(lexical_prf_bm)
     )
+    if fusion == "interleave" and ordered:
+        ordered_set = set(ordered)
+        arm_maps: tuple[Mapping[str, float], ...] = (
+            sem_scores,
+            prf_scores,
+            word_bm,
+            tri_bm,
+            phrase_bm,
+            identifier_bm,
+            literal_bm,
+            bigram_bm,
+            qualifier_bm,
+            alias_word_bm,
+            alias_tri_bm,
+            exp_word_bm,
+            exp_tri_bm,
+            lexical_prf_bm,
+            entity_counts_map,
+            bridge_scores,
+            date_scores,
+        )
+        ranked_arms = [
+            [
+                fid
+                for fid, _val in sorted(arm.items(), key=lambda kv: (-kv[1], kv[0]))
+                if fid in ordered_set
+            ]
+            for arm in arm_maps
+            if arm
+        ]
+        interleaved = interleave_fusion([arm for arm in ranked_arms if arm])
+        seen_il = set(interleaved)
+        interleaved.extend(fid for fid in ordered if fid not in seen_il)
+        ordered = interleaved
+        total_il = len(ordered)
+        for pos, fid in enumerate(ordered):
+            scores[fid] = float(total_il - pos)
     semantic_only_ids = {
         fid
         for fid in ordered
@@ -993,6 +1188,7 @@ def recall(
     )
     moved: set[str] = set()
     window_cap = max(MMR_MIN_POOL, limit * MMR_POOL_MULT)
+    mmr_qtokens = {t.casefold() for t in tokens}
     if demoted_ids:
         eff_limit = min(len(eligible_ids), window_cap) if doubted else limit
         selected = select_mmr(
@@ -1002,6 +1198,7 @@ def recall(
             limit=eff_limit,
             conflict_pairs=conflict_pairs,
             mmr_lambda=ctx.scope.mmr_lambda,
+            query_tokens=mmr_qtokens,
         )
         target_len = min(len(ordered), window_cap) if doubted else limit
         if len(selected) < target_len:
@@ -1016,6 +1213,7 @@ def recall(
             limit=eff_limit,
             conflict_pairs=conflict_pairs,
             mmr_lambda=ctx.scope.mmr_lambda,
+            query_tokens=mmr_qtokens,
         )
     if doubted:
         ordered, moved = _newer_of_a_pair_first(
@@ -1030,9 +1228,7 @@ def recall(
     for fact_id in ordered:
         pool[fact_id].score = scores[fact_id]
     inferred_ordered = [
-        i
-        for i in ordered
-        if "basis" in set(pool[i].row.keys()) and pool[i].row["basis"] == "inferred"
+        i for i in ordered if "basis" in pool[i].keys and pool[i].row["basis"] == "inferred"
     ]
     derived_by_id = _derived_source_ids_batch(ctx, inferred_ordered) if inferred_ordered else {}
     event_dates_by_id = _event_dates_batch(ordered, pool) if ordered else {}
@@ -1050,7 +1246,7 @@ def recall(
         for i in ordered
     ]
     if touch and not ctx.scope.read_only and hits and resolved_as_of is None:
-        _touch(hits, pool)
+        _touch(hits, pool, throttle_seconds=touch_throttle_seconds)
     related = (
         _related_hits(
             ctx,
