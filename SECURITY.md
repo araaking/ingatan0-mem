@@ -59,7 +59,23 @@ Ingatan stores private memory, so these are treated as security problems:
   `allowed_businesses` list only narrows the home list. `[hooks] inject_recall`
   (opt-in per-prompt recall injection) is read only from
   `<INGATAN_HOME>/config.toml` or `INGATAN_INJECT_RECALL` — a project
-  `.ingatan.toml` cannot enable it. Anything set aside is reported on stderr.
+  `.ingatan.toml` cannot enable it. Likewise, `[embeddings] provider = "static"`,
+  `static_table` / `INGATAN_STATIC_TABLE` (must be absolute), all reranker keys
+  (`reranker`, `reranker_model`, `reranker_model_dir`, `reranker_multilingual`,
+  `reranker_timeout_ms` / `INGATAN_RERANKER*`) are trusted-only from
+  `<INGATAN_HOME>/config.toml` or the environment, and
+  `[recall] touch_throttle_seconds` (finite float capped to `[0.0, 3600.0]`) is
+  read only from `<INGATAN_HOME>/config.toml`, so a cloned
+  repository cannot make Ingatan load arbitrary table or model files, stall
+  recall, alter language guards, or disable recall usage tracking. Anything set
+  aside is reported on stderr.
+- **Cross-encoder reranker isolation.** When opt-in `[embeddings] reranker = "local"`
+  is enabled in trusted config, it reads `reranker_model_dir` (never `model_dir`),
+  rejects `reranker_model` values with path traversal (`..`), separators, drive
+  prefixes, NUL bytes, or symlinks escaping `reranker_model_dir`, bounds work to
+  `MAX_RERANK_POOL = 24` and `timeout_ms <= 10_000`, validates output tensor shape
+  strictly to `(1,)`, `(1, 1)`, or `(1, 2)` (rejecting embedding-shaped models),
+  and fails open to retrieval order outside SQLite transactions.
 - **A project file's choice of business and agent is limited and reported.** The
   `business` and `agent` names in a project `.ingatan.toml` decide whose facts an
   agent reads and writes, so a cloned repository could name one of your
@@ -117,12 +133,15 @@ Ingatan stores private memory, so these are treated as security problems:
   mode `INGATAN_READ_ONLY` from the environment overrides `[server] read_only` of
   the home config; a read-only token and `--read-only` always force read-only,
   whatever the environment says.
-- **Opt-in recall-miss logging (`[stats] record_misses`).** Off by default. When
+- **Opt-in recall-miss logging (`[stats] record_misses`) and `ingatan lessons`.** Off by default. When
   enabled, zero-result MCP `recall` queries (also those using `max_tokens`,
   `[recall] token_budget` or `skip_served`) record only redacted, stopword-stripped
   content words in `recall_misses` (500-row cap, 60-day retention), never raw
   unredacted queries. `ingatan gaps --clear` deletes all rows and scrubs freed
-  pages.
+  pages. `ingatan lessons` opens databases strictly `read_only=True` and filters
+  facts, conflicts, feedback, and retractions through caller visibility; note that
+  `recall_misses` has no `agent` column, so its *Known dead ends* section is
+  business-shared across agents of that business.
 - **Opt-in per-prompt recall injection (`[hooks] inject_recall`).** Off by
   default and configurable only in `<INGATAN_HOME>/config.toml` or via
   `INGATAN_INJECT_RECALL`. It runs word-index recall only (`touch=False`,
@@ -132,9 +151,13 @@ Ingatan stores private memory, so these are treated as security problems:
   refused by, the limit of 30 failed attempts per minute per client address, so
   a page that sends requests to the local port cannot lock out a valid token. A
   broken home config answers 503, not 401.
-- **At rest.** Database files, `tokens.json`, and Claude Code `pending/` turn
+- **At rest and WAL durability.** Database files, `tokens.json`, and Claude Code `pending/` turn
   files are owner-readable only (`0600`, directories `0700`) on POSIX. Windows
-  relies on the profile ACL. The token lock is `<INGATAN_HOME>/.tokens.lock`,
+  relies on the profile ACL. Read-write WAL connections use
+  `PRAGMA synchronous = NORMAL` (safe against process crashes and preserving DB
+  integrity; OS power loss may roll back the last uncheckpointed WAL commit, while
+  `forget` explicitly runs `PRAGMA wal_checkpoint(TRUNCATE)` for byte-level
+  scrubbing). The token lock is `<INGATAN_HOME>/.tokens.lock`,
   not a file in the shared temp folder. Backups, sync folders and snapshots are
   not touched by `forget` and remain readable until they are also removed.
 - **What stays until you remove it.** The text of a rejected proposal stays
