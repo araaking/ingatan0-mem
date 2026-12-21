@@ -4,6 +4,14 @@ The terms below are used the same way in code, tests and docs. Each entry points
 where the term is defined or implemented. See the [docs index](README.md) for the rest
 of the documentation.
 
+## ACT-R brief ranking
+
+An opt-in session-start ranking (`[brief] actr_alpha`, default `0.0`, capped `[0.0, 10.0]`)
+based on ACT-R base-level activation (`ln(1 + age_created^-d + alpha * sum(age_reinf^-d))`).
+When enabled and regular facts overflow the brief budget, pinned, `rule`, and `procedure`
+entries keep their priority, the newest recency head stays intact, and only the older tail
+is re-ranked. Code: `src/ingatan/brief/actr.py`, `src/ingatan/brief/__init__.py`.
+
 ## Audit log, `diff` and `undo`
 
 Every change to memory is written to an append-only log. `ingatan log` lists entries,
@@ -42,6 +50,14 @@ related facts, and the agent resolves them with the usual tools. Entries written
 a pass carry its id, so `ingatan undo --pass N` reverses the whole pass. Code:
 `src/ingatan/facts/consolidate.py`, `src/ingatan/cli/cmd_consolidate.py`.
 
+## Context Focus
+
+Zero-LLM deterministic compression for long bilingual (EN/ID) dialogue chunks. It keeps
+non-assistant turns verbatim and scores assistant turns by IDF-weighted query coverage,
+preceding-user coverage, proper-noun coverage, and session rank prior, rebuilding retained
+turns in chronological order. Code: `src/ingatan/search/focus.py` (opt-in helper
+`mcp/formatters.py:focus_dialogue_text`).
+
 ## Derived fact (`derived_from`)
 
 A fact saved with `derived_from` listing the ids of the facts it was inferred from.
@@ -77,6 +93,14 @@ SQLite `secure_delete`, the FTS5 `secure-delete` option, `optimize` and a WAL
 `global` tiers it is CLI-only (`ingatan forget`), because it cannot be undone. Code:
 `src/ingatan/facts/forget.py`; invariant in [AGENTS.md](../AGENTS.md).
 
+## Lessons
+
+A deterministic, strictly read-only summary (`ingatan lessons`, Markdown or JSON) grouping
+live visible memory into *Preferred sources*, *Tentative*, *Contested*, *Known dead ends*
+(from business-shared `recall_misses`), and *Corrections* (retracted tombstones), scored
+with exponential time decay. Code: `src/ingatan/facts/lessons.py`,
+`src/ingatan/cli/cmd_lessons.py`.
+
 ## Note
 
 One section of an ingested Markdown document, stored by heading. Notes are searchable
@@ -88,6 +112,13 @@ Created by `ingatan ingest`. Code: `src/ingatan/ingest/`; requirement FR-62 in
 
 A flag on a fact that puts it first in the brief and prioritises it in recall. Set with
 `ingatan remember --pin`. Code: `src/ingatan/facts/`, `src/ingatan/brief/`.
+
+## RaBitQ / `rotsq`
+
+4-bit randomized ±1 diagonal + Fast Walsh-Hadamard Transform vector quantization helpers
+(`RSQ4` header, pure-Python fallback + lazy NumPy fast path), compressing float32 vectors
+by 5.73x (384d) or 5.86x (768d) raw (5.57x / 5.77x with header). Code:
+`src/ingatan/search/rotsq.py`.
 
 ## Possible conflict
 
@@ -177,6 +208,13 @@ open fact should hold this". If a second open fact takes the same slot, both are
 and the pair is flagged as a conflict; nothing is closed automatically. `ingatan slots`
 lists slots with more than one open fact. Design: [FEATURE_PLAN.md](FEATURE_PLAN.md)
 (F11); code: `src/ingatan/facts/create.py`.
+
+## Static vectors (`static_vec`)
+
+An opt-in, runtime-free `ISTV` v1 `int8` token-vector lookup table (`[embeddings] provider = "static"`,
+trusted-only `static_table`) running on Python stdlib with zero NumPy, ONNX Runtime, or
+SentencePiece. Its default `STATIC_PROFILE` is currently uncalibrated (`conflict_strict = None`).
+Code: `src/ingatan/search/static_vec.py`.
 
 ## Supersede
 

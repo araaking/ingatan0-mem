@@ -224,9 +224,13 @@ agent = "claude-code"
 token_budget = 1000
 # max_pinned = 20           # batas fakta tersemat per tier (bawaan: 20)
 # episode_share = 0.2       # porsi anggaran yang boleh dilepas fakta demi satu episode (0 sampai 0,5)
+# actr_alpha = 0.0          # opsional: peringkat ekor ACT-R saat fakta reguler melebihi anggaran (0,0 sampai 10,0)
 
 # [recall]
 # token_budget = 2000       # batas token keluaran recall bawaan (opsional)
+# fusion = "rrf"            # opsional: rrf (bawaan) | interleave | magnitude
+# lexical_prf = false       # opsional: ekspansi istilah RM3-lite dua-lintasan tanpa LLM (bawaan: mati)
+# touch_throttle_seconds = 0.0  # HANYA di ~/.ingatan/config.toml: jeda penulisan use_count (0,0 sampai 3600,0 dtk)
 
 # [time]
 # timezone = "Asia/Jakarta" # zona waktu parser tanggal recall (bawaan: zona lokal mesin); tanpa data zona (Windows): pasang paket `tzdata` atau pakai offset tetap `+07:00`
@@ -252,13 +256,19 @@ token_budget = 1000
 
 # Pencarian semantik opsional (bawaan: mati). Lihat docs/EMBEDDINGS.md.
 # [embeddings]
-# provider = "local"         # none (bawaan) | local; ollama | openai | gemini hanya di ~/.ingatan/config.toml
+# provider = "local"         # none (bawaan) | local; static | ollama | openai | gemini hanya di ~/.ingatan/config.toml
 # model = "xenova/multilingual-e5-small"   # model lokal bawaan (int8, unduhan 123 MB)
 # threads = 2                # thread ONNX (hanya memengaruhi kecepatan, bukan RAM)
 # idle_unload_seconds = 300  # lepas model lokal dari RAM setelah diam 5 menit (0 = tetap muat)
 # defer = true               # remember langsung menyimpan; server mengisi vektor & cek konflik makna belakangan
 # shared = true              # satu proses memegang model untuk semua sesi (hanya 127.0.0.1), bukan satu salinan per sesi
 # recall_floor = 0.83        # ambang kemiripan; bawaannya dikalibrasi per keluarga model
+# static_table = "/path/ke/model.istv"     # HANYA di ~/.ingatan/config.toml / env (absolut); STATIC_PROFILE belum terkalibrasi
+# reranker = "none"          # HANYA di ~/.ingatan/config.toml / env: none (bawaan) | local (cross-encoder opsional)
+# reranker_model = "..."     # HANYA di ~/.ingatan/config.toml / env: subdirektori di dalam reranker_model_dir
+# reranker_model_dir = "/path/ke/rerankers" # HANYA di ~/.ingatan/config.toml / env (absolut)
+# reranker_multilingual = false            # HANYA di ~/.ingatan/config.toml / env (cegah rerank non-Latin/ID bila false)
+# reranker_timeout_ms = 150  # HANYA di ~/.ingatan/config.toml / env (1..10000 ms, gagal-terbuka)
 
 # Ekstraksi fakta opsional (bawaan: mati), hanya dipakai oleh `ingatan extract`:
 # isi [llm] di ~/.ingatan/config.toml, bukan di sini.
@@ -285,7 +295,9 @@ Bisnis atau agent yang dipilih `.ingatan.toml` proyek baru dipakai setelah dikon
 | `INGATAN_RECORD_MISSES` | Menimpa `[stats].record_misses` (`1`/`0`) |
 | `INGATAN_INJECT_RECALL` | Menimpa `[hooks].inject_recall` (`1`/`0`) |
 | `INGATAN_HOOK_DIRECTIVES` | Menimpa `[hooks].directives` (`1`/`0`; bawaan nyala): prompt yang berupa instruksi ingatan eksplisit ("ingat bahwa ...", "mulai sekarang ...", "remember: ...") disimpan hook sebagai fakta business, atau usulan bila `require_approval` aktif, dan bisa dibatalkan dengan `ingatan undo` |
-| `INGATAN_EMBED_PROVIDER` | Menimpa `[embeddings].provider` (`none`, `local`, `ollama`, `openai`, `gemini`; bawaan `none`) |
+| `INGATAN_EMBED_PROVIDER` | Menimpa `[embeddings].provider` (`none`, `local`, `static`, `ollama`, `openai`, `gemini`; bawaan `none`) |
+| `INGATAN_STATIC_TABLE` | Path absolut tabel vektor statis `ISTV` v1 (hanya config home/env; `STATIC_PROFILE` belum terkalibrasi) |
+| `INGATAN_RERANKER`, `INGATAN_RERANKER_MODEL`, `INGATAN_RERANKER_MODEL_DIR`, `INGATAN_RERANKER_MULTILINGUAL`, `INGATAN_RERANKER_TIMEOUT_MS` | Pengaturan cross-encoder reranker opsional (hanya config home/env; bawaan mati, gagal-terbuka) |
 | `INGATAN_EMBED_MODEL` | Menimpa `[embeddings].model` |
 | `INGATAN_EMBED_THREADS` | Menimpa jumlah thread ONNX `[embeddings].threads` (bawaan: `2`) |
 | `INGATAN_EMBED_IDLE_UNLOAD` | Menimpa detik *idle auto-unload* model lokal (bawaan: `300`, `0` = nonaktif) |
@@ -387,6 +399,7 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan status [--json] [--usage] [--business NAMA]` | Menghitung fakta terbuka, tertutup, dan ditarik, fakta yang lewat tanggal tinjau, konflik terbuka, proposal tertunda, giliran yang menunggu, dan catatan (`--usage` menambah rincian pemakaian hot/warm/cold) |
 | `ingatan review [--list] [--limit N] [--cold] [--business NAMA]` | Menelusuri fakta yang lewat tanggal tinjau (atau `--cold` untuk fakta yang belum dipanggil dan berumur lebih dari 60 hari, atau yang terakhir dipanggil lebih dari 60 hari lalu): konfirmasi, perbarui (ketik teks baru), tarik, atau lewati. Tanpa terminal hanya menampilkan daftarnya |
 | `ingatan gaps [--clear] [--limit N] [--business NAMA]` | Melihat atau mengosongkan query recall tanpa hasil yang dicatat saat `[stats] record_misses = true` |
+| `ingatan lessons [--half-life-days D] [--min-corroboration N] [--max-dead-ends N] [--format markdown\|json] [--business NAMA]` | Laporan baca-saja (*Preferred*, *Tentative*, *Contested*, *Known dead ends* dari `recall_misses` lintas-agen dalam satu bisnis, *Corrections*) tanpa menulis ke DB |
 | `ingatan backup [FOLDER] [--all] [--business NAMA]` | Salinan konsisten database (serta `tokens.json`, `config.toml`) lewat online backup SQLite, aman meski server berjalan. Folder bawaan: `backups/<waktu>` di folder data |
 | `ingatan restore FOLDER [--with-config] [--yes]` | Mengembalikan cadangan setelah cek integritas (cadangan dari skema yang lebih baru ditolak); berkas yang diganti disimpan dulu di `backups/pre-restore-<waktu>` bersama manifesnya, juga database yang rusak (salinan mentah). Hentikan semua server dulu |
 | `ingatan hooks install [--user] [--yes]`, `hooks status` | Memasang tiga hook Claude Code ke `.claude/settings.json` (atau `~/.claude/settings.json`) atau memeriksa status pemasangan dan backlog capture |
@@ -415,6 +428,8 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan link <src> <dst> [--relation related_to\|part_of]`, `unlink` | Menautkan fakta yang saling melengkapi (juga menyelesaikan konflik terbuka di antara keduanya) |
 | `ingatan pin <fact_id>`, `unpin <fact_id>` | Menyematkan fakta agar diprioritaskan di `brief` dan `recall` |
 | `ingatan hook <event>` | Titik masuk hook Claude Code (`session-start`, `user-prompt`, `stop`, atau nama event Claude Code sendiri); selalu keluar dengan kode 0 |
+
+**Optimasi performa (Gelombang 1–3, diukur di Linux x86-64, Python 3.13.5, SQLite 3.46.1 vs `v0.5.0`):** *cold start* `import ingatan.cli` `223,8 → 20,7 ms` (**10,81x**) dan `hook` `369,8 → 166,8 ms` (**2,22x**) lewat lazy loading & jalur cepat; `scripts/bench_scale.py` FTS5-saja (`remember` / `recall` median) turun di 1.300 fakta (`14,6 → 12,3` / `14,0 → 10,7 ms`), 4.300 fakta (`41,7 → 31,8` / `27,9 → 17,8 ms`), dan 16.300 fakta (`120,7 → 98,2` / `68,4 → 41,4 ms`); `_open_conflict_ids` **17,7x**, `_has_superseded` **159x** (`0026_perf_indexes.sql`), cache matriks vektor **8,79x** (1.000×384d), dan kuantisasi 4-bit `rotsq` **5,73x / 5,86x** (384d / 768d mentah). Untuk model lokal opsional: 3 sesi `--shared` `723,5 → 331,9 MB` (**-54,1%**, **2,18x** lebih hemat), dan `--defer` memangkas `remember` `23,3 → 10,8 ms` (800 fakta) serta `26,1 → 14,2 ms` (1.300 fakta). Semua fitur opsional baru mati secara bawaan; `[embeddings] provider = "static"`, `static_table`, dan `reranker*` hanya tepercaya dari `~/.ingatan/config.toml` atau variabel lingkungan, sedangkan `[recall] touch_throttle_seconds` hanya dari `~/.ingatan/config.toml`.
 
 <a id="id-data"></a>
 
@@ -579,11 +594,11 @@ src/ingatan/
   scope/         konfigurasi, tier, visibilitas
   tokens/        token bearer untuk mode HTTP
   audit/         log append-only, diff, undo
-  search/        BM25, trigram, jembatan entitas, MMR, IDF vocab, tanggal, router, embedding int8 opsional
-  facts/         remember, supersede, confirm, forget, history
+  search/        BM25, trigram, jembatan entitas, MMR, IDF vocab, tanggal, router, focus, maxsim, static_vec, rotsq, rerank, embedding int8 opsional
+  facts/         remember, supersede, confirm, forget, history, lessons, feedback_signals
   proposals/     antrean proposal
   episodes/      tangkapan percakapan, tawaran digest, dan siklus sleep
-  brief/         penyusun brief dan berkas aturan
+  brief/         penyusun brief, berkas aturan, dan peringkat ACT-R opsional (actr.py)
   ingest/        ingest Markdown dan konektor folder lokal
   extract/       ekstraksi fakta opsional dari episode dan catatan
   mcp/           server MCP (schemas, formatters, stdio, dan HTTP di http.py)
@@ -780,9 +795,13 @@ agent = "claude-code"
 token_budget = 1000
 # max_pinned = 20           # pinned fact cap per tier (default: 20)
 # episode_share = 0.2       # share of the budget facts may give up for one pending episode (0 to 0.5)
+# actr_alpha = 0.0          # opt-in: ACT-R tail re-ranking when regular facts overflow the brief (0.0 to 10.0)
 
 # [recall]
 # token_budget = 2000       # default recall output token cap (optional)
+# fusion = "rrf"            # opt-in: rrf (default) | interleave | magnitude
+# lexical_prf = false       # opt-in: zero-LLM RM3-lite two-pass term expansion (default: off)
+# touch_throttle_seconds = 0.0  # ONLY in ~/.ingatan/config.toml: debounce use_count writes (0.0 to 3600.0 s)
 
 # [time]
 # timezone = "Asia/Jakarta" # timezone of recall's date parser (default: machine local zone); without zone data (Windows) install the `tzdata` package or use a fixed offset such as `+07:00`
@@ -808,13 +827,19 @@ token_budget = 1000
 
 # Optional semantic search (off by default). See docs/EMBEDDINGS.md.
 # [embeddings]
-# provider = "local"         # none (default) | local; ollama | openai | gemini only in ~/.ingatan/config.toml
+# provider = "local"         # none (default) | local; static | ollama | openai | gemini only in ~/.ingatan/config.toml
 # model = "xenova/multilingual-e5-small"   # the default local model (int8, 123 MB download)
 # threads = 2                # ONNX threads (affects speed only, not memory)
 # idle_unload_seconds = 300  # drop the local model from memory after 5 idle minutes (0 = keep)
 # defer = true               # remember saves at once; the server adds the vector and the meaning check afterwards
 # shared = true              # one process holds the model for every session (127.0.0.1 only), not one copy each
 # recall_floor = 0.83        # similarity cut-off; the defaults are calibrated per model family
+# static_table = "/path/to/model.istv"     # ONLY in ~/.ingatan/config.toml / env (absolute); STATIC_PROFILE is uncalibrated
+# reranker = "none"          # ONLY in ~/.ingatan/config.toml / env: none (default) | local (opt-in cross-encoder)
+# reranker_model = "..."     # ONLY in ~/.ingatan/config.toml / env: subdir inside reranker_model_dir
+# reranker_model_dir = "/path/to/rerankers" # ONLY in ~/.ingatan/config.toml / env (absolute)
+# reranker_multilingual = false            # ONLY in ~/.ingatan/config.toml / env (skips non-Latin/ID queries when false)
+# reranker_timeout_ms = 150  # ONLY in ~/.ingatan/config.toml / env (1..10000 ms, fail-open)
 
 # Optional fact extraction (off by default), used by `ingatan extract` only:
 # put [llm] in ~/.ingatan/config.toml, not here.
@@ -841,7 +866,9 @@ The business or agent a project `.ingatan.toml` chooses is used only after it is
 | `INGATAN_RECORD_MISSES` | Overrides `[stats].record_misses` (`1`/`0`) |
 | `INGATAN_INJECT_RECALL` | Overrides `[hooks].inject_recall` (`1`/`0`) |
 | `INGATAN_HOOK_DIRECTIVES` | Overrides `[hooks].directives` (`1`/`0`; default on): a prompt that is an explicit memory instruction ("remember: ...", "from now on ...", "ingat bahwa ...") is saved by the hook as a business fact, or a proposal under `require_approval`, and can be undone with `ingatan undo` |
-| `INGATAN_EMBED_PROVIDER` | Overrides `[embeddings].provider` (`none`, `local`, `ollama`, `openai`, `gemini`; default `none`) |
+| `INGATAN_EMBED_PROVIDER` | Overrides `[embeddings].provider` (`none`, `local`, `static`, `ollama`, `openai`, `gemini`; default `none`) |
+| `INGATAN_STATIC_TABLE` | Absolute path to an `ISTV` v1 static vector table (home/env only; `STATIC_PROFILE` is uncalibrated) |
+| `INGATAN_RERANKER`, `INGATAN_RERANKER_MODEL`, `INGATAN_RERANKER_MODEL_DIR`, `INGATAN_RERANKER_MULTILINGUAL`, `INGATAN_RERANKER_TIMEOUT_MS` | Opt-in cross-encoder reranker settings (home/env only; default off, fail-open) |
 | `INGATAN_EMBED_MODEL` | Overrides `[embeddings].model` |
 | `INGATAN_EMBED_THREADS` | Overrides the ONNX thread count `[embeddings].threads` (default: `2`) |
 | `INGATAN_EMBED_IDLE_UNLOAD` | Overrides local model idle auto-unload in seconds (default: `300`, `0` = keep) |
@@ -943,6 +970,7 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan status [--json] [--usage] [--business NAME]` | Count open, closed and retracted facts, overdue facts, open conflicts, pending proposals, waiting turns and notes (`--usage` adds hot/warm/cold recall usage bands) |
 | `ingatan review [--list] [--limit N] [--cold] [--business NAME]` | Walk through the facts past their review date (or `--cold` for facts never recalled and older than 60 days, or last recalled more than 60 days ago): confirm, update (type the new text), retract or skip. Without a terminal it only lists them |
 | `ingatan gaps [--clear] [--limit N] [--business NAME]` | List or clear zero-hit recall queries logged when `[stats] record_misses = true` |
+| `ingatan lessons [--half-life-days D] [--min-corroboration N] [--max-dead-ends N] [--format markdown\|json] [--business NAME]` | Read-only lessons report (*Preferred*, *Tentative*, *Contested*, *Known dead ends* from business-shared `recall_misses`, *Corrections*) with zero DB writes |
 | `ingatan backup [FOLDER] [--all] [--business NAME]` | Consistent copy of the databases (and `tokens.json`, `config.toml`) through SQLite's online backup, safe while a server runs. Default folder: `backups/<time>` in the data folder |
 | `ingatan restore FOLDER [--with-config] [--yes]` | Put a backup back after an integrity check (a backup from a newer schema is refused); the files it replaces are kept in `backups/pre-restore-<time>` first, with a manifest, a damaged database as a raw copy. Stop every server first |
 | `ingatan hooks install [--user] [--yes]`, `hooks status` | Add the three Claude Code hooks to `.claude/settings.json` (or `~/.claude/settings.json`), or inspect hook installation and capture backlog |
@@ -971,6 +999,8 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan link <src> <dst> [--relation related_to\|part_of]`, `unlink` | Link complementary facts (also resolves open conflicts between them) |
 | `ingatan pin <fact_id>`, `unpin <fact_id>` | Pin a fact so it stays prioritized in `brief` and `recall` |
 | `ingatan hook <event>` | Claude Code hook entry point (`session-start`, `user-prompt`, `stop`, or Claude Code's own event names); always exits 0 |
+
+**Performance (Waves 1–3, measured on Linux x86-64, Python 3.13.5, SQLite 3.46.1 vs `v0.5.0`):** cold start `import ingatan.cli` `223.8 → 20.7 ms` (**10.81x**) and `hook` `369.8 → 166.8 ms` (**2.22x**) via lazy loading and direct dispatch; FTS5-only `scripts/bench_scale.py` (`remember` / `recall` median) improved at 1,300 facts (`14.6 → 12.3` / `14.0 → 10.7 ms`), 4,300 facts (`41.7 → 31.8` / `27.9 → 17.8 ms`), and 16,300 facts (`120.7 → 98.2` / `68.4 → 41.4 ms`); `_open_conflict_ids` **17.7x**, `_has_superseded` **159x** (`0026_perf_indexes.sql`), vector matrix cache **8.79x** (1,000×384d), and 4-bit `rotsq` **5.73x / 5.86x** (384d / 768d raw). Optional local model: 3-session `--shared` `723.5 → 331.9 MB` (**-54.1%**, **2.18x** smaller), and `--defer` cuts `remember` `23.3 → 10.8 ms` (800 facts) and `26.1 → 14.2 ms` (1,300 facts). All new optional modes default off; `[embeddings] provider = "static"`, `static_table`, and `reranker*` are trusted-only from `~/.ingatan/config.toml` or environment variables, and `[recall] touch_throttle_seconds` is trusted-only from `~/.ingatan/config.toml`.
 
 <a id="en-data"></a>
 
@@ -1135,11 +1165,11 @@ src/ingatan/
   scope/         config, tiers, visibility
   tokens/        bearer tokens for HTTP mode
   audit/         append-only log, diff, undo
-  search/        BM25, trigram, entity bridge, MMR, vocab IDF, dates, router, optional int8 embeddings
-  facts/         remember, supersede, confirm, forget, history
+  search/        BM25, trigram, entity bridge, MMR, vocab IDF, dates, router, focus, maxsim, static_vec, rotsq, rerank, optional int8 embeddings
+  facts/         remember, supersede, confirm, forget, history, lessons, feedback_signals
   proposals/     proposal queue
   episodes/      captured turns, digest offer, and sleep cycles
-  brief/         brief builder and rules files
+  brief/         brief builder, rules files, and opt-in ACT-R ranking (actr.py)
   ingest/        Markdown ingest and local folder connectors
   extract/       optional LLM fact extraction from episodes and notes
   mcp/           MCP server (schemas, formatters, stdio, and HTTP in http.py)
