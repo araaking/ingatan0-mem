@@ -39,6 +39,8 @@ __all__ = [
     "DEFAULT_EPISODE_SHARE",
     "DEFAULT_HOOK_DEADLINE_MS",
     "DEFAULT_MAX_PINNED",
+    "DEFAULT_RECALL_FUSION",
+    "DEFAULT_RERANK_TIMEOUT_MS",
     "DEFAULT_TOKEN_BUDGET",
     "EMBED_PROVIDERS",
     "GLOBAL_NAME",
@@ -47,10 +49,13 @@ __all__ = [
     "MAX_EMBED_THREADS",
     "MAX_EPISODE_SHARE",
     "MAX_HOOK_DEADLINE_MS",
+    "MAX_RERANK_TIMEOUT_MS",
     "MIN_HOOK_DEADLINE_MS",
     "NAME_PATTERN",
     "PROJECT_EMBED_PROVIDERS",
     "PROJECT_LLM_PROVIDERS",
+    "RECALL_FUSION_MODES",
+    "RERANK_PROVIDERS",
     "VISIBLE_SQL",
     "VISIBLE_SQL_GLOBAL",
     "WINDOWS_DEVICE_NAMES",
@@ -72,15 +77,19 @@ __all__ = [
     "load_home_config",
     "open_context",
     "open_context_with_retry",
+    "parse_actr_alpha",
     "parse_bool",
     "parse_embeddings",
     "parse_env_timezone",
     "parse_episode_share",
     "parse_episodes_config",
     "parse_hook_deadline_ms",
+    "parse_lexical_prf",
     "parse_llm",
     "parse_max_pinned",
+    "parse_recall_fusion",
     "parse_token_budget",
+    "parse_touch_throttle_seconds",
     "resolve_allowed_businesses",
     "resolve_episode_share",
     "resolve_episodes_config",
@@ -103,6 +112,10 @@ NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 DEFAULT_TOKEN_BUDGET = 1000
 DEFAULT_MAX_PINNED = 20
 DEFAULT_MMR_LAMBDA = 0.78
+DEFAULT_RECALL_FUSION = "rrf"
+RECALL_FUSION_MODES = ("rrf", "interleave", "magnitude")
+DEFAULT_RERANK_TIMEOUT_MS = 150
+MAX_RERANK_TIMEOUT_MS = 10_000
 DEFAULT_HOOK_DEADLINE_MS = 1800
 MIN_HOOK_DEADLINE_MS = 100
 MAX_HOOK_DEADLINE_MS = 10_000
@@ -112,7 +125,8 @@ MAX_HOOK_DEADLINE_MS = 10_000
 DEFAULT_EPISODE_SHARE = 0.20
 MAX_EPISODE_SHARE = 0.5
 MAX_EMBED_THREADS = 64
-EMBED_PROVIDERS = ("none", "local", "ollama", "openai", "gemini")
+EMBED_PROVIDERS = ("none", "local", "static", "ollama", "openai", "gemini")
+RERANK_PROVIDERS = ("none", "local")
 LLM_PROVIDERS = ("none", "ollama", "openai")
 # What a project `.ingatan.toml` may choose. Every other provider sends text to a server, so
 # only the user's own `<INGATAN_HOME>/config.toml` or the environment can switch it on.
@@ -158,6 +172,11 @@ class EmbeddingConfig:
     recall_floor: float | None = None
     conflict_similarity: float | None = None
     conflict_strict_similarity: float | None = None
+    static_table: str = ""
+    reranker: str = "none"
+    reranker_model: str = ""
+    reranker_multilingual: bool = False
+    reranker_timeout_ms: int = DEFAULT_RERANK_TIMEOUT_MS
 
 
 @dataclass(frozen=True)
@@ -218,6 +237,10 @@ class Scope:
     mmr_lambda: float = DEFAULT_MMR_LAMBDA
     expand_neighbors: bool = True
     tool_receipts: bool = True
+    fusion: str = DEFAULT_RECALL_FUSION
+    lexical_prf: bool = False
+    touch_throttle_seconds: float = 0.0
+    actr_alpha: float = 0.0
 
 
 def _warn(message: str) -> None:
@@ -790,6 +813,69 @@ def parse_expand_neighbors(config: Mapping[str, Any], origin: str) -> bool | Non
     return None
 
 
+def parse_recall_fusion(config: Mapping[str, Any], origin: str) -> str | None:
+    """`[recall] fusion` (`rrf` | `interleave` | `magnitude`), or None when unset."""
+    sec = config.get("recall")
+    if isinstance(sec, dict) and "fusion" in sec:
+        raw = sec["fusion"]  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(raw, str):
+            raise ConfigError(
+                f"[recall] fusion in {origin} must be one of: {', '.join(RECALL_FUSION_MODES)}."
+            )
+        cleaned = raw.strip().casefold()
+        if cleaned not in RECALL_FUSION_MODES:
+            raise ConfigError(
+                f"[recall] fusion in {origin} must be one of: "
+                f"{', '.join(RECALL_FUSION_MODES)} (got {raw!r})."
+            )
+        return cleaned
+    return None
+
+
+def parse_lexical_prf(config: Mapping[str, Any], origin: str) -> bool | None:
+    """`[recall] lexical_prf` of one config file, or None when unset."""
+    sec = config.get("recall")
+    if isinstance(sec, dict) and "lexical_prf" in sec:
+        return parse_bool(sec["lexical_prf"], label=f"[recall] lexical_prf in {origin}")
+    return None
+
+
+def parse_touch_throttle_seconds(config: Mapping[str, Any], origin: str) -> float | None:
+    """`[recall] touch_throttle_seconds` (>= 0, finite), or None when unset."""
+    sec = config.get("recall")
+    if isinstance(sec, dict) and "touch_throttle_seconds" in sec:
+        raw = sec["touch_throttle_seconds"]  # pyright: ignore[reportUnknownVariableType]
+        if (
+            isinstance(raw, bool)
+            or not isinstance(raw, (int, float))
+            or not math.isfinite(float(raw))
+            or float(raw) < 0.0
+        ):
+            raise ConfigError(
+                f"[recall] touch_throttle_seconds in {origin} must be a non-negative finite number."
+            )
+        return float(raw)
+    return None
+
+
+def parse_actr_alpha(config: Mapping[str, Any], origin: str) -> float | None:
+    """`[brief] actr_alpha` (>= 0, finite), or None when unset."""
+    sec = config.get("brief")
+    if isinstance(sec, dict) and "actr_alpha" in sec:
+        raw = sec["actr_alpha"]  # pyright: ignore[reportUnknownVariableType]
+        if (
+            isinstance(raw, bool)
+            or not isinstance(raw, (int, float))
+            or not math.isfinite(float(raw))
+            or float(raw) < 0.0
+        ):
+            raise ConfigError(
+                f"[brief] actr_alpha in {origin} must be a non-negative finite number."
+            )
+        return float(raw)
+    return None
+
+
 _parse_recall_budget = parse_recall_token_budget
 
 
@@ -1226,6 +1312,42 @@ def parse_embeddings(
                 f"got {model_dir!r}."
             )
         model_dir = str(expanded)
+    static_table = pick_trusted("static_table", "INGATAN_STATIC_TABLE")
+    project_static = proj_map.get("static_table")
+    if (
+        isinstance(project_static, str)
+        and project_static.strip()
+        and project_static.strip() != static_table
+        and not (source.get("INGATAN_STATIC_TABLE") or "").strip()
+    ):
+        _warn(
+            f"[embeddings] static_table in {project_origin} is ignored: the static table path "
+            f"is set only in {home_origin} or INGATAN_STATIC_TABLE, so a repository cannot make "
+            "Ingatan load arbitrary files it ships."
+        )
+    if static_table:
+        expanded_static = Path(static_table).expanduser()
+        if not expanded_static.is_absolute():
+            raise ConfigError(
+                f"[embeddings] static_table (or INGATAN_STATIC_TABLE) must be an absolute path, "
+                f"got {static_table!r}."
+            )
+        static_table = str(expanded_static)
+    raw_reranker = pick_str("reranker", "INGATAN_RERANKER").casefold() or "none"
+    if raw_reranker not in RERANK_PROVIDERS:
+        raise ConfigError(
+            f"Unknown embeddings reranker {raw_reranker!r}. "
+            f"Use one of: {', '.join(RERANK_PROVIDERS)}."
+        )
+    reranker_model = pick_str("reranker_model", "INGATAN_RERANKER_MODEL")
+    reranker_multilingual = pick_bool("reranker_multilingual", "INGATAN_RERANKER_MULTILINGUAL")
+    reranker_timeout_ms = pick_int(
+        "reranker_timeout_ms",
+        "INGATAN_RERANKER_TIMEOUT_MS",
+        DEFAULT_RERANK_TIMEOUT_MS,
+        minimum=1,
+        maximum=MAX_RERANK_TIMEOUT_MS,
+    )
     return EmbeddingConfig(
         provider=provider,
         model=model,
@@ -1240,6 +1362,11 @@ def parse_embeddings(
         recall_floor=pick_similarity("recall_floor"),
         conflict_similarity=pick_similarity("conflict_similarity"),
         conflict_strict_similarity=pick_similarity("conflict_strict_similarity"),
+        static_table=static_table,
+        reranker=raw_reranker,
+        reranker_model=reranker_model,
+        reranker_multilingual=reranker_multilingual,
+        reranker_timeout_ms=reranker_timeout_ms,
     )
 
 
@@ -1499,6 +1626,42 @@ def resolve_scope(
             )
         ),
         tool_receipts=_parse_tool_receipts(source, config, project_origin, home_cfg, home_origin),
+        fusion=(
+            proj_fusion
+            if (proj_fusion := parse_recall_fusion(config, project_origin)) is not None
+            else (
+                home_fusion
+                if (home_fusion := parse_recall_fusion(home_cfg, home_origin)) is not None
+                else DEFAULT_RECALL_FUSION
+            )
+        ),
+        lexical_prf=(
+            proj_prf
+            if (proj_prf := parse_lexical_prf(config, project_origin)) is not None
+            else (
+                home_prf
+                if (home_prf := parse_lexical_prf(home_cfg, home_origin)) is not None
+                else False
+            )
+        ),
+        touch_throttle_seconds=(
+            proj_tt
+            if (proj_tt := parse_touch_throttle_seconds(config, project_origin)) is not None
+            else (
+                home_tt
+                if (home_tt := parse_touch_throttle_seconds(home_cfg, home_origin)) is not None
+                else 0.0
+            )
+        ),
+        actr_alpha=(
+            proj_actr
+            if (proj_actr := parse_actr_alpha(config, project_origin)) is not None
+            else (
+                home_actr
+                if (home_actr := parse_actr_alpha(home_cfg, home_origin)) is not None
+                else 0.0
+            )
+        ),
     )
 
 

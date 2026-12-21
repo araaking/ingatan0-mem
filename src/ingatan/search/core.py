@@ -23,6 +23,7 @@ from ingatan.search import (
     embed,
     lexical,
     notes,
+    rerank,
     stem_en,
     stem_id,
     stopwords,
@@ -534,14 +535,20 @@ def _touch(
     pool: dict[str, _Candidate],
     *,
     throttle_seconds: float | None = None,
+    scope_throttle_seconds: float = 0.0,
 ) -> None:
     """Count the returned facts as used. Best effort: a busy file skips the count.
 
-    When `throttle_seconds` (or `TOUCH_THROTTLE_SECONDS`) is > 0, skips hits whose
-    `use_count > 0` and `last_used` is newer than the throttle window, avoiding write
-    transactions that bump `PRAGMA data_version` and invalidate peer caches.
+    When `throttle_seconds` (or `scope_throttle_seconds` / `TOUCH_THROTTLE_SECONDS`) is > 0,
+    skips hits whose `use_count > 0` and `last_used` is newer than the throttle window, avoiding
+    write transactions that bump `PRAGMA data_version` and invalidate peer caches.
     """
-    eff_throttle = TOUCH_THROTTLE_SECONDS if throttle_seconds is None else throttle_seconds
+    if throttle_seconds is not None:
+        eff_throttle = throttle_seconds
+    elif scope_throttle_seconds > 0.0:
+        eff_throttle = scope_throttle_seconds
+    else:
+        eff_throttle = TOUCH_THROTTLE_SECONDS
     now_dt = timeutil.now()
     now = timeutil.iso(now_dt)
     by_conn: dict[int, tuple[sqlite3.Connection, list[str]]] = {}
@@ -594,14 +601,17 @@ def recall(
     explain: bool = False,
     between: Sequence[str] | None = None,
     record_miss: bool | None = None,
-    fusion: str = "rrf",
-    lexical_prf: bool = False,
+    fusion: str | None = None,
+    lexical_prf: bool | None = None,
     touch_throttle_seconds: float | None = None,
+    reranker: rerank.CallableReranker | None = None,
 ) -> RecallResult:
     """Facts (both files, visibility applied), document notes, and related facts."""
-    if fusion not in FUSION_MODES:
+    eff_fusion = ctx.scope.fusion if fusion is None else fusion
+    eff_lexical_prf = ctx.scope.lexical_prf if lexical_prf is None else lexical_prf
+    if eff_fusion not in FUSION_MODES:
         raise ValidationError(
-            f"Unknown fusion mode '{fusion}'. Use one of: {', '.join(FUSION_MODES)}."
+            f"Unknown fusion mode '{eff_fusion}'. Use one of: {', '.join(FUSION_MODES)}."
         )
     if category is not None and category not in CATEGORIES:
         raise ValidationError(
@@ -762,7 +772,7 @@ def recall(
     _hydrate_candidates(pool, deferred_lex)
 
     lexical_prf_bm: dict[str, float] = {}
-    if lexical_prf and word_bm:
+    if eff_lexical_prf and word_bm:
         top2_ids = [
             fid
             for fid, _s in sorted(word_bm.items(), key=lambda kv: (-kv[1], kv[0]))
@@ -1012,7 +1022,7 @@ def recall(
                 scores[fid] += delta
                 _record(fid, "entity_bridge", rank, bridge_scores[fid], weight, delta)
 
-    if fusion == "magnitude" and pool:
+    if eff_fusion == "magnitude" and pool:
         sem_pool = {fid: val for fid, val in sem_scores.items() if fid in pool}
         lex_raw: dict[str, float] = {}
         cov_ratio: dict[str, float] = {}
@@ -1131,7 +1141,7 @@ def recall(
         | set(exp_tri_bm)
         | set(lexical_prf_bm)
     )
-    if fusion == "interleave" and ordered:
+    if eff_fusion == "interleave" and ordered:
         ordered_set = set(ordered)
         arm_maps: tuple[Mapping[str, float], ...] = (
             sem_scores,
@@ -1173,6 +1183,35 @@ def recall(
         for fid in ordered
         if fid not in lexical_ids and (fid in sem_scores or fid in prf_scores or fid in replaces)
     }
+    emb_cfg = ctx.scope.embeddings
+    if (
+        (emb_cfg.reranker != "none" or reranker is not None)
+        and len(ordered) > 1
+        and not any(conn.in_transaction for conn in ctx.connections())
+    ):
+        rr_provider = emb_cfg.reranker if emb_cfg.reranker != "none" else "callable"
+        rr_cfg = rerank.RerankConfig(
+            provider=rr_provider,
+            model=emb_cfg.reranker_model,
+            model_dir=emb_cfg.model_dir,
+            top_n=rerank.MAX_RERANK_POOL,
+            timeout_ms=emb_cfg.reranker_timeout_ms,
+            multilingual=emb_cfg.reranker_multilingual,
+            threads=emb_cfg.threads,
+        )
+        rr = rerank.rerank_candidates(
+            query,
+            ordered,
+            config=rr_cfg,
+            reranker=reranker,
+            text_fn=lambda fid: str(pool[fid].row["text"]),
+        )
+        if rr.reranked:
+            head_len = len(rr.scores)
+            orig_head_scores = sorted((scores[fid] for fid in ordered[:head_len]), reverse=True)
+            ordered = rr.items
+            for idx, fid in enumerate(ordered[:head_len]):
+                scores[fid] = orig_head_scores[idx]
     eligible_ids, demoted_ids = partition_long_identifier_eligibility(
         ordered,
         pool,
@@ -1246,7 +1285,12 @@ def recall(
         for i in ordered
     ]
     if touch and not ctx.scope.read_only and hits and resolved_as_of is None:
-        _touch(hits, pool, throttle_seconds=touch_throttle_seconds)
+        _touch(
+            hits,
+            pool,
+            throttle_seconds=touch_throttle_seconds,
+            scope_throttle_seconds=ctx.scope.touch_throttle_seconds,
+        )
     related = (
         _related_hits(
             ctx,

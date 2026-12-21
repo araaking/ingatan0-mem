@@ -196,12 +196,7 @@ def expand_bridge_entities(
         elif len(seed_weight_by_entity) > TARGETED_DF_MAX_ENTITIES:
             df_map = entity_doc_freqs(ctx, time_param)
         else:
-            loaded = _filtered_df_map(
-                ctx,
-                list(seed_weight_by_entity),
-                validity_sql=validity_sql,
-                time_param=time_param,
-            )
+            loaded = _cache.entity_doc_freqs_for(ctx, list(seed_weight_by_entity), time_param)
             if loaded is None:
                 return {}, {}
             df_map = loaded
