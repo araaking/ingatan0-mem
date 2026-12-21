@@ -6,13 +6,13 @@ import re
 import sqlite3
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any
 
 from ingatan.scope import Context
 from ingatan.search import stem_en, stem_id
-from ingatan.search._cache import _json_list
+from ingatan.search._cache import _json_dict, _json_list
 from ingatan.search.dates import DateWindow
 from ingatan.search.stopwords import STOPWORDS
 
@@ -61,6 +61,11 @@ COVERAGE_WEIGHT = 1.5
 PROPER_NOUN_WEIGHT = 1.45
 # Relative boost for user-turn dialogue digest chunks on first-person queries.
 USER_CHUNK_BOOST = 1.16
+# Pseudo-relevance feedback (RM3-lite) lexical 2nd-pass weight (opt-in via `lexical_prf=True`).
+LEXICAL_PRF_WEIGHT = 0.25
+LEXICAL_PRF_LIMIT = 20
+_HYDRATE_CHUNK = 250
+_VOCAB_CHUNK = 250
 # Noise gate / tail gates thresholds.
 MIN_NOISE_GATE_QUERY_TOKENS = 3
 MIN_CORPUS_FOR_TAIL_GATE = 8
@@ -94,6 +99,85 @@ class _Candidate:
     row: sqlite3.Row
     conn: sqlite3.Connection
     score: float = 0.0
+    _keys: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    _entities: list[str] | None = field(default=None, repr=False, compare=False)
+    _keywords: list[str] | None = field(default=None, repr=False, compare=False)
+    _source: dict[str, Any] | None = field(default=None, repr=False, compare=False)
+    _blob: str | None = field(default=None, repr=False, compare=False)
+    _word_set: set[str] | None = field(default=None, repr=False, compare=False)
+    _text_word_set: set[str] | None = field(default=None, repr=False, compare=False)
+    _mmr_tokens: dict[tuple[str, ...], set[str]] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    @property
+    def keys(self) -> frozenset[str]:
+        keys = self._keys
+        if keys is None:
+            keys = frozenset(self.row.keys())
+            self._keys = keys
+        return keys
+
+    @property
+    def entities(self) -> list[str]:
+        ents = self._entities
+        if ents is None:
+            if "entities" in self.keys and self.row["entities"]:
+                raw = self.row["entities"]
+                ents = _json_list(raw) if isinstance(raw, str) else [str(v) for v in raw]
+            else:
+                ents = []
+            self._entities = ents
+        return ents
+
+    @property
+    def keywords(self) -> list[str]:
+        kws = self._keywords
+        if kws is None:
+            if "keywords" in self.keys and self.row["keywords"]:
+                raw = self.row["keywords"]
+                kws = _json_list(raw) if isinstance(raw, str) else [str(v) for v in raw]
+            else:
+                kws = []
+            self._keywords = kws
+        return kws
+
+    @property
+    def source(self) -> dict[str, Any]:
+        src = self._source
+        if src is None:
+            if "source" in self.keys and self.row["source"]:
+                raw = self.row["source"]
+                src = _json_dict(raw) if isinstance(raw, str) else dict(raw)
+            else:
+                src = {}
+            self._source = src
+        return src
+
+    @property
+    def blob(self) -> str:
+        blob = self._blob
+        if blob is None:
+            ents = " ".join(self.entities)
+            kws = " ".join(self.keywords)
+            blob = _fold(f"{self.row['text']} {ents} {kws}")
+            self._blob = blob
+        return blob
+
+    @property
+    def word_set(self) -> set[str]:
+        ws = self._word_set
+        if ws is None:
+            raw_text = str(self.row["text"])
+            if raw_text.isascii():
+                text_ws = set(_WORD.findall(raw_text.lower()))
+                self._text_word_set = text_ws
+                meta = _fold(f"{' '.join(self.entities)} {' '.join(self.keywords)}")
+                ws = text_ws | set(_WORD.findall(meta)) if meta else set(text_ws)
+            else:
+                ws = {w.casefold() for w in _WORD.findall(self.blob)}
+            self._word_set = ws
+        return ws
 
 
 def _quoted(text: str) -> str:
@@ -107,7 +191,7 @@ def _quoted(text: str) -> str:
     return '"' + _CONTROL.sub(" ", text).replace('"', '""') + '"'
 
 
-def _tokens(*texts: str) -> list[str]:
+def _tokens(*texts: str, limit: int | None = MAX_QUERY_TOKENS) -> list[str]:
     """Distinct word tokens, in order, without connective words, capped in number."""
     seen: set[str] = set()
     found: list[str] = []
@@ -120,9 +204,67 @@ def _tokens(*texts: str) -> list[str]:
                 continue
             seen.add(key)
             found.append(word)
-            if len(found) >= MAX_QUERY_TOKENS:
+            if limit is not None and len(found) >= limit:
                 return found
     return found
+
+
+def _vocab_doc_freqs(ctx: Context, terms: Sequence[str]) -> tuple[dict[str, int], bool]:
+    """Lookup `{folded_term: total_df}` in `facts_fts_vocab` without importing `vocab`."""
+    seen: set[str] = set()
+    norm: list[str] = []
+    for term in terms:
+        folded = _fold(term).strip()
+        if folded and folded not in seen:
+            seen.add(folded)
+            norm.append(folded)
+    if not norm:
+        return {}, True
+    total: dict[str, int] = {}
+    has_vocab = False
+    for conn in ctx.connections():
+        conn_ok = True
+        for start in range(0, len(norm), _VOCAB_CHUNK):
+            chunk = norm[start : start + _VOCAB_CHUNK]
+            marks = ",".join("?" for _ in chunk)
+            try:
+                rows = conn.execute(
+                    f"SELECT term, doc FROM facts_fts_vocab WHERE term IN ({marks})",
+                    chunk,
+                ).fetchall()
+            except sqlite3.OperationalError:
+                conn_ok = False
+                break
+            for row in rows:
+                t = str(row["term"])
+                total[t] = total.get(t, 0) + int(row["doc"])
+        if conn_ok:
+            has_vocab = True
+    return total, has_vocab
+
+
+def select_selective_query_tokens(
+    ctx: Context,
+    raw_tokens: Sequence[str],
+    *,
+    max_tokens: int = MAX_QUERY_TOKENS,
+) -> list[str]:
+    """Keep up to `max_tokens` lowest-df tokens via `facts_fts_vocab`, preserving order.
+
+    Inspired by `hindsight/bm25_term_selection.py`: blind first-N truncation drops
+    discriminative terms at the end of long queries. When `len(raw_tokens) <= max_tokens`
+    no SQL query runs. Fails open to `raw_tokens[:max_tokens]` on pre-0024 DBs or errors.
+    """
+    if max_tokens <= 0 or len(raw_tokens) <= max_tokens:
+        return list(raw_tokens)
+    fallback = list(raw_tokens[:max_tokens])
+    dfs, has_vocab = _vocab_doc_freqs(ctx, raw_tokens)
+    if not has_vocab:
+        return fallback
+    scored = [(dfs.get(_fold(tok), 0), idx) for idx, tok in enumerate(raw_tokens)]
+    scored.sort(key=lambda pair: (pair[0], pair[1]))
+    kept_idxs = sorted(idx for _df, idx in scored[:max_tokens])
+    return [raw_tokens[idx] for idx in kept_idxs]
 
 
 def _qualifier_phrases(query: str) -> list[str]:
@@ -293,6 +435,61 @@ def _fact_matches(
     return conn.execute(sql, params).fetchall()
 
 
+def _fact_match_ids(
+    ctx: Context,
+    conn: sqlite3.Connection,
+    table: str,
+    match: str,
+    validity: str,
+    time_param: str,
+    category: str | None = None,
+    *,
+    limit: int = CANDIDATES_PER_SIGNAL,
+    window: DateWindow | None = None,
+    include_superseded_by: bool = False,
+) -> list[sqlite3.Row]:
+    """Phase-1 FTS5 fetch: lightweight `(seq, id[, superseded_by], bm)` rows without `f.*`."""
+    in_category = " AND f.category = :category" if category is not None else ""
+    in_window = f" AND {_IN_WINDOW_SQL}" if window is not None else ""
+    extra_col = ", f.superseded_by AS superseded_by" if include_superseded_by else ""
+    sql = (
+        f"SELECT f.seq AS seq, f.id AS id{extra_col}, bm25({table}, {_FACT_WEIGHTS}) AS bm "
+        f"FROM {table} JOIN facts f ON f.seq = {table}.rowid "
+        f"WHERE {table} MATCH :q AND {validity} AND {ctx.visible_sql(conn, alias='f')}"
+        f"{in_category}{in_window} ORDER BY bm LIMIT :lim"
+    )
+    params: dict[str, Any] = {"q": match, "now": time_param, "lim": limit}
+    if window is not None:
+        params.update(
+            w_start=window.start,
+            w_end=window.end,
+            d_start=window.start_date,
+            d_end=window.end_date,
+        )
+    if category is not None:
+        params["category"] = category
+    params.update(ctx.params)
+    return conn.execute(sql, params).fetchall()
+
+
+def _hydrate_candidates(
+    pool: dict[str, _Candidate],
+    pending: Mapping[int, tuple[sqlite3.Connection, Mapping[str, int]]],
+) -> None:
+    """Phase-2 fetch: hydrate `SELECT * FROM facts WHERE seq IN (...)` once per unique seq."""
+    for conn, id_to_seq in pending.values():
+        missing_seqs = [seq for fid, seq in id_to_seq.items() if fid not in pool]
+        if not missing_seqs:
+            continue
+        seqs = list(dict.fromkeys(missing_seqs))
+        for start in range(0, len(seqs), _HYDRATE_CHUNK):
+            chunk = seqs[start : start + _HYDRATE_CHUNK]
+            marks = ",".join("?" for _ in chunk)
+            for row in conn.execute(f"SELECT * FROM facts WHERE seq IN ({marks})", chunk):
+                fid = str(row["id"])
+                pool.setdefault(fid, _Candidate(row, conn))
+
+
 def _bm25_scores(
     ctx: Context,
     table: str,
@@ -306,26 +503,36 @@ def _bm25_scores(
     limit: int = CANDIDATES_PER_SIGNAL,
     window: DateWindow | None = None,
     tops: dict[int, float] | None = None,
+    deferred: dict[int, tuple[sqlite3.Connection, dict[str, int]]] | None = None,
 ) -> dict[str, float]:
     """How well every candidate of one index matches, from both files. Fills `pool`.
 
-    The value is each hit's BM25 as a share of the best hit of the same index in the same
-    file (1.0 for that best hit; higher is better).
+    Uses two-phase FTS5 fetching: phase 1 selects `(seq, id, bm)` without full row payloads;
+    phase 2 hydrates unique `seq` rows once (immediately when `deferred is None`, or queued
+    into `deferred` so callers can batch-hydrate across all lexical signals in one pass).
     """
     scores: dict[str, float] = {}
+    local_pending: dict[int, tuple[sqlite3.Connection, dict[str, int]]] = (
+        {} if deferred is None else deferred
+    )
     for conn in ctx.connections():
-        rows = _fact_matches(
+        rows = _fact_match_ids(
             ctx, conn, table, match, validity, time_param, category, limit=limit, window=window
         )
         top = max((abs(float(row["bm"])) for row in rows), default=0.0)
         if tops is not None:
             tops[id(conn)] = top
+        bucket = local_pending.setdefault(id(conn), (conn, {}))[1]
         for row in rows:
-            pool.setdefault(row["id"], _Candidate(row, conn))
+            fid = str(row["id"])
+            if fid not in pool:
+                bucket.setdefault(fid, int(row["seq"]))
             share = abs(float(row["bm"])) / top if top > 0.0 else 1.0
-            scores[row["id"]] = share
+            scores[fid] = share
             if strength is not None:
-                strength[row["id"]] = max(strength.get(row["id"], 0.0), share)
+                strength[fid] = max(strength.get(fid, 0.0), share)
+    if deferred is None:
+        _hydrate_candidates(pool, local_pending)
     return scores
 
 
@@ -373,14 +580,25 @@ def _literal_scores(
     return scores
 
 
-def _entity_count(entities: list[str], query: str, *, exclude: frozenset[str] = frozenset()) -> int:
-    lowered = _fold(query)
+def _entity_count(
+    entities: list[str],
+    query: str,
+    *,
+    exclude: frozenset[str] = frozenset(),
+    lowered_query: str | None = None,
+) -> int:
+    if not entities:
+        return 0
+    lowered = lowered_query if lowered_query is not None else _fold(query)
     count = 0
     for entity in entities:
         name = entity.casefold().strip()
         if not name or name in exclude:
             continue
-        if re.search(rf"(?<!\w){re.escape(_fold(name))}(?!\w)", lowered):
+        folded_name = _fold(name)
+        if folded_name not in lowered:
+            continue
+        if re.search(rf"(?<!\w){re.escape(folded_name)}(?!\w)", lowered):
             count += 1
     return count
 

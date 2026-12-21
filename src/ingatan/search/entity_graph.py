@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ingatan.scope import Context
+from ingatan.search import _cache
 from ingatan.search._cache import (
     GENERIC_ENTITY_MIN_FACTS,
     _valid_fact_count,
@@ -31,12 +32,14 @@ __all__ = [
     "MAX_BRIDGE_ENTITIES",
     "PER_ENTITY_FANOUT_CAP",
     "SUPER_HUB_MIN_DF",
+    "TARGETED_DF_MAX_ENTITIES",
     "expand_bridge_entities",
 ]
 
 BRIDGE_SEED_TOP_K = 3
 BRIDGE_SEED_SCORE_FLOOR = 0.55
 MAX_BRIDGE_ENTITIES = 12
+TARGETED_DF_MAX_ENTITIES = 32
 PER_ENTITY_FANOUT_CAP = 64
 SUPER_HUB_MIN_DF = 50
 BRIDGE_MAX_DF = 20
@@ -67,7 +70,7 @@ def _seed_entities(
     """Return `{entity_norm: max_seed_weight}` for `seeds`, or `None` on pre-0023 DBs."""
     by_conn: dict[int, tuple[sqlite3.Connection, dict[int, float]]] = {}
     for idx, (_fid, cand, _score) in enumerate(seeds):
-        if "seq" not in set(cand.row.keys()) or cand.row["seq"] is None:
+        if "seq" not in cand.keys or cand.row["seq"] is None:
             continue
         seq = int(cand.row["seq"])
         weight = 1.0 / (idx + 1)
@@ -94,6 +97,28 @@ def _seed_entities(
     return seed_weight_by_entity
 
 
+def _peek_entity_df_cache(ctx: Context, time_param: str) -> dict[str, int] | None:
+    """Return cached full `entity_doc_freqs` map if warm and valid, without triggering a scan."""
+    conns = tuple(ctx.connections())
+    key = (
+        tuple(id(conn) for conn in conns),
+        tuple(_cache._change_marker(conn) for conn in conns),
+        ctx.scope.agent,
+    )
+    with _cache._cache_lock:
+        cached = _cache._entity_df_cache.get(key)
+        bounds = _cache._entity_df_bounds.get(key)
+        if (
+            cached is not None
+            and bounds is not None
+            and bounds[0] <= time_param < bounds[1]
+            and all(a is b for a, b in zip(cached[0], conns, strict=True))
+        ):
+            _cache._entity_df_cache.move_to_end(key)
+            return cached[1]
+    return None
+
+
 def _filtered_df_map(
     ctx: Context,
     entities: Sequence[str],
@@ -111,8 +136,10 @@ def _filtered_df_map(
     df_map: dict[str, int] = {}
     for conn in ctx.connections():
         try:
+            # Uses `fact_entities_norm (entity_norm, fact_seq)` PK/index; (fact_seq, entity_norm)
+            # is unique so COUNT(*) equals document frequency without a DISTINCT sort.
             rows = conn.execute(
-                "SELECT fe.entity_norm AS entity_norm, COUNT(DISTINCT fe.fact_seq) AS df "
+                "SELECT fe.entity_norm AS entity_norm, COUNT(*) AS df "
                 "FROM fact_entities fe "
                 "JOIN facts f ON f.seq = fe.fact_seq "
                 f"WHERE fe.entity_norm IN ({marks}) "
@@ -139,12 +166,15 @@ def expand_bridge_entities(
     category: str | None = None,
     between_window: DateWindow | None = None,
     total_valid: int = 0,
+    seed_top_k: int = BRIDGE_SEED_TOP_K,
+    max_df: int = BRIDGE_MAX_DF,
+    max_bridge_entities: int = MAX_BRIDGE_ENTITIES,
 ) -> tuple[dict[str, float], dict[str, _Candidate]]:
     """Expand top seed facts through 1-2 hop hub-penalized bridge entities in `fact_entities`."""
     if not seed_candidates:
         return {}, {}
 
-    raw_seeds = list(seed_candidates[:BRIDGE_SEED_TOP_K])
+    raw_seeds = list(seed_candidates[:seed_top_k])
     top_seed_score = max((score for _fid, _cand, score in raw_seeds), default=0.0)
     if top_seed_score > 0.0:
         floor = BRIDGE_SEED_SCORE_FLOOR * top_seed_score
@@ -160,7 +190,21 @@ def expand_bridge_entities(
         return {}, {}
 
     if validity_sql == is_valid_sql("f"):
-        df_map = entity_doc_freqs(ctx, time_param)
+        warm_df = _peek_entity_df_cache(ctx, time_param)
+        if warm_df is not None:
+            df_map = warm_df
+        elif len(seed_weight_by_entity) > TARGETED_DF_MAX_ENTITIES:
+            df_map = entity_doc_freqs(ctx, time_param)
+        else:
+            loaded = _filtered_df_map(
+                ctx,
+                list(seed_weight_by_entity),
+                validity_sql=validity_sql,
+                time_param=time_param,
+            )
+            if loaded is None:
+                return {}, {}
+            df_map = loaded
     else:
         loaded = _filtered_df_map(
             ctx,
@@ -190,7 +234,7 @@ def expand_bridge_entities(
             continue
         if (
             df >= SUPER_HUB_MIN_DF
-            or df >= BRIDGE_MAX_DF
+            or df >= max_df
             or (effective_total >= 3 and df >= effective_total)
             or (
                 df > 3
@@ -205,7 +249,7 @@ def expand_bridge_entities(
         return {}, {}
 
     bridge_entities.sort(key=lambda item: (item[0], item[1]))
-    chosen = [ent for _df, ent in bridge_entities[:MAX_BRIDGE_ENTITIES]]
+    chosen = [ent for _df, ent in bridge_entities[:max_bridge_entities]]
 
     marks = ",".join(f":e{i}" for i in range(len(chosen)))
     in_category = " AND f.category = :category" if category is not None else ""
