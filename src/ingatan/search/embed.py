@@ -4,6 +4,8 @@ Providers:
 - `none` (default): no embeddings, pure SQLite FTS5.
 - `local`: offline ONNX Runtime + SentencePiece (`ingatan.search.local`). The model files
   are fetched once with `ingatan embeddings pull`, never during a tool call.
+- `static`: offline runtime-free static token-vector table (`ingatan.search.static_vec`).
+  Zero ONNX Runtime and zero NumPy required; never downloads automatically.
 - `ollama`: local Ollama `/api/embed` via Python stdlib `urllib`.
 - `openai`: OpenAI or any OpenAI-compatible `/embeddings` endpoint via stdlib `urllib`.
 - `gemini`: Google Generative Language `embedContent` via stdlib `urllib`.
@@ -49,9 +51,11 @@ from ingatan.scope import (
     is_private_or_loopback_host,
     validate_api_base,
 )
-from ingatan.search import local, shared
+from ingatan.search import local, rotsq, shared, static_vec
 from ingatan.search._fence import DELETE_FENCE, conn_fence_key
 from ingatan.search.dates import DateWindow
+
+SimilarityProfile = static_vec.SimilarityProfile
 
 __all__ = [
     "DEFAULT_MODELS",
@@ -59,22 +63,28 @@ __all__ = [
     "EMBED_CHUNK_CHARS",
     "EMBED_CHUNK_OVERLAP",
     "GENERIC_PROFILE",
+    "MATRIX_CACHE_MAX_BYTES",
+    "MATRIX_CACHE_MAX_ENTRIES",
     "MAX_EMBED_CHUNKS",
     "MAX_SEMANTIC_CANDIDATES",
     "REINDEX_BATCH_SIZE",
     "ReindexReport",
     "SimilarityProfile",
+    "clear_matrix_cache",
     "content_hash_text",
     "cosine_similarity",
     "cosine_similarity_any",
+    "drop_matrix_cache",
     "effective_model",
     "embed_batch",
     "embed_fact_chunks",
     "embed_text",
+    "encode_and_pack_rotsq",
     "fact_similarities",
     "is_enabled",
     "last_embed_error",
     "local_runtime_available",
+    "matrix_cache_stats",
     "pack_vector",
     "pack_vector_int8",
     "pool_chunk_scores",
@@ -99,6 +109,7 @@ __all__ = [
 
 DEFAULT_MODELS: dict[str, str] = {
     "local": local.DEFAULT_LOCAL_MODEL,
+    "static": static_vec.DEFAULT_STATIC_MODEL,
     "ollama": "nomic-embed-text",
     "openai": "text-embedding-3-small",
     "gemini": "gemini-embedding-001",
@@ -123,6 +134,9 @@ REINDEX_BATCH_SIZE = 32
 SHARED_BATCH_SIZE = 8
 # Bounded LRU cache of query vectors, kept packed (about 1.5 KiB per 384-dim entry).
 _QUERY_CACHE_MAX = 128
+# Bounded LRU cache of contiguous float32 vector matrices per `(conn, model, dims, version)`.
+MATRIX_CACHE_MAX_BYTES = 64 * 1024 * 1024
+MATRIX_CACHE_MAX_ENTRIES = 16
 # Stored vectors scored per step of a semantic scan. The scan reads the whole table, but it
 # never holds more than this many vectors at once (1.5 MiB at 384 dims).
 SCAN_CHUNK_ROWS = 1024
@@ -132,27 +146,6 @@ EMBED_CHUNK_OVERLAP = 200
 MAX_EMBED_CHUNKS = 8
 
 _K = TypeVar("_K")
-
-
-@dataclass(frozen=True)
-class SimilarityProfile:
-    """Cosine cut-offs for one embedding model family.
-
-    `recall_floor`: a query-to-fact score below this is noise, so a fact that matches a
-    query only semantically must reach it to be returned.
-    `conflict`: two facts that share a specific entity and score at least this are shown to
-    the agent as a possible conflict.
-    `conflict_strict`: two facts this close are shown as a possible conflict even without a
-    shared entity. None means never: similarity alone is not evidence for this family.
-
-    There is deliberately no "duplicate" cut-off. For every model measured, two statements
-    that differ only in a value ("Rp 15.000" against "Rp 18.000") score higher than two true
-    paraphrases, so a cosine score can never tell an update from a repeat.
-    """
-
-    recall_floor: float
-    conflict: float
-    conflict_strict: float | None
 
 
 # For models with no measurement of their own. Suits models whose scores spread over most of
@@ -171,6 +164,239 @@ E5_PROFILE = SimilarityProfile(recall_floor=0.83, conflict=0.90, conflict_strict
 _state_lock = threading.Lock()
 _query_cache: OrderedDict[tuple[int, str, str, str], bytes] = OrderedDict()
 _last_error: str = ""
+
+_MatrixKey = tuple[int, str, int, int, int, str]
+
+
+@dataclass
+class _MatrixEntry:
+    conn: sqlite3.Connection
+    conn_id: int
+    table: str
+    model: str
+    dims: int
+    data_version: int
+    total_changes: int
+    ids: list[Any]
+    chunk_indices: list[int]
+    id_to_rows: dict[Any, list[int]]
+    mat: Any | None
+    nbytes: int
+
+
+_matrix_lock = threading.Lock()
+_matrix_cache: OrderedDict[_MatrixKey, _MatrixEntry] = OrderedDict()
+_matrix_cache_bytes = 0
+_matrix_hits = 0
+_matrix_misses = 0
+
+
+def _is_conn_closed(conn: sqlite3.Connection) -> bool:
+    """Return True if `conn` is closed; ignores cross-thread SQLite errors."""
+    try:
+        _ = conn.total_changes
+    except sqlite3.ProgrammingError as exc:
+        return "closed" in str(exc).lower()
+    return False
+
+
+def _prune_closed_entries_locked() -> int:
+    global _matrix_cache_bytes
+    removed = 0
+    for key in list(_matrix_cache):
+        entry = _matrix_cache[key]
+        if _is_conn_closed(entry.conn):
+            _matrix_cache.pop(key, None)
+            _matrix_cache_bytes = max(0, _matrix_cache_bytes - entry.nbytes)
+            removed += 1
+    return removed
+
+
+def clear_matrix_cache() -> int:
+    """Drop all cached contiguous vector matrices and release connection references."""
+    global _matrix_cache_bytes
+    with _matrix_lock:
+        removed = len(_matrix_cache)
+        _matrix_cache.clear()
+        _matrix_cache_bytes = 0
+        return removed
+
+
+def drop_matrix_cache(conn: sqlite3.Connection) -> int:
+    """Drop all cached vector matrices pinned to `conn` (safe on closed connections)."""
+    global _matrix_cache_bytes
+    removed = 0
+    with _matrix_lock:
+        for key in list(_matrix_cache):
+            if _matrix_cache[key].conn is conn:
+                entry = _matrix_cache.pop(key)
+                _matrix_cache_bytes = max(0, _matrix_cache_bytes - entry.nbytes)
+                removed += 1
+        _prune_closed_entries_locked()
+    return removed
+
+
+def matrix_cache_stats() -> dict[str, int]:
+    """Snapshot of matrix cache counters (`hits`, `misses`, `entries`, `bytes`)."""
+    with _matrix_lock:
+        _prune_closed_entries_locked()
+        return {
+            "hits": _matrix_hits,
+            "misses": _matrix_misses,
+            "entries": len(_matrix_cache),
+            "bytes": _matrix_cache_bytes,
+        }
+
+
+def _matrix_marker(conn: sqlite3.Connection) -> tuple[int, int]:
+    version = int(conn.execute("PRAGMA data_version").fetchone()[0])
+    return version, int(conn.total_changes)
+
+
+def _get_matrix_entry(
+    conn: sqlite3.Connection,
+    table: str,
+    id_col: str,
+    model: str,
+    dims: int,
+    np: Any,
+    *,
+    build_if_missing: bool = True,
+) -> _MatrixEntry | None:
+    """Fetch or build a contiguous float32 matrix for `(conn, model, dims, version, table)`.
+
+    Returns `None` when caching is skipped (for example, a matrix larger than
+    `MATRIX_CACHE_MAX_BYTES`) so callers fall back to the streaming scan path.
+    """
+    global _matrix_cache_bytes, _matrix_hits, _matrix_misses
+    if dims <= 0 or not model:
+        return None
+    data_version, total_changes = _matrix_marker(conn)
+    conn_id = id(conn)
+    key: _MatrixKey = (conn_id, model, dims, data_version, total_changes, table)
+    with _matrix_lock:
+        _prune_closed_entries_locked()
+        cached = _matrix_cache.get(key)
+        if cached is not None and cached.conn is conn:
+            _matrix_cache.move_to_end(key)
+            _matrix_hits += 1
+            return cached
+        if not build_if_missing:
+            return None
+        _matrix_misses += 1
+
+    # Load raw rows without holding `_matrix_lock`.
+    sql = f"SELECT {id_col}, chunk_idx, vec, scale FROM {table} WHERE model = ? AND dims = ?"
+    legacy_sql = (
+        f"SELECT {id_col}, 0 AS chunk_idx, vec, NULL AS scale FROM {table} "
+        "WHERE model = ? AND dims = ?"
+    )
+    try:
+        rows = conn.execute(sql, (model, dims)).fetchall()
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "scale" not in msg and "chunk_idx" not in msg:
+            raise
+        rows = conn.execute(legacy_sql, (model, dims)).fetchall()
+
+    f32_bytes = dims * 4
+    ids: list[Any] = []
+    chunk_indices: list[int] = []
+    id_to_rows: dict[Any, list[int]] = {}
+    f32_pos: list[int] = []
+    f32_blobs: list[bytes] = []
+    i8_pos: list[int] = []
+    i8_blobs: list[bytes] = []
+    i8_scales: list[float] = []
+    cast_id = int if id_col == "note_id" else str
+
+    for row in rows:
+        raw_vec = row["vec"]
+        raw = raw_vec if isinstance(raw_vec, bytes) else bytes(raw_vec)
+        raw_scale = row["scale"]
+        if raw_scale is None:
+            if len(raw) != f32_bytes:
+                continue
+            pos = len(ids)
+            f32_pos.append(pos)
+            f32_blobs.append(raw)
+        else:
+            scale = float(raw_scale)
+            if not math.isfinite(scale) or scale <= 0.0 or len(raw) != dims:
+                continue
+            pos = len(ids)
+            i8_pos.append(pos)
+            i8_blobs.append(raw)
+            i8_scales.append(scale)
+        item_id = cast_id(row[id_col])
+        ids.append(item_id)
+        chunk_indices.append(int(row["chunk_idx"]))
+        id_to_rows.setdefault(item_id, []).append(pos)
+
+    n_rows = len(ids)
+    est_bytes = n_rows * dims * 4
+    if est_bytes > MATRIX_CACHE_MAX_BYTES:
+        return None
+
+    mat: Any | None
+    nbytes = 0
+    if n_rows == 0:
+        mat = None
+    elif not f32_pos:
+        raw_i8 = np.frombuffer(b"".join(i8_blobs), dtype=np.int8).reshape(n_rows, dims)
+        built = raw_i8.astype(np.float32)
+        built *= np.asarray(i8_scales, dtype=np.float32)[:, None]
+        mat = built
+        nbytes = int(built.nbytes)
+    elif not i8_pos:
+        built = np.frombuffer(b"".join(f32_blobs), dtype="<f4").reshape(n_rows, dims).copy()
+        mat = built
+        nbytes = int(built.nbytes)
+    else:
+        built = np.empty((n_rows, dims), dtype=np.float32)
+        built[f32_pos] = np.frombuffer(b"".join(f32_blobs), dtype="<f4").reshape(-1, dims)
+        mat_i8 = (
+            np.frombuffer(b"".join(i8_blobs), dtype=np.int8).reshape(-1, dims).astype(np.float32)
+        )
+        mat_i8 *= np.asarray(i8_scales, dtype=np.float32)[:, None]
+        built[i8_pos] = mat_i8
+        mat = built
+        nbytes = int(built.nbytes)
+
+    if nbytes > MATRIX_CACHE_MAX_BYTES:
+        return None
+
+    entry = _MatrixEntry(
+        conn=conn,
+        conn_id=conn_id,
+        table=table,
+        model=model,
+        dims=dims,
+        data_version=data_version,
+        total_changes=total_changes,
+        ids=ids,
+        chunk_indices=chunk_indices,
+        id_to_rows=id_to_rows,
+        mat=mat,
+        nbytes=nbytes,
+    )
+    with _matrix_lock:
+        _prune_closed_entries_locked()
+        # Evict any superseded version for the exact same (conn, table, model, dims).
+        for old_key in list(_matrix_cache):
+            old = _matrix_cache[old_key]
+            if old.conn is conn and old.table == table and old.model == model and old.dims == dims:
+                _matrix_cache.pop(old_key, None)
+                _matrix_cache_bytes = max(0, _matrix_cache_bytes - old.nbytes)
+        while _matrix_cache and (
+            _matrix_cache_bytes + entry.nbytes > MATRIX_CACHE_MAX_BYTES
+            or len(_matrix_cache) >= MATRIX_CACHE_MAX_ENTRIES
+        ):
+            _, evicted = _matrix_cache.popitem(last=False)
+            _matrix_cache_bytes = max(0, _matrix_cache_bytes - evicted.nbytes)
+        _matrix_cache[key] = entry
+        _matrix_cache_bytes += entry.nbytes
+    return entry
 
 
 @dataclass(frozen=True)
@@ -223,16 +449,21 @@ def _apply_model_prefix(model_name: str, text: str, *, is_query: bool) -> str:
 
 
 def effective_model(cfg: EmbeddingConfig) -> str:
-    """The model name vectors are stored under. Local names are case-insensitive."""
+    """The model name vectors are stored under. Local/static names are case-insensitive."""
     if not is_enabled(cfg):
         return ""
     name = cfg.model.strip() or DEFAULT_MODELS.get(cfg.provider, "")
-    return name.casefold() if cfg.provider == "local" else name
+    return name.casefold() if cfg.provider in ("local", "static") else name
 
 
 def similarity_profile(cfg: EmbeddingConfig) -> SimilarityProfile:
     """The cut-offs for the configured model, with any `[embeddings]` overrides applied."""
-    base = E5_PROFILE if _is_e5(effective_model(cfg)) else GENERIC_PROFILE
+    if cfg.provider == "static":
+        base = static_vec.STATIC_PROFILE
+    elif _is_e5(effective_model(cfg)):
+        base = E5_PROFILE
+    else:
+        base = GENERIC_PROFILE
     floor, conflict, strict = base.recall_floor, base.conflict, base.conflict_strict
     if cfg.recall_floor is not None:
         floor = cfg.recall_floor
@@ -267,6 +498,15 @@ def pack_vector(vec: Sequence[float]) -> bytes:
     if not normed:
         return b""
     return struct.pack(f"<{len(normed)}f", *normed)
+
+
+def encode_and_pack_rotsq(vec: Sequence[float], *, include_header: bool = True) -> bytes:
+    """Encode a vector with 4-bit FWHT rotation quantization and return packed bytes.
+
+    Helper hook only: the SQLite `fact_embeddings` / `note_embeddings` schema stays on
+    the shipped `0025` int8/float32 format for full backward compatibility.
+    """
+    return rotsq.rotsq_pack(rotsq.rotsq_encode(vec), include_header=include_header)
 
 
 def pack_vector_int8(vec: Sequence[float]) -> tuple[bytes, float]:
@@ -569,9 +809,11 @@ def _scan_top(
 
 
 def unload_local_models() -> int:
-    """Drop the local model from memory and clear the query cache."""
+    """Drop local/static models from memory and clear query and vector matrix caches."""
     with _state_lock:
         _query_cache.clear()
+    clear_matrix_cache()
+    static_vec.unload()
     return local.unload()
 
 
@@ -877,6 +1119,8 @@ def _embed_raw_prepared(
         return None
     if cfg.provider == "local":
         return _embed_local_batch(cfg, model_name, [send_text], is_query=is_query)[0]
+    if cfg.provider == "static":
+        return static_vec.embed_text(send_text, model_name=model_name, model_dir=cfg.model_dir)
     if cfg.provider == "ollama":
         return _embed_ollama(cfg, model_name, send_text, is_query=is_query)
     if cfg.provider == "openai":
@@ -889,10 +1133,10 @@ def _embed_raw_prepared(
 def _embed_raw(cfg: EmbeddingConfig, text: str, *, is_query: bool) -> list[float] | None:
     if not is_enabled(cfg) or not text.strip():
         return None
-    # Local provider never leaves the machine. Anything else is remote: redact
+    # Local/static providers never leave the machine. Anything else is remote: redact
     # secrets from the text before it is POSTed (queries in particular reach
     # recall unredacted, unlike fact text which is cleaned at write time).
-    send_text = text if cfg.provider == "local" else redact(text)
+    send_text = text if cfg.provider in ("local", "static") else redact(text)
     return _embed_raw_prepared(cfg, send_text, is_query=is_query)
 
 
@@ -920,7 +1164,7 @@ def embed_text(cfg: EmbeddingConfig, text: str, *, is_query: bool = False) -> li
     if not is_enabled(cfg) or not text.strip():
         return None
     model_name = effective_model(cfg)
-    cache_text = text if cfg.provider == "local" else redact(text)
+    cache_text = text if cfg.provider in ("local", "static") else redact(text)
     cache_key = (id(_embed_raw), cfg.provider, model_name, cache_text)
     if is_query:
         with _state_lock:
@@ -1011,6 +1255,14 @@ def embed_batch(
             except _EMBED_ERRORS as exc:
                 _set_last_error(f"{type(exc).__name__}: {exc}")
                 return out
+            _set_last_error("")
+            for (index, _), vec in zip(wanted, vecs, strict=True):
+                out[index] = vec if (vec and pack_vector(vec)) else None
+            return out
+        if cfg.provider == "static":
+            vecs = static_vec.embed_batch(
+                [t for _, t in wanted], model_name=model_name, model_dir=cfg.model_dir
+            )
             _set_last_error("")
             for (index, _), vec in zip(wanted, vecs, strict=True):
                 out[index] = vec if (vec and pack_vector(vec)) else None
@@ -1385,6 +1637,24 @@ def _hydrate_matched(
             rows_out[fid] = (conn, row)
 
 
+def _pool_from_matrix(
+    entry: _MatrixEntry, sims: Any, allowed_ids: Iterable[Any], *, floor: float
+) -> list[tuple[Any, float]]:
+    scored: list[tuple[Any, float]] = []
+    for item_id in allowed_ids:
+        row_idxs = entry.id_to_rows.get(item_id)
+        if not row_idxs:
+            continue
+        if len(row_idxs) == 1:
+            sim = float(sims[row_idxs[0]])
+        else:
+            sim = pool_chunk_scores([float(sims[r]) for r in row_idxs])
+        if sim >= floor:
+            scored.append((item_id, sim))
+    scored.sort(key=lambda pair: pair[1], reverse=True)
+    return scored
+
+
 def _scan_fact_vectors(
     ctx: Context,
     vec: Sequence[float],
@@ -1404,20 +1674,8 @@ def _scan_fact_vectors(
     rows_out: dict[str, tuple[sqlite3.Connection, sqlite3.Row]] = {}
     in_category = " AND f.category = :category" if category is not None else ""
     in_window = f" AND {_IN_WINDOW_SQL}" if window is not None else ""
+    np = local.load_numpy()
     for conn in ctx.connections():
-        # Phase 1: lightweight scan of (fact_id, chunk_idx, vec, scale).
-        where_clause = (
-            f"WHERE e.model = :model AND e.dims = :dims AND {validity_sql} "
-            f"AND {ctx.visible_sql(conn, alias='f')}{in_category}{in_window}"
-        )
-        sql = (
-            "SELECT e.fact_id, e.chunk_idx, e.vec, e.scale FROM fact_embeddings e "
-            f"JOIN facts f ON f.id = e.fact_id {where_clause}"
-        )
-        legacy_sql = (
-            "SELECT e.fact_id, 0 AS chunk_idx, e.vec, NULL AS scale FROM fact_embeddings e "
-            f"JOIN facts f ON f.id = e.fact_id {where_clause}"
-        )
         params: dict[str, Any] = {
             "model": model,
             "dims": dims,
@@ -1433,6 +1691,71 @@ def _scan_fact_vectors(
                 d_start=window.start_date,
                 d_end=window.end_date,
             )
+
+        entry = (
+            _get_matrix_entry(conn, "fact_embeddings", "fact_id", model, dims, np)
+            if np is not None
+            else None
+        )
+        if entry is not None and np is not None:
+            if entry.mat is None or not entry.ids:
+                continue
+            q = np.asarray(vec, dtype=np.float32)
+            sims = entry.mat @ q
+            hit_indices = np.flatnonzero(sims >= floor)
+            if hit_indices.size == 0:
+                continue
+            hit_ids = list({str(entry.ids[idx]) for idx in hit_indices.tolist()})
+            allowed: list[str] = []
+            for start in range(0, len(hit_ids), 500):
+                batch = hit_ids[start : start + 500]
+                batch_params: dict[str, Any] = {
+                    "now": time_param,
+                    **ctx.params,
+                }
+                if category is not None:
+                    batch_params["category"] = category
+                if window is not None:
+                    batch_params.update(
+                        w_start=window.start,
+                        w_end=window.end,
+                        d_start=window.start_date,
+                        d_end=window.end_date,
+                    )
+                marks_parts: list[str] = []
+                for idx, fid in enumerate(batch):
+                    key = f"_mid_{idx}"
+                    batch_params[key] = fid
+                    marks_parts.append(f":{key}")
+                rows = conn.execute(
+                    f"SELECT f.id FROM facts f WHERE f.id IN ({','.join(marks_parts)}) "
+                    f"AND {validity_sql} AND {ctx.visible_sql(conn, alias='f')}"
+                    f"{in_category}{in_window}",
+                    batch_params,
+                ).fetchall()
+                allowed.extend(str(r["id"]) for r in rows)
+            if not allowed:
+                continue
+            matched = [
+                (str(fid), sim)
+                for fid, sim in _pool_from_matrix(entry, sims, allowed, floor=floor)[:top_k]
+            ]
+            _hydrate_matched(conn, matched, scores, rows_out)
+            continue
+
+        # Phase 1: lightweight streaming scan of (fact_id, chunk_idx, vec, scale).
+        where_clause = (
+            f"WHERE e.model = :model AND e.dims = :dims AND {validity_sql} "
+            f"AND {ctx.visible_sql(conn, alias='f')}{in_category}{in_window}"
+        )
+        sql = (
+            "SELECT e.fact_id, e.chunk_idx, e.vec, e.scale FROM fact_embeddings e "
+            f"JOIN facts f ON f.id = e.fact_id {where_clause}"
+        )
+        legacy_sql = (
+            "SELECT e.fact_id, 0 AS chunk_idx, e.vec, NULL AS scale FROM fact_embeddings e "
+            f"JOIN facts f ON f.id = e.fact_id {where_clause}"
+        )
         try:
             cursor = conn.execute(sql, params)
         except sqlite3.OperationalError as exc:
@@ -1501,20 +1824,9 @@ def semantic_fact_scores_split(
 
     live_cap = max(MAX_SEMANTIC_CANDIDATES * 4, 200)
     dead_cap = max(superseded_top_k * 4, 200)
+    np = local.load_numpy()
 
     for conn in ctx.connections():
-        where_clause = (
-            f"WHERE e.model = :model AND e.dims = :dims AND (({live_sql}) OR ({superseded_sql})) "
-            f"AND {ctx.visible_sql(conn, alias='f')}{in_category}{in_window}"
-        )
-        sql = (
-            f"SELECT e.fact_id, e.chunk_idx, e.vec, e.scale, ({live_sql}) AS is_live "
-            f"FROM fact_embeddings e JOIN facts f ON f.id = e.fact_id {where_clause}"
-        )
-        legacy_sql = (
-            f"SELECT e.fact_id, 0 AS chunk_idx, e.vec, NULL AS scale, ({live_sql}) AS is_live "
-            f"FROM fact_embeddings e JOIN facts f ON f.id = e.fact_id {where_clause}"
-        )
         params: dict[str, Any] = {
             "model": model,
             "dims": dims,
@@ -1530,6 +1842,83 @@ def semantic_fact_scores_split(
                 d_start=window.start_date,
                 d_end=window.end_date,
             )
+
+        entry = (
+            _get_matrix_entry(conn, "fact_embeddings", "fact_id", model, dims, np)
+            if np is not None
+            else None
+        )
+        if entry is not None and np is not None:
+            if entry.mat is None or not entry.ids:
+                continue
+            q = np.asarray(vec, dtype=np.float32)
+            sims = entry.mat @ q
+            hit_indices = np.flatnonzero(sims >= floor)
+            if hit_indices.size == 0:
+                continue
+            hit_ids = list({str(entry.ids[idx]) for idx in hit_indices.tolist()})
+            allowed_live: list[str] = []
+            allowed_dead: list[str] = []
+            for start in range(0, len(hit_ids), 500):
+                batch = hit_ids[start : start + 500]
+                batch_params: dict[str, Any] = {
+                    "now": time_param,
+                    **ctx.params,
+                }
+                if category is not None:
+                    batch_params["category"] = category
+                if window is not None:
+                    batch_params.update(
+                        w_start=window.start,
+                        w_end=window.end,
+                        d_start=window.start_date,
+                        d_end=window.end_date,
+                    )
+                marks_parts: list[str] = []
+                for idx, fid in enumerate(batch):
+                    key = f"_mid_{idx}"
+                    batch_params[key] = fid
+                    marks_parts.append(f":{key}")
+                rows = conn.execute(
+                    f"SELECT f.id, ({live_sql}) AS is_live FROM facts f "
+                    f"WHERE f.id IN ({','.join(marks_parts)}) "
+                    f"AND (({live_sql}) OR ({superseded_sql})) "
+                    f"AND {ctx.visible_sql(conn, alias='f')}{in_category}{in_window}",
+                    batch_params,
+                ).fetchall()
+                for r in rows:
+                    if int(r["is_live"]):
+                        allowed_live.append(str(r["id"]))
+                    else:
+                        allowed_dead.append(str(r["id"]))
+            matched_live = [
+                (str(fid), sim)
+                for fid, sim in _pool_from_matrix(entry, sims, allowed_live, floor=floor)[
+                    :MAX_SEMANTIC_CANDIDATES
+                ]
+            ]
+            matched_dead = [
+                (str(fid), sim)
+                for fid, sim in _pool_from_matrix(entry, sims, allowed_dead, floor=floor)[
+                    :superseded_top_k
+                ]
+            ]
+            _hydrate_matched(conn, matched_live, live_scores, live_rows)
+            _hydrate_matched(conn, matched_dead, dead_scores, dead_rows)
+            continue
+
+        where_clause = (
+            f"WHERE e.model = :model AND e.dims = :dims AND (({live_sql}) OR ({superseded_sql})) "
+            f"AND {ctx.visible_sql(conn, alias='f')}{in_category}{in_window}"
+        )
+        sql = (
+            f"SELECT e.fact_id, e.chunk_idx, e.vec, e.scale, ({live_sql}) AS is_live "
+            f"FROM fact_embeddings e JOIN facts f ON f.id = e.fact_id {where_clause}"
+        )
+        legacy_sql = (
+            f"SELECT e.fact_id, 0 AS chunk_idx, e.vec, NULL AS scale, ({live_sql}) AS is_live "
+            f"FROM fact_embeddings e JOIN facts f ON f.id = e.fact_id {where_clause}"
+        )
         best_live: dict[str, float] = {}
         best_dead: dict[str, float] = {}
         seen_multi_live: set[str] = set()
@@ -1731,9 +2120,32 @@ def fact_similarities(
     for conn, fact_id in facts:
         grouped.setdefault(id(conn), (conn, []))[1].append(fact_id)
     scores: dict[str, float] = {}
+    np = local.load_numpy()
     for conn, ids in grouped.values():
-        for start in range(0, len(ids), 500):
-            chunk = ids[start : start + 500]
+        remaining_ids = ids
+        if np is not None:
+            entry = _get_matrix_entry(
+                conn,
+                "fact_embeddings",
+                "fact_id",
+                model,
+                dims,
+                np,
+                build_if_missing=False,
+            )
+            if entry is not None:
+                if entry.mat is None or not entry.ids:
+                    continue
+                q = np.asarray(query_vec, dtype=np.float32)
+                for fid in ids:
+                    row_idxs = entry.id_to_rows.get(fid)
+                    if not row_idxs:
+                        continue
+                    chunk_sims = [float(np.dot(entry.mat[r], q)) for r in row_idxs]
+                    scores[fid] = pool_chunk_scores(chunk_sims)
+                continue
+        for start in range(0, len(remaining_ids), 500):
+            chunk = remaining_ids[start : start + 500]
             marks = ",".join("?" for _ in chunk)
             try:
                 rows = conn.execute(
@@ -1784,40 +2196,62 @@ def semantic_note_scores(
     floor = similarity_profile(cfg).recall_floor if min_similarity is None else min_similarity
     model = effective_model(cfg)
     dims = len(vec)
-    sql = (
-        "SELECT note_id, chunk_idx, vec, scale FROM note_embeddings "
-        "WHERE model = :model AND dims = :dims"
+    np = local.load_numpy()
+    entry = (
+        _get_matrix_entry(ctx.business, "note_embeddings", "note_id", model, dims, np)
+        if np is not None
+        else None
     )
-    legacy_sql = (
-        "SELECT note_id, 0 AS chunk_idx, vec, NULL AS scale FROM note_embeddings "
-        "WHERE model = :model AND dims = :dims"
-    )
-    try:
-        cursor = ctx.business.execute(sql, {"model": model, "dims": dims})
-    except sqlite3.OperationalError as exc:
-        msg = str(exc).lower()
-        if "scale" not in msg and "chunk_idx" not in msg:
-            raise
-        cursor = ctx.business.execute(legacy_sql, {"model": model, "dims": dims})
-    matched = _scan_top_pooled(
-        ctx.business,
-        vec,
-        (
+    if entry is not None and np is not None:
+        if entry.mat is None or not entry.ids:
+            return {}, {}
+        q = np.asarray(vec, dtype=np.float32)
+        sims = entry.mat @ q
+        hit_indices = np.flatnonzero(sims >= floor)
+        if hit_indices.size == 0:
+            return {}, {}
+        hit_ids = list({int(entry.ids[idx]) for idx in hit_indices.tolist()})
+        matched = [
+            (int(nid), sim)
+            for nid, sim in _pool_from_matrix(entry, sims, hit_ids, floor=floor)[
+                :MAX_SEMANTIC_CANDIDATES
+            ]
+        ]
+    else:
+        sql = (
+            "SELECT note_id, chunk_idx, vec, scale FROM note_embeddings "
+            "WHERE model = :model AND dims = :dims"
+        )
+        legacy_sql = (
+            "SELECT note_id, 0 AS chunk_idx, vec, NULL AS scale FROM note_embeddings "
+            "WHERE model = :model AND dims = :dims"
+        )
+        try:
+            cursor = ctx.business.execute(sql, {"model": model, "dims": dims})
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if "scale" not in msg and "chunk_idx" not in msg:
+                raise
+            cursor = ctx.business.execute(legacy_sql, {"model": model, "dims": dims})
+        matched = _scan_top_pooled(
+            ctx.business,
+            vec,
             (
-                int(r["note_id"]),
-                int(r["chunk_idx"]),
-                bytes(r["vec"]),
-                float(r["scale"]) if r["scale"] is not None else None,
-            )
-            for r in cursor
-        ),
-        dims,
-        model,
-        table="note_embeddings",
-        id_col="note_id",
-        min_similarity=floor,
-        top_k=MAX_SEMANTIC_CANDIDATES,
-    )
+                (
+                    int(r["note_id"]),
+                    int(r["chunk_idx"]),
+                    bytes(r["vec"]),
+                    float(r["scale"]) if r["scale"] is not None else None,
+                )
+                for r in cursor
+            ),
+            dims,
+            model,
+            table="note_embeddings",
+            id_col="note_id",
+            min_similarity=floor,
+            top_k=MAX_SEMANTIC_CANDIDATES,
+        )
     if not matched:
         return {}, {}
     matched_ids = [nid for nid, _ in matched]
