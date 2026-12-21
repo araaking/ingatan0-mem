@@ -51,7 +51,7 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 | Benchmark / System | Mode / Backend | LongMemEval-S (470 q) | LoCoMo (1,536 q) | Notes · Catatan |
 |---|---|---:|---:|---|
 | **Ingatan (default · bawaan)** | SQLite FTS5 word index, **0 API keys** | **96.8%** `session` / **96.4%** `turn` (`recall_any@5`) | **91.9%** `session` / **89.5%** `turn` (`recall_any@5`) | ~13–15 ms p50 on LoCoMo · 0 embeddings |
-| **Ingatan + local model** | FTS5 + `multilingual-e5-small` (offline) | **98.1%** `turn` (`recall_all@5` 87.4%) | **89.0%** `turn` (2026-12-06 baseline) | Optional local ONNX model |
+| **Ingatan + local model** | FTS5 + `multilingual-e5-small` (offline) | **98.1%** `turn` (`recall_all@5` 87.4%) | **92.6%** `session` / **90.6%** `turn` (2026-12-21) | Optional local ONNX model |
 | **Ingatan QA (`muse-ember-1.1`)** | Word index only (24k-char budget, v0.5 contexts) | **81.3%** vs 95.5% oracle (`multi-session` 59.5%, `single-session-preference` 76.7%) | **85.9%** vs 90.9% oracle (1,668/1,986 overall, 77.4% abstention) | Answerer `low` / judge `medium` · 0% without memory |
 | **Ingatan QA (`claude-haiku-5-5`)** | Word index only (2026-12-06 baseline) | **78.5%** vs 94.9% oracle | **81.2%** vs 88.1% oracle | Judge `claude-sonnet-5-5` · 0% without memory |
 | *Uteke v0.24.0*\* | Local embedding / default fusion | *98.3%* (`all@5` 87.9%) | *84.0%* (`all@5` 71.6%) | Self-published orientation figure\* |
@@ -429,7 +429,7 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan pin <fact_id>`, `unpin <fact_id>` | Menyematkan fakta agar diprioritaskan di `brief` dan `recall` |
 | `ingatan hook <event>` | Titik masuk hook Claude Code (`session-start`, `user-prompt`, `stop`, atau nama event Claude Code sendiri); selalu keluar dengan kode 0 |
 
-**Optimasi performa (Gelombang 1–3, diukur di Linux x86-64, Python 3.13.5, SQLite 3.46.1 vs `v0.5.0`):** *cold start* `import ingatan.cli` `223,8 → 20,7 ms` (**10,81x**) dan `hook` `369,8 → 166,8 ms` (**2,22x**) lewat lazy loading & jalur cepat; `scripts/bench_scale.py` FTS5-saja (`remember` / `recall` median) turun di 1.300 fakta (`14,6 → 12,3` / `14,0 → 10,7 ms`), 4.300 fakta (`41,7 → 31,8` / `27,9 → 17,8 ms`), dan 16.300 fakta (`120,7 → 98,2` / `68,4 → 41,4 ms`); `_open_conflict_ids` **17,7x**, `_has_superseded` **159x** (`0026_perf_indexes.sql`), cache matriks vektor **8,79x** (1.000×384d), dan kuantisasi 4-bit `rotsq` **5,73x / 5,86x** (384d / 768d mentah). Untuk model lokal opsional: 3 sesi `--shared` `723,5 → 331,9 MB` (**-54,1%**, **2,18x** lebih hemat), dan `--defer` memangkas `remember` `23,3 → 10,8 ms` (800 fakta) serta `26,1 → 14,2 ms` (1.300 fakta). Semua fitur opsional baru mati secara bawaan; `[embeddings] provider = "static"`, `static_table`, dan `reranker*` hanya tepercaya dari `~/.ingatan/config.toml` atau variabel lingkungan, sedangkan `[recall] touch_throttle_seconds` hanya dari `~/.ingatan/config.toml`.
+**Optimasi performa (Gelombang 1–3, diukur di Linux x86-64, Python 3.13.5, SQLite 3.46.1 vs `v0.5.0`):** *cold start* `import ingatan.cli` `223,8 → 20,7 ms` (**10,81x**) dan `hook` `369,8 → 166,8 ms` (**2,22x**) lewat lazy loading & jalur cepat; `scripts/bench_scale.py` FTS5-saja (`remember` / `recall` median) turun di 1.300 fakta (`14,6 → 12,3` / `14,0 → 10,7 ms`), 4.300 fakta (`41,7 → 31,8` / `27,9 → 17,8 ms`), dan 16.300 fakta (`120,7 → 98,2` / `68,4 → 41,4 ms`); `_open_conflict_ids` **17,7x**, `_has_superseded` **159x** (`0026_perf_indexes.sql`), cache matriks vektor **9,54x** (`5,61 → 0,59 ms`, 1.000×384d), dan kuantisasi 4-bit `rotsq` **5,73x / 5,86x** (384d / 768d mentah). Untuk model lokal opsional: 3 sesi `--shared` `728,7 → 336,1 MB` (**-392,6 MB**, **-53,9%**, **2,17x** lebih hemat), dan `--defer` (`237262f`) memangkas `remember` `23,3 → 10,8 ms` (800 fakta) serta `26,1 → 14,2 ms` (1.300 fakta). Semua fitur opsional baru mati secara bawaan; `[embeddings] provider = "static"`, `static_table`, dan `reranker*` hanya tepercaya dari `~/.ingatan/config.toml` atau variabel lingkungan, sedangkan `[recall] touch_throttle_seconds` hanya dari `~/.ingatan/config.toml`.
 
 <a id="id-data"></a>
 
@@ -447,20 +447,20 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 ### Angka terukur
 
-Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-17, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (baseline model lokal 2026-12-06 pada 79 skenario), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-21, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (dijalankan 2026-12-21, model lokal pada 101 skenario), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
 Eval terkini berisi 101 skenario dwibahasa Indonesia & Inggris (94 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan; dua skenario `paraphrase` ditandai *xfail* tanpa model embedding karena memang tidak berbagi kata atau akar kata; dengan model, satu dari keduanya ditemukan dan satu tidak (lihat di bawah). Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
-| Metrik | Bawaan (FTS5 saja, 2026-12-17) | Dengan model lokal (baseline 2026-12-06) | Target tebakan awal |
+| Metrik | Bawaan (FTS5 saja, 2026-12-21) | Dengan model lokal (2026-12-21) | Target tebakan awal |
 |---|---|---|---|
-| Skenario | 101: 98 lulus, 2 xfail, 1 dilewati | 79: 77 lulus, 2 xfail | tidak ada |
-| recall@5 | 98,1% dari 107 pemeriksaan (100% di luar `paraphrase`) | 98,8% dari 85 pemeriksaan | di atas 80% |
-| hit@1 / MRR@10 | 92,5% / 0,848 dari 107 pemeriksaan | 92,9% / 0,873 dari 85 pemeriksaan | makin tinggi makin baik |
-| Stale rate | 0,0% dari 136 pemeriksaan recall | 0,0% dari 113 pemeriksaan recall | di bawah 5% |
-| Leak rate | 0,0% (0 dari 227 hasil) | 0,0% (0 dari 195 hasil) | 0 |
-| Token per brief | rata-rata 84, maksimum 256 dari 24 brief | rata-rata 83, maksimum 256 dari 24 brief | sekitar 1.000 |
-| Token per recall | rata-rata 43 dari 136 recall | rata-rata 44 dari 113 recall | dilaporkan |
-| Waktu recall | p50 3,1 ms, p95 5,3 ms | — | dilaporkan (bergantung mesin) |
+| Skenario | 101: 98 lulus, 2 xfail, 1 dilewati | 101: 99 lulus, 2 xfail, 0 dilewati | tidak ada |
+| recall@5 | 98,1% dari 107 pemeriksaan (100% di luar `paraphrase`) | 99,1% dari 109 pemeriksaan | di atas 80% |
+| hit@1 / MRR@10 | 92,5% / 0,848 dari 107 pemeriksaan | 94,5% / 0,856 dari 109 pemeriksaan | makin tinggi makin baik |
+| Stale rate | 0,0% dari 136 pemeriksaan recall | 0,0% dari 138 pemeriksaan recall | di bawah 5% |
+| Leak rate | 0,0% (0 dari 227 hasil) | 0,0% (0 dari 246 hasil) | 0 |
+| Token per brief | rata-rata 84, maksimum 256 dari 24 brief | rata-rata 84, maksimum 256 dari 24 brief | sekitar 1.000 |
+| Token per recall | rata-rata 43 dari 136 recall | rata-rata 46 dari 138 recall | dilaporkan |
+| Waktu recall | p50 3,1 ms, p95 5,4 ms | p50 8,2 ms, p95 12,3 ms | dilaporkan (bergantung mesin) |
 
 Pemeriksaan kode, dijalankan 2026-12-17 di Linux dengan Python 3.13 (perintahnya ada di [Pengembangan](#id-pengembangan)):
 
@@ -469,8 +469,8 @@ Pemeriksaan kode, dijalankan 2026-12-17 di Linux dengan Python 3.13 (perintahnya
 | Test (`pytest`) | 3.303 lulus, 5 dilewati (butuh model embedding lokal `INGATAN_TEST_MODEL_DIR`), 0 gagal |
 | Lint dan format (`ruff check`, `ruff format --check`) | bersih (460 berkas terformat) |
 | Type check (`pyright`) | 0 error, 0 peringatan |
-| Eval (`python -m evals`) | 98 lulus, 2 xfail, 1 dilewati, 0 gagal dari 101 skenario; 0 percobaan jaringan |
-| Eval dengan model lokal (`--embeddings local`, baseline 2026-12-06) | 77 lulus, 2 xfail, 0 dilewati, 0 gagal dari 79 skenario; 0 percobaan jaringan |
+| Eval (`python -m evals`, 2026-12-21) | 98 lulus, 2 xfail, 1 dilewati, 0 gagal dari 101 skenario; 0 percobaan jaringan |
+| Eval dengan model lokal (`--embeddings local`, 2026-12-21) | 99 lulus, 2 xfail, 0 dilewati, 0 gagal dari 101 skenario; 0 percobaan jaringan |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
@@ -518,7 +518,7 @@ Angka tiap brief (token dan anggarannya) ada di tabel *Briefs measured* di [eval
 
 Ekstraksi fakta opsional (`ingatan extract`) **belum diukur**: `python -m evals.extraction` menghitung berapa bagian dari fakta hasil ekstraksi yang benar, berapa yang salah, dan berapa yang tidak ada di daftar jawaban (bisa benar, bisa karangan: penilainya tidak bisa membedakan), pada 7 kasus dengan jawaban yang sudah diketahui, tetapi butuh model yang kamu atur di `[llm]`. Sampai ada laporan di `evals/reports/latest-extraction.md`, README ini tidak menyebut angka apa pun untuknya.
 
-Pada run model 2026-12-06 (79 skenario), semua skenario lulus di kedua mode kecuali dua yang memang ditandai *xfail* khusus mode model. Pertama, di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung. Kedua, `paraphrase-02-pengiriman-luar-kota`: pertanyaan dan fakta tidak berbagi satu kata pun, model memberi skor 0,815, di bawah `recall_floor` 0,83, jadi fakta itu tidak ditemukan; pasangan `paraphrase-01-jam-tutup-operasional` skornya 0,832, tepat di atas ambang, sehingga ditemukan. Jadi dengan model, satu dari dua skenario `paraphrase` ditemukan (batas model yang tercatat di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
+Pada run model 2026-12-21 (101 skenario), semua skenario lulus di kedua mode kecuali dua yang memang ditandai *xfail* khusus mode model. Pertama, di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung. Kedua, `paraphrase-02-pengiriman-luar-kota`: pertanyaan dan fakta tidak berbagi satu kata pun, model memberi skor 0,815, di bawah `recall_floor` 0,83, jadi fakta itu tidak ditemukan; pasangan `paraphrase-01-jam-tutup-operasional` skornya 0,832, tepat di atas ambang, sehingga ditemukan. Jadi dengan model, satu dari dua skenario `paraphrase` ditemukan (batas model yang tercatat di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
 
 Memori satu proses server stdio setelah 500 fakta: di satu laptop Windows 11 (Python 3.14.3, mcp 2.3.0): 79,5 MB tanpa model, 275,0 MB dengan model lokal bawaan termuat (puncak 324,1 MB); di satu container Linux x86-64 (Python 3.13.18, 2026-12-02): 75,7 MB tanpa model, 285,9 MB dengan model (puncak 319,8 MB); dan di VM Linux x86-64 (Python 3.13.5, 2026-12-17, tanpa model): 75,5 MB saat diam dan 80,3 MB termuat/puncak. Model dilepas setelah lima menit diam.
 
@@ -528,14 +528,14 @@ Kecepatan di `scripts/bench_scale.py` (korpus sintetis 60 kata, kasus terburuk):
 
 ### Benchmark publik
 
-Dijalankan sendiri, satu kali per konfigurasi, pada LongMemEval-S (470 pertanyaan yang bisa dijawab) dan LoCoMo (1.536 pertanyaan yang bisa dijawab dan punya bukti): run indeks kata v0.5 (`c43d090` / `fc5fec8`) dan QA `muse-ember-1.1` pada konteks v0.5 (`fc5fec8`) pada 2026-12-17 (Linux, Python 3.13.5), sedangkan run model lokal (`-e5`) dan QA Claude pada 2026-12-06 (Windows 11, Python 3.14.3). Retrieval mengukur apakah sesi bukti masuk 5 teratas, tanpa LLM; tiap giliran percakapan disimpan sebagai satu fakta. "Dengan model" memakai model embedding lokal opsional.
+Dijalankan sendiri, satu kali per konfigurasi, pada LongMemEval-S (470 pertanyaan yang bisa dijawab) dan LoCoMo (1.536 pertanyaan yang bisa dijawab dan punya bukti): run indeks kata v0.5 (`c43d090` / `fc5fec8`) dan QA `muse-ember-1.1` pada konteks v0.5 (`fc5fec8`) pada 2026-12-17 (Linux, Python 3.13.5), run ulang model lokal LoCoMo (`locomo-{turn,session}-e5`) pada 2026-12-21 (`152c836`, Linux, Python 3.13.5), sedangkan `longmemeval-s-turn-e5` dan QA Claude pada 2026-12-06 (Windows 11, Python 3.14.3). Retrieval mengukur apakah sesi bukti masuk 5 teratas, tanpa LLM; tiap giliran percakapan disimpan sebagai satu fakta. "Dengan model" memakai model embedding lokal opsional.
 
 | Dataset | Retrieval | recall_any@5 | recall_all@5 |
 |---|---|---|---|
 | LongMemEval-S | tanpa model (bawaan) | 0,964 | 0,834 |
 | LongMemEval-S | dengan model | 0,981 | 0,874 |
 | LoCoMo | tanpa model (bawaan) | 0,895 | 0,780 |
-| LoCoMo | dengan model | 0,890 | 0,777 |
+| LoCoMo | dengan model | 0,906 | 0,791 |
 
 Tanya-jawab: model menjawab dari konteks hasil retrieval tanpa model (konteks v0.5 pada `fc5fec8` untuk `muse-ember-1.1`), lalu dinilai terhadap jawaban emas (`muse-ember-1.1` penjawab effort low / penilai effort medium; `claude-haiku-5-5` penjawab / `claude-sonnet-5-5` penilai, effort medium pada baseline 2026-12-06). Akurasi = jawaban benar dari semua pertanyaan yang bisa dijawab; "oracle" memberi penjawab yang sama teks sesi bukti yang sempurna, yaitu batas atasnya.
 
@@ -550,7 +550,7 @@ Tanpa konteks apa pun, penjawab benar 0 dari 329 pertanyaan LoCoMo yang bisa dij
 
 ### Benchmark epistemik & tugas agen
 
-Dua rangkaian evaluasi luring tanpa API key (dijalankan pada commit `c43d090`, Linux Python 3.13.5, 2026-12-17):
+Dua rangkaian evaluasi luring tanpa API key (dijalankan pada commit `152c836`, Linux Python 3.13.5, 2026-12-21):
 
 - **`Ingatan-Epistemic-v1`** (`python -m benchmarks epistemic`, [`benchmarks/results/epistemic/ingatan-epistemic-v1.json`](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/results/epistemic/ingatan-epistemic-v1.json)): **60 / 60 lulus (100,0%)** di 6 sumbu (10 kasus per sumbu: 5 ID + 5 EN), **0,0000 leak rate**, **0 kebocoran byte `forget`**, dan **48,9% penghematan token L0 rata-rata**.
 
@@ -1000,7 +1000,7 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan pin <fact_id>`, `unpin <fact_id>` | Pin a fact so it stays prioritized in `brief` and `recall` |
 | `ingatan hook <event>` | Claude Code hook entry point (`session-start`, `user-prompt`, `stop`, or Claude Code's own event names); always exits 0 |
 
-**Performance (Waves 1–3, measured on Linux x86-64, Python 3.13.5, SQLite 3.46.1 vs `v0.5.0`):** cold start `import ingatan.cli` `223.8 → 20.7 ms` (**10.81x**) and `hook` `369.8 → 166.8 ms` (**2.22x**) via lazy loading and direct dispatch; FTS5-only `scripts/bench_scale.py` (`remember` / `recall` median) improved at 1,300 facts (`14.6 → 12.3` / `14.0 → 10.7 ms`), 4,300 facts (`41.7 → 31.8` / `27.9 → 17.8 ms`), and 16,300 facts (`120.7 → 98.2` / `68.4 → 41.4 ms`); `_open_conflict_ids` **17.7x**, `_has_superseded` **159x** (`0026_perf_indexes.sql`), vector matrix cache **8.79x** (1,000×384d), and 4-bit `rotsq` **5.73x / 5.86x** (384d / 768d raw). Optional local model: 3-session `--shared` `723.5 → 331.9 MB` (**-54.1%**, **2.18x** smaller), and `--defer` cuts `remember` `23.3 → 10.8 ms` (800 facts) and `26.1 → 14.2 ms` (1,300 facts). All new optional modes default off; `[embeddings] provider = "static"`, `static_table`, and `reranker*` are trusted-only from `~/.ingatan/config.toml` or environment variables, and `[recall] touch_throttle_seconds` is trusted-only from `~/.ingatan/config.toml`.
+**Performance (Waves 1–3, measured on Linux x86-64, Python 3.13.5, SQLite 3.46.1 vs `v0.5.0`):** cold start `import ingatan.cli` `223.8 → 20.7 ms` (**10.81x**) and `hook` `369.8 → 166.8 ms` (**2.22x**) via lazy loading and direct dispatch; FTS5-only `scripts/bench_scale.py` (`remember` / `recall` median) improved at 1,300 facts (`14.6 → 12.3` / `14.0 → 10.7 ms`), 4,300 facts (`41.7 → 31.8` / `27.9 → 17.8 ms`), and 16,300 facts (`120.7 → 98.2` / `68.4 → 41.4 ms`); `_open_conflict_ids` **17.7x**, `_has_superseded` **159x** (`0026_perf_indexes.sql`), vector matrix cache **9.54x** (`5.61 → 0.59 ms`, 1,000×384d), and 4-bit `rotsq` **5.73x / 5.86x** (384d / 768d raw). Optional local model: 3-session `--shared` `728.7 → 336.1 MB` (**-392.6 MB**, **-53.9%**, **2.17x** smaller), and `--defer` (`237262f`) cuts `remember` `23.3 → 10.8 ms` (800 facts) and `26.1 → 14.2 ms` (1,300 facts). All new optional modes default off; `[embeddings] provider = "static"`, `static_table`, and `reranker*` are trusted-only from `~/.ingatan/config.toml` or environment variables, and `[recall] touch_throttle_seconds` is trusted-only from `~/.ingatan/config.toml`.
 
 <a id="en-data"></a>
 
@@ -1018,20 +1018,20 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 ### Measured numbers
 
-Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-17, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (2026-12-06 local-model baseline over 79 scenarios), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-21, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (run on 2026-12-21, local model over 101 scenarios), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
 The current eval contains 101 bilingual scenarios in Indonesian and English (94 pattern-based + 7 anonymized incident scenarios). One needs an embedding model and is skipped in the default run; two `paraphrase` scenarios are expected failures (`xfail`) without an embedding model because query and fact share zero words or roots; with the model, one of the two is found and one is not (see below). These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
-| Metric | Default (FTS5 only, 2026-12-17) | With the local model (2026-12-06 baseline) | First-guess target |
+| Metric | Default (FTS5 only, 2026-12-21) | With the local model (2026-12-21) | First-guess target |
 |---|---|---|---|
-| Scenarios | 101: 98 pass, 2 xfail, 1 skipped | 79: 77 pass, 2 xfail | none |
-| recall@5 | 98.1% over 107 checks (100% outside `paraphrase`) | 98.8% over 85 checks | over 80% |
-| hit@1 / MRR@10 | 92.5% / 0.848 over 107 checks | 92.9% / 0.873 over 85 checks | higher is better |
-| Stale rate | 0.0% over 136 recall checks | 0.0% over 113 recall checks | under 5% |
-| Leak rate | 0.0% (0 of 227 results) | 0.0% (0 of 195 results) | 0 |
-| Tokens per brief | mean 84, max 256 over 24 briefs | mean 83, max 256 over 24 briefs | about 1,000 |
-| Tokens per recall | mean 43 over 136 recalls | mean 44 over 113 recalls | reported |
-| Recall time | p50 3.1 ms, p95 5.3 ms | — | reported (machine-dependent) |
+| Scenarios | 101: 98 pass, 2 xfail, 1 skipped | 101: 99 pass, 2 xfail, 0 skipped | none |
+| recall@5 | 98.1% over 107 checks (100% outside `paraphrase`) | 99.1% over 109 checks | over 80% |
+| hit@1 / MRR@10 | 92.5% / 0.848 over 107 checks | 94.5% / 0.856 over 109 checks | higher is better |
+| Stale rate | 0.0% over 136 recall checks | 0.0% over 138 recall checks | under 5% |
+| Leak rate | 0.0% (0 of 227 results) | 0.0% (0 of 246 results) | 0 |
+| Tokens per brief | mean 84, max 256 over 24 briefs | mean 84, max 256 over 24 briefs | about 1,000 |
+| Tokens per recall | mean 43 over 136 recalls | mean 46 over 138 recalls | reported |
+| Recall time | p50 3.1 ms, p95 5.4 ms | p50 8.2 ms, p95 12.3 ms | reported (machine-dependent) |
 
 Code checks, run on 2026-12-17 on Linux with Python 3.13 (the commands are under [Development](#en-development)):
 
@@ -1040,8 +1040,8 @@ Code checks, run on 2026-12-17 on Linux with Python 3.13 (the commands are under
 | Tests (`pytest`) | 3,303 pass, 5 skipped (need the local embedding model `INGATAN_TEST_MODEL_DIR`), 0 fail |
 | Lint and format (`ruff check`, `ruff format --check`) | clean (460 files formatted) |
 | Type check (`pyright`) | 0 errors, 0 warnings |
-| Evals (`python -m evals`) | 98 pass, 2 xfail, 1 skipped, 0 fail over 101 scenarios; 0 network attempts |
-| Evals with the local model (`--embeddings local`, 2026-12-06 baseline) | 77 pass, 2 xfail, 0 skipped, 0 fail over 79 scenarios; 0 network attempts |
+| Evals (`python -m evals`, 2026-12-21) | 98 pass, 2 xfail, 1 skipped, 0 fail over 101 scenarios; 0 network attempts |
+| Evals with the local model (`--embeddings local`, 2026-12-21) | 99 pass, 2 xfail, 0 skipped, 0 fail over 101 scenarios; 0 network attempts |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
@@ -1089,7 +1089,7 @@ The figures for each brief (tokens and budget) are in the *Briefs measured* tabl
 
 The optional fact extraction (`ingatan extract`) is **not measured yet**: `python -m evals.extraction` counts how much of what a model extracts is correct, how much is wrong, and how much is not on the list of answers (true or invented: the judge cannot tell), on 7 cases with a known answer, but it needs the model you configure under `[llm]`. Until there is a report in `evals/reports/latest-extraction.md`, this README states no figure for it.
 
-In the model run of 2026-12-06 (79 scenarios), every scenario passes in both modes except two marked *xfail* for model runs only. First, in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly. Second, `paraphrase-02-pengiriman-luar-kota`: query and fact share no word, the model scores the pair 0.815, below the `recall_floor` of 0.83, so the fact is not found; its sister `paraphrase-01-jam-tutup-operasional` scores 0.832, just over the floor, and is found. So with the model, one of the two `paraphrase` scenarios is found (the model limit recorded in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
+In the model run of 2026-12-21 (101 scenarios), every scenario passes in both modes except two marked *xfail* for model runs only. First, in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly. Second, `paraphrase-02-pengiriman-luar-kota`: query and fact share no word, the model scores the pair 0.815, below the `recall_floor` of 0.83, so the fact is not found; its sister `paraphrase-01-jam-tutup-operasional` scores 0.832, just over the floor, and is found. So with the model, one of the two `paraphrase` scenarios is found (the model limit recorded in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
 
 Memory of one stdio server process after 500 facts: on one Windows 11 laptop (Python 3.14.3, mcp 2.3.0): 79.5 MB without a model, 275.0 MB with the default local model loaded (peak 324.1 MB); on one Linux x86-64 container (Python 3.13.18, 2026-12-02): 75.7 MB without a model, 285.9 MB with it (peak 319.8 MB); and on a Linux x86-64 VM (Python 3.13.5, 2026-12-17, no model): 75.5 MB idle and 80.3 MB loaded/peak. The model is unloaded after five idle minutes.
 
@@ -1099,14 +1099,14 @@ Speed in `scripts/bench_scale.py` (a synthetic 60-word corpus, a hard case): on 
 
 ### Public benchmarks
 
-Run by us, once per configuration, on LongMemEval-S (470 answerable questions) and LoCoMo (1,536 answerable questions with evidence): the v0.5 word-index runs (`c43d090` / `fc5fec8`) and live `muse-ember-1.1` QA runs on the v0.5 contexts (`fc5fec8`) on 2026-12-17 (Linux, Python 3.13.5), and the local-model (`-e5`) and Claude QA runs on 2026-12-06 (Windows 11, Python 3.14.3). Retrieval measures whether the gold evidence sessions come back in the top 5, with no LLM; every conversation turn is stored as one fact. "With the model" uses the optional local embedding model.
+Run by us, once per configuration, on LongMemEval-S (470 answerable questions) and LoCoMo (1,536 answerable questions with evidence): the v0.5 word-index runs (`c43d090` / `fc5fec8`) and live `muse-ember-1.1` QA runs on the v0.5 contexts (`fc5fec8`) on 2026-12-17 (Linux, Python 3.13.5), the rerun local-model LoCoMo runs (`locomo-{turn,session}-e5`) on 2026-12-21 (`152c836`, Linux, Python 3.13.5), and `longmemeval-s-turn-e5` plus Claude QA runs on 2026-12-06 (Windows 11, Python 3.14.3). Retrieval measures whether the gold evidence sessions come back in the top 5, with no LLM; every conversation turn is stored as one fact. "With the model" uses the optional local embedding model.
 
 | Dataset | Retrieval | recall_any@5 | recall_all@5 |
 |---|---|---|---|
 | LongMemEval-S | without the model (default) | 0.964 | 0.834 |
 | LongMemEval-S | with the model | 0.981 | 0.874 |
 | LoCoMo | without the model (default) | 0.895 | 0.780 |
-| LoCoMo | with the model | 0.890 | 0.777 |
+| LoCoMo | with the model | 0.906 | 0.791 |
 
 Question answering: a model answers from the context that the retrieval without the model returned (v0.5 contexts at `fc5fec8` for `muse-ember-1.1`), and a judge grades it against the gold answer (`muse-ember-1.1` answerer effort low / judge effort medium; `claude-haiku-5-5` answerer / `claude-sonnet-5-5` judge, effort medium on the 2026-12-06 baseline). Accuracy = correct answers over all answerable questions; "oracle" gives the same answerer the perfect evidence sessions, which is the ceiling.
 
@@ -1121,7 +1121,7 @@ With no context at all, the answerer gets 0 of 329 answerable LoCoMo questions r
 
 ### Epistemic & agent-task benchmarks
 
-Two offline, zero-API-key suites run at commit `c43d090` (Linux, Python 3.13.5, 2026-12-17):
+Two offline, zero-API-key suites run at commit `152c836` (Linux, Python 3.13.5, 2026-12-21):
 
 - **`Ingatan-Epistemic-v1`** (`python -m benchmarks epistemic`, [`benchmarks/results/epistemic/ingatan-epistemic-v1.json`](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/results/epistemic/ingatan-epistemic-v1.json)): **60 / 60 PASS (100.0%)** across 6 axes (10 cases each: 5 ID + 5 EN), **0.0000 leak rate**, **0 forget byte leaks**, and **48.9% mean L0 token savings**.
 

@@ -21,7 +21,7 @@ this roadmap most:
 | Order | Item | Why here |
 |---|---|---|
 | 2 | [Deferred embedding](#2-deferred-embedding-on-write) | Built & measured on Linux x86-64 (`remember` -45.6% to -53.6% with `xenova/multilingual-e5-small`); opt-in |
-| 3 | [Shared model process](#1-shared-model-process) | Built & measured on Linux x86-64 (3 sessions -54.1%, 2.18x smaller RAM); remains opt-in unless default flips |
+| 3 | [Shared model process](#1-shared-model-process) | Built & measured on Linux x86-64 (3 sessions -53.9%, 2.17x smaller RAM); remains opt-in unless default flips |
 | 6 | [LLM fact extraction](#7-llm-fact-extraction-optional) | Built; the share of correct and invented facts still has to be measured with a real model |
 | 9 | [Static embedding model](#6-static-embedding-model) | Runtime-free `static_vec.py` engine built (`STATIC_PROFILE` uncalibrated); awaiting a calibrated multilingual table |
 
@@ -47,19 +47,18 @@ starts by itself (`ingatan embeddings serve` runs it by hand). It stays **opt-in
 (`default = false`) unless the maintainer decides to make `shared` the default for the local
 provider.
 
-**Measured (Linux x86-64, Python 3.13.5, `xenova/multilingual-e5-small`).**
-`scripts/measure_embed_ram.py --sessions 3`:
+**Measured (Linux x86-64, Python 3.13.5, commit `152c836`, `xenova/multilingual-e5-small`).**
+`scripts/measure_embed_ram.py --sessions 3` (matches [RAM.md](RAM.md) and [EMBEDDINGS.md](EMBEDDINGS.md)):
 
 | Mode | Session 1 | Session 2 | Session 3 | Shared proc | Total |
 |---|---:|---:|---:|---:|---:|
-| separate | 241.0 MB | 241.1 MB | 241.4 MB | — | **723.5 MB** |
-| `--shared` | 29.9 MB | 29.7 MB | 29.8 MB | 242.5 MB | **331.9 MB** |
+| separate | 242.9 MB | 242.9 MB | 242.9 MB | — | **728.7 MB** |
+| `--shared` | 31.0 MB | 30.8 MB | 31.0 MB | 243.3 MB | **336.1 MB** |
 
-Saving: **-391.6 MB (-54.1%, 2.18x smaller)**; each added session costs ~29.8 MB instead
-of ~241.2 MB.
+Saving: **-392.6 MB (-53.9%, 2.17x smaller)**; each added session costs ~30.9 MB instead
+of ~242.9 MB. (A prior `237262f` run on the same host measured `723.5 → 331.9 MB`, `-54.1%`.)
 
-**What is left.** Owner decision on whether `shared` becomes the default for `provider = "local"`,
-plus recording the same table in [RAM.md](RAM.md) from a canonical measurement run.
+**What is left.** Owner decision on whether `shared` becomes the default for `provider = "local"`.
 
 ## 2. Deferred embedding on write
 
@@ -68,7 +67,7 @@ plus recording the same table in [RAM.md](RAM.md) from a canonical measurement r
 a conflict found late is visible in `recall` and `ingatan conflicts`; both are covered by
 tests with a stand-in model.
 
-**Measured (Linux x86-64, Python 3.13.5, `xenova/multilingual-e5-small`, load avg 3.21).**
+**Measured (Linux x86-64, Python 3.13.5, commit `237262f`, `xenova/multilingual-e5-small`, load avg 3.21).**
 `scripts/bench_scale.py --embeddings local [--defer] 500 1000`:
 
 | Mode | 800 facts (`remember` / `recall` / `fill`) | 1,300 facts (`remember` / `recall` / `fill`) |
