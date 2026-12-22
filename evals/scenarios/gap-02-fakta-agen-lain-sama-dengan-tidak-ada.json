@@ -1,0 +1,48 @@
+{
+  "id": "gap-02-fakta-agen-lain-sama-dengan-tidak-ada",
+  "title": "Kata yang hanya ada di fakta pribadi agen lain dilaporkan seperti kata yang tidak ada",
+  "category": "leak-agent",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    },
+    "kasir": {
+      "business": "tokoku",
+      "agent": "kasir"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "rahasia",
+      "text": "Sandi brankas disimpan Budi.",
+      "keywords": [
+        "brankas"
+      ],
+      "tier": "agent",
+      "actor": "kasir"
+    },
+    {
+      "op": "recall",
+      "query": "brankas Budi",
+      "expect_none": true,
+      "expect_unmatched": [
+        "brankas",
+        "Budi"
+      ],
+      "actor": "asisten"
+    },
+    {
+      "op": "recall",
+      "query": "lemari Budi",
+      "expect_none": true,
+      "expect_unmatched": [
+        "lemari",
+        "Budi"
+      ],
+      "actor": "asisten"
+    }
+  ]
+}

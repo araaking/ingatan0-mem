@@ -1,0 +1,55 @@
+{
+  "id": "gap-01-kata-tanpa-fakta-disebut",
+  "title": "Kata yang tidak ada di fakta mana pun disebut, hasil bagus tidak diberi catatan",
+  "category": "usage",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "ongkir",
+      "text": "Ongkos kirim toko-a ditanggung pembeli.",
+      "keywords": [
+        "ongkir"
+      ],
+      "tier": "business",
+      "actor": "asisten"
+    },
+    {
+      "op": "recall",
+      "query": "ongkos kirim toko-a",
+      "expect_top5": [
+        "ongkir"
+      ],
+      "expect_unmatched": [],
+      "actor": "asisten"
+    },
+    {
+      "op": "recall",
+      "query": "biaya pengiriman asuransi",
+      "expect_top5": [
+        "ongkir"
+      ],
+      "expect_unmatched": [
+        "biaya",
+        "asuransi"
+      ],
+      "actor": "asisten"
+    },
+    {
+      "op": "recall",
+      "query": "jadwal cuti",
+      "expect_none": true,
+      "expect_unmatched": [
+        "jadwal",
+        "cuti"
+      ],
+      "actor": "asisten"
+    }
+  ]
+}

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from ingatan.db import is_server_session
 from ingatan.search.core import FactHit, NoteHit, RecallResult
+from ingatan.search.gaps import MissMemory
 
 __all__ = [
     "DEFAULT_LEDGER_TTL_SECONDS",
@@ -145,6 +146,8 @@ class RecallLedger:
         self._max = max_entries
         self._clock = clock or time.monotonic
         self._lock = threading.Lock()
+        # This session's weak searches, so a later save or find can offer their words.
+        self.misses = MissMemory(clock=self._clock)
         # fact_id -> (fingerprint_or_None, recorded_at_monotonic)
         self._entries: OrderedDict[str, tuple[str | None, float]] = OrderedDict()
 
