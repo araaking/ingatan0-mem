@@ -8,13 +8,14 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
 from ingatan import timeutil
+from ingatan.db import health, lock, scrub
 from ingatan.db._dates import extract_fact_dates
 from ingatan.errors import ConfigError, SchemaError
 
@@ -371,9 +372,10 @@ def _harden_db_files(path: Path) -> None:
 def _tune_connection(conn: sqlite3.Connection, *, read_write: bool) -> None:
     """Apply connection-local SQLite performance pragmas without touching the file header."""
     if read_write:
-        # WAL + NORMAL is safe against process crashes and preserves DB integrity;
-        # OS power loss may roll back the last uncheckpointed WAL commit. `forget`
-        # explicitly runs `PRAGMA wal_checkpoint(TRUNCATE)` for byte-level scrubbing.
+        # WAL + NORMAL is safe against process crashes and preserves DB integrity.
+        # A power cut or OS crash can roll back every commit since the last WAL sync
+        # (a checkpoint), not only the newest one. `forget` explicitly runs
+        # `PRAGMA wal_checkpoint(TRUNCATE)` for byte-level scrubbing.
         conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute(f"PRAGMA cache_size = {_CACHE_SIZE_KIB}")
     conn.execute("PRAGMA temp_store = MEMORY")
@@ -381,8 +383,76 @@ def _tune_connection(conn: sqlite3.Connection, *, read_write: bool) -> None:
         conn.execute(f"PRAGMA mmap_size = {_MMAP_SIZE_BYTES}")
 
 
+class _Connection(sqlite3.Connection):
+    """A connection that releases its hold on the store lock when closed."""
+
+    release: Callable[[], None] | None = None
+
+    def close(self) -> None:
+        super().close()
+        release, self.release = self.release, None
+        if release is not None:
+            release()
+
+
+def _snapshot(conn: sqlite3.Connection, target: Path, version: int) -> Path:
+    """Copy `conn` through the backup API before its schema is upgraded."""
+    folder = target.parent / "backups"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    snapshot = folder / f"pre-migrate-{target.stem}-v{version}.{os.getpid()}.db"
+    snapshot.unlink(missing_ok=True)
+    _ensure_private_file(snapshot)
+    try:
+        copy = sqlite3.connect(str(snapshot))
+        try:
+            conn.backup(copy)
+            copy.execute("PRAGMA journal_mode = DELETE")
+        finally:
+            copy.close()
+    except BaseException:
+        snapshot.unlink(missing_ok=True)
+        raise
+    return snapshot
+
+
+def _upgrade(conn: sqlite3.Connection, target: Path) -> None:
+    """`migrate` and the backfills, behind a snapshot when there is something to lose."""
+    current = _user_version(conn)
+    plan = load_migrations()
+    snapshot: Path | None = None
+    if plan and 0 < current < plan[-1].version:
+        try:
+            snapshot = _snapshot(conn, target, current)
+        except (OSError, sqlite3.Error) as exc:
+            if health.is_busy(exc) or health.is_damage(exc):
+                raise
+            raise SchemaError(
+                f"Could not copy {target.name} before upgrading it: {exc}. Nothing was changed."
+            ) from exc
+    try:
+        migrate(conn)
+        _fill_text_keys(conn)
+        _ensure_fact_dates(conn)
+    except Exception as exc:
+        if snapshot is None:
+            raise
+        if health.is_busy(exc):
+            snapshot.unlink(missing_ok=True)
+            raise
+        kept = snapshot.with_name(f"pre-migrate-{target.stem}-v{current}.db")
+        os.replace(snapshot, kept)
+        health.note(target, exc)
+        raise SchemaError(
+            f"Upgrading {target.name} from schema version {current} failed: {exc}. The copy "
+            f"taken before the upgrade is kept at {kept}."
+        ) from exc
+    if snapshot is not None:
+        # It holds every fact, including ones forgotten later: not kept.
+        snapshot.unlink(missing_ok=True)
+
+
 def connect(
-    path: str | Path, *, read_only: bool = False, borrowed: bool = False
+    path: str | Path, *, read_only: bool = False, borrowed: bool = False, track: bool = True
 ) -> sqlite3.Connection:
     """Open (and create) a database file, set the pragmas and run `migrate`.
 
@@ -395,16 +465,23 @@ def connect(
     stay at their existing version without running migrations or backfills, databases at
     `LATEST_VERSION` skip migration and still ensure global log seeding, and databases with
     `user_version > LATEST_VERSION` raise `SchemaError`.
+
+    With `track=True` the file is part of a store: the connection holds the data folder's
+    shared lock until closed, a database that went missing or empty raises
+    `StoreDamagedError` instead of being created anew, and damage is recorded.
+    `repair` passes False for the files it builds.
     """
     check_capabilities()
     target = Path(path)
+    if track:
+        health.check_not_lost(target)
     if read_only:
         if not target.is_file():
             raise ConfigError(
                 f"Database {target.name} does not exist yet. Run any `ingatan` command once "
                 "before starting in read-only mode."
             )
-        conn = sqlite3.connect(str(target), isolation_level=None, check_same_thread=False)
+        conn = _open(target, track=track)
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout = 10000")
@@ -422,15 +499,16 @@ def connect(
                     f"This database is at schema version {current}, but this Ingatan only knows "
                     f"version {LATEST_VERSION}. Upgrade Ingatan."
                 )
-        except BaseException:
+        except BaseException as exc:
             conn.close()
+            if track:
+                health.note(target, exc)
             raise
         return conn
     target.parent.mkdir(parents=True, exist_ok=True)
     with suppress(OSError):
         target.parent.chmod(0o700)
-    _ensure_private_file(target)
-    conn = sqlite3.connect(str(target), isolation_level=None, check_same_thread=False)
+    conn = _open(target, track=track, create=True)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 10000")
@@ -454,14 +532,35 @@ def connect(
             elif current == LATEST_VERSION and target.stem == "global":
                 _seed_global_log_ids(conn)
         else:
-            migrate(conn)
-            _fill_text_keys(conn)
-            _ensure_fact_dates(conn)
+            _upgrade(conn, target)
             if target.stem == "global":
                 _seed_global_log_ids(conn)
+            scrub.complete_pending(conn)
         _harden_db_files(target)
-    except BaseException:
+    except BaseException as exc:
         conn.close()
+        if track:
+            health.note(target, exc)
+        raise
+    if track:
+        health.mark_initialised(target)
+    return conn
+
+
+def _open(target: Path, *, track: bool, create: bool = False) -> sqlite3.Connection:
+    release = lock.hold_shared(target.parent) if track and target.parent.is_dir() else None
+    try:
+        if create:
+            _ensure_private_file(target)
+        conn = sqlite3.connect(
+            str(target), isolation_level=None, check_same_thread=False, factory=_Connection
+        )
+        conn.release = release
+    except BaseException as exc:
+        if release is not None:
+            release()
+        if track:
+            health.note(target, exc)
         raise
     return conn
 
