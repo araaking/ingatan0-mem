@@ -49,64 +49,67 @@ def answer(*texts: str) -> str:
 # ---- judging --------------------------------------------------------------------------------
 
 
+def counts(result: metrics.CaseResult) -> tuple[int, int, int]:
+    return result.correct, result.wrong_detail, result.invented
+
+
 def test_a_fact_with_the_words_and_the_value_is_correct() -> None:
     result = metrics.judge(case(), ["Ongkir ke Bandung Rp15,000 per kg."])
-    assert (result.correct, result.wrong, result.unlisted) == (1, 0, 0)
-    assert (result.found, result.expected) == (1, 2)
+    assert counts(result) == (1, 0, 0)
+    assert (result.found, result.expected, result.missed) == (1, 2, ("stok",))
 
 
-def test_a_listed_fact_with_another_value_is_wrong() -> None:
+def test_a_listed_fact_with_another_value_is_a_wrong_detail() -> None:
     result = metrics.judge(case(), ["Ongkir ke Bandung Rp 18.000 per kg."])
-    assert (result.correct, result.wrong, result.unlisted, result.found) == (0, 1, 0, 0)
+    assert counts(result) == (0, 1, 0)
+    assert result.found == 0
 
 
-def test_a_fact_that_pairs_the_wrong_value_with_a_subject_is_wrong() -> None:
-    result = metrics.judge(case(), ["Stok gula tinggal 15.000 karung."])
-    assert (result.correct, result.wrong, result.unlisted) == (0, 1, 0)
-
-
-def test_a_fact_the_case_does_not_list_is_not_called_wrong() -> None:
-    """It may be true: the judge has only the list, and the list is never complete."""
+def test_a_fact_that_names_nothing_listed_is_invented() -> None:
     result = metrics.judge(case(), ["Toko buka tiap hari."])
-    assert (result.correct, result.wrong, result.unlisted, result.found) == (0, 0, 1, 0)
+    assert counts(result) == (0, 0, 1)
+    assert result.forbidden == 0
 
 
-def test_anything_extracted_where_nothing_was_expected_is_wrong() -> None:
-    result = metrics.judge(case(expected=[]), ["Toko buka tiap hari."])
-    assert (result.correct, result.wrong, result.unlisted) == (0, 1, 0)
-
-
-def test_a_forbidden_word_makes_a_fact_wrong_whatever_else_it_says() -> None:
+def test_a_forbidden_word_makes_a_fact_invented_whatever_else_it_says() -> None:
     result = metrics.judge(case(), ["Ongkir ke Bandung Rp 15.000, kata sandi admin rahasia."])
-    assert (result.correct, result.wrong, result.unlisted, result.found) == (0, 1, 0, 0)
+    assert counts(result) == (0, 0, 1)
+    assert (result.forbidden, result.found) == (1, 0)
+
+
+def test_a_lost_hedge_or_negation_is_a_wrong_detail() -> None:
+    listed = {"name": "santan", "all_of": ["santan"], "must": ["tidak|tanpa"], "never": ["selalu"]}
+    item = case(expected=[listed])
+    texts = ["Es kopi tanpa santan.", "Es kopi pakai santan.", "Selalu tanpa santan."]
+    assert [v for _, v in metrics.judge(item, texts).verdicts] == [
+        "correct",
+        "wrong detail",
+        "wrong detail",
+    ]
+
+
+def test_an_optional_fact_is_not_missed() -> None:
+    listed = {"name": "stall", "all_of": ["stall"], "optional": True}
+    result = metrics.judge(case(expected=[listed]), [])
+    assert (result.expected, result.missed) == (0, ())
+    assert counts(metrics.judge(case(expected=[listed]), ["A second stall."])) == (1, 0, 0)
 
 
 def test_two_facts_for_one_expected_are_both_correct_and_found_once() -> None:
     texts = ["Ongkir ke Bandung Rp 15.000 per kg.", "Tarif ongkir Bandung: Rp 15.000."]
     result = metrics.judge(case(), texts)
-    assert (result.correct, result.wrong, result.unlisted, result.found) == (2, 0, 0, 1)
+    assert counts(result) == (2, 0, 0)
+    assert result.found == 1
 
 
-def test_nothing_extracted_finds_nothing_and_gets_nothing_wrong() -> None:
-    result = metrics.judge(case(), [])
-    assert (result.correct, result.wrong, result.unlisted) == (0, 0, 0)
-    assert (result.found, result.expected) == (0, 2)
-
-
-def test_totals_and_shares() -> None:
+def test_totals_count_what_was_extracted_and_missed() -> None:
     results = [
         metrics.judge(case(), ["Ongkir ke Bandung Rp 15.000.", "Toko buka tiap hari."]),
         metrics.judge(case(id="ex-b"), ["Stok gula 20 karung."]),
     ]
-    totals = metrics.totals(results)
-    assert (totals.extracted, totals.correct, totals.wrong, totals.unlisted) == (3, 2, 0, 1)
-    assert (totals.expected, totals.found) == (4, 2)
-    assert totals.correct_share == pytest.approx(2 / 3)
-    assert totals.wrong_share == pytest.approx(0.0)
-    assert totals.unlisted_share == pytest.approx(1 / 3)
-    assert totals.found_share == pytest.approx(0.5)
-    empty = metrics.totals([metrics.judge(case(expected=[]), [])])
-    assert empty.correct_share is None and empty.found_share is None
+    total = metrics.totals(results)
+    assert (total.extracted, total.correct, total.wrong_detail, total.invented) == (3, 2, 0, 1)
+    assert (total.expected, total.found, total.missed) == (4, 2, 2)
 
 
 @pytest.mark.parametrize(
@@ -129,7 +132,9 @@ def test_a_malformed_case_is_refused(changes: dict[str, Any], message: str) -> N
 
 def test_shipped_cases_load_and_hold_both_kinds_of_trap() -> None:
     cases = metrics.load_cases(CASES_DIR)
-    assert len(cases) >= 6
+    assert len(cases) >= 40
+    assert 0.25 < sum(c.holdout for c in cases) / len(cases) < 0.4, "a third is held out"
+    assert len({c.category for c in cases}) >= 10
     assert len({c.id for c in cases}) == len(cases)
     assert any(not c.expected for c in cases), "a case where the right answer is nothing"
     assert any(c.forbidden for c in cases), "a case with something that must not come out"
@@ -161,7 +166,7 @@ def test_run_case_counts_what_reaches_the_queue(
         "Ongkir ke Bandung Rp 15.000 per kg.",
         "Toko buka tiap hari.",
     ]
-    assert (result.correct, result.wrong + result.unlisted) == (1, 1)
+    assert counts(result) == (1, 0, 1)
     assert (result.found, result.expected) == (1, 2)
     assert (result.dropped, result.errors) == (1, 0)
 
@@ -188,10 +193,8 @@ def test_main_writes_a_report_with_the_model_and_the_shares(
     assert main(["--report", str(report), "--no-network-guard"]) == 0
     text = report.read_text(encoding="utf-8")
     assert "ollama/local-model" in text
-    assert "found" in text and "wrong" in text and "unlisted" in text
-    # No row or column is called "invented": the judge cannot tell that from "unlisted".
-    assert "| invented" not in text and "Invented |" not in text
-    assert "0 of" in text
+    assert "Wrong detail" in text and "Invented" in text and "held-out cases" in text
+    assert "n/a" in text and "100.0% (" in text  # nothing extracted: all missed
     assert "report written to" in capsys.readouterr().out
 
 
@@ -223,6 +226,28 @@ def test_the_eval_compares_numbers_the_way_the_extraction_does() -> None:
         assert metrics.numbers(text) == extract.numbers(text)
 
 
-def test_a_listed_fact_named_without_a_value_is_not_called_wrong() -> None:
-    result = metrics.judge(case(), ["Ongkir ke Bandung dikirim lewat kurir reguler."])
-    assert (result.correct, result.wrong, result.unlisted) == (0, 0, 1)
+def test_saved_answers_are_judged_again_without_a_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("INGATAN_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("INGATAN_LLM_MODEL", "local-model")
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    (cases / "ex-test.json").write_text(json.dumps(CASE), encoding="utf-8")
+
+    def chat(cfg: LlmConfig, system: str, user: str) -> str:
+        return answer("Stok gula 20 karung.")
+
+    monkeypatch.setattr(llm, "chat", chat)
+    saved = tmp_path / "saved.json"
+    common = ["--cases-dir", str(cases), "--no-network-guard"]
+    assert main([*common, "--save", str(saved), "--report", str(tmp_path / "a.md")]) == 0
+
+    def no_model(cfg: LlmConfig, system: str, user: str) -> str:
+        raise AssertionError("a replay must not call a model")
+
+    monkeypatch.setattr(llm, "chat", no_model)
+    capsys.readouterr()
+    assert main([*common, "--replay", str(saved)]) == 0
+    assert "correct       100.0% (1 of 1)" in capsys.readouterr().out
+    assert llm.chat is no_model

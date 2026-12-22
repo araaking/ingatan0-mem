@@ -1012,6 +1012,95 @@ class _FoldCluster:
     member_codes: list[dict[str, set[str]]]
 
 
+# A fold saves the summary and then supersedes each note, and a distillation saves the
+# procedure and then marks its receipts: separate writes, because `remember` must not run
+# inside a write transaction (it may embed). A process killed between them is finished by the
+# next cycle. A supersede that was logged once is never made again: the user may have undone it.
+_NEVER_SUPERSEDED = (
+    "NOT EXISTS (SELECT 1 FROM log WHERE op = 'supersede' AND fact_id = {old} "
+    "AND json_extract(change, '$.after.superseded_by') = {new})"
+)
+
+
+def _finish_folds(ctx: Context, now: str) -> None:
+    """Supersede the notes that an interrupted fold left open beside their summary."""
+    from ingatan.facts.change import supersede as _supersede
+
+    rows = ctx.business.execute(
+        "SELECT s.id AS summary, m.id AS member, m.tier AS tier, m.confidence AS confidence, "
+        "m.evidence AS evidence FROM "
+        f"(SELECT * FROM facts WHERE text LIKE '[____-__-__ | % notes)] %' AND {is_valid_sql()} "
+        f"AND {ctx.visible_sql(ctx.business)}) s "
+        "JOIN edges e ON e.src_id = s.id AND e.relation = 'derived_from' "
+        f"JOIN (SELECT * FROM facts WHERE {is_valid_sql()} AND {ctx.visible_sql(ctx.business)}) m "
+        "ON m.id = e.dst_id "
+        "WHERE instr(s.text, trim(m.text)) > 0 AND "
+        + _NEVER_SUPERSEDED.format(old="m.id", new="s.id"),
+        {"now": now, **ctx.params},
+    ).fetchall()
+    for row in rows:
+        if row["tier"] != "agent" and ctx.scope.require_approval:
+            continue
+        with contextlib.suppress(Exception):
+            with transaction(ctx.business):
+                ctx.business.execute(
+                    "UPDATE facts SET confidence = max(confidence, ?) WHERE id = ?",
+                    (row["confidence"], row["summary"]),
+                )
+                ctx.business.execute(
+                    "UPDATE facts SET evidence = ? WHERE id = ? AND evidence = 'unverified'",
+                    (row["evidence"], row["summary"]),
+                )
+            _supersede(ctx, str(row["member"]), str(row["summary"]))
+
+
+def _finish_distillations(ctx: Context, now: str) -> None:
+    """Mark the receipts that already have a procedure, and retire the one it replaces."""
+    from ingatan.facts.change import supersede as _supersede
+
+    procedures = (
+        "SELECT id, source FROM facts WHERE category = 'procedure' "
+        "AND json_extract(source, '$.kind') = 'rspm'"
+    )
+    with transaction(ctx.business):
+        done = ctx.business.execute(
+            "SELECT DISTINCT p.id AS fact, ep.id AS episode "
+            f"FROM ({procedures}) p, json_each(p.source, '$.episodes') item "
+            "JOIN episodes ep ON ep.id = item.value "
+            "WHERE ep.agent = ? AND ep.status = 'pending' "
+            "AND ep.actor_role IN ('tool', 'tool_error')",
+            (ctx.scope.agent,),
+        ).fetchall()
+        for row in done:
+            ctx.business.execute(
+                "UPDATE facts SET evidence = 'tool_verified' WHERE id = ?", (row["fact"],)
+            )
+            ctx.business.execute(
+                "UPDATE episodes SET status = 'processed', processed_at = ? WHERE id = ?",
+                (now, row["episode"]),
+            )
+    if ctx.scope.require_approval:
+        return
+    # A procedure whose receipts are all among those of a newer one was to be replaced by it.
+    open_ones = (
+        f"{procedures} AND {is_valid_sql()} AND {ctx.visible_sql(ctx.business)} ORDER BY seq"
+    )
+    found = [
+        (str(row["id"]), set(_source_episode_ids(json.loads(str(row["source"])))))
+        for row in ctx.business.execute(open_ones, {"now": now, **ctx.params}).fetchall()
+    ]
+    for index, (old, episodes) in enumerate(found):
+        for new, later in found[index + 1 :]:
+            never = ctx.business.execute(
+                "SELECT " + _NEVER_SUPERSEDED.format(old=":old", new=":new"),
+                {"old": old, "new": new},
+            ).fetchone()[0]
+            if episodes and episodes < later and never:
+                with contextlib.suppress(Exception):
+                    _supersede(ctx, old, new)
+                break
+
+
 def fold_day_notes(ctx: Context, date: str) -> int:
     """Losslessly fold same-day volatile episodic facts into topic-coherent summaries (G9).
 
@@ -1029,6 +1118,7 @@ def fold_day_notes(ctx: Context, date: str) -> int:
         return 0
     now = now_iso()
     try:
+        _finish_folds(ctx, now)
         rows = ctx.business.execute(
             "SELECT * FROM facts "
             f"WHERE substr(valid_from, 1, 10) = :date AND {is_valid_sql()} "
@@ -1290,6 +1380,7 @@ def distill_tool_failures(ctx: Context, *, limit: int = 200) -> int:
     if ctx.scope.read_only:
         return 0
     try:
+        _finish_distillations(ctx, now_iso())
         err_rows = ctx.business.execute(
             "SELECT id, agent, session, user_text, assistant_text, receipt, created_at "
             "FROM episodes "

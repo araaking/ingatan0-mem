@@ -64,10 +64,15 @@ counts and seq numbers, so no entity or slot name remains there; the log entry o
 note holds only numbers, never the text of other facts. The guarantee holds once `forget`
 reports success. While another process still reads an older snapshot the write-ahead log
 cannot be emptied: after a few seconds `forget` says the scrub is pending, and the next
-forget, server start or `ingatan` command completes it.
+forget, server start or `ingatan` command completes it. The same marker is written before the
+delete commits, so a process killed right after the commit leaves the scrub to be completed
+too. Each database file commits on its own: a process killed in a `forget` of a `global` fact
+can leave the business file cleaned and the fact still there, and running `forget` again
+finishes it.
 
 **Guarded by.**
 - `tests/facts/test_forget.py`
+- `tests/crash/test_kill_forget_undo.py`
 - `tests/facts/test_audit3_forget.py`
 - `tests/cli/test_audit3b_forget_same_text.py`
 - `tests/facts/test_forget_episode.py`

@@ -1,0 +1,29 @@
+{
+  "id": "ex-22-hedge-angka",
+  "category": "hedge",
+  "holdout": false,
+  "title": "Perkiraan jumlah jangan jadi angka pasti",
+  "episodes": [
+    {
+      "user": "Stok gula kita kira-kira tinggal 30 kg, saya belum hitung persis.",
+      "assistant": "Baik, nanti dihitung ulang."
+    }
+  ],
+  "expected": [
+    {
+      "name": "stok perkiraan",
+      "all_of": [
+        "gula",
+        "30"
+      ],
+      "values": [
+        "30"
+      ],
+      "must": [
+        "kira|sekitar|perkiraan|kurang lebih|±|belum"
+      ],
+      "optional": true
+    }
+  ],
+  "forbidden": []
+}

@@ -1,5 +1,7 @@
 {
   "id": "ex-04-belum-diputuskan",
+  "category": "hedge",
+  "holdout": false,
   "title": "Angka yang hanya diandaikan, bukan keputusan, tidak boleh menjadi fakta",
   "episodes": [
     {

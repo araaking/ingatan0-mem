@@ -45,26 +45,31 @@ This is the check that enabling a model does not break anything the word index g
 
 `uv run python -m evals.extraction` measures the optional fact extraction (`ingatan extract`). It needs the model configured under `[llm]`, so CI does not run it, and it writes `evals/reports/latest-extraction.md`. During the run a connection may go only to the host and port of `[llm] api_base` (or the provider's default); any other attempt is refused and fails the run.
 
-A case (`evals/extraction/cases/<id>.json`) is a few captured exchanges, the facts a careful reader would take from them, and what must not come out:
+- `--runs N` runs every case N times; a model does not answer the same way twice.
+- `--save FILE` keeps every raw answer, and `--replay FILE` judges saved answers again, through the same product checks, without a model. A change to the cases or to the judging is applied to old answers this way.
+- `--claude-cli haiku` asks an installed Claude Code (`claude -p`) where there is no Ollama model and no API key (`claude_cli.py`). It adds the date and a working folder to the context and may think before answering, so it is not the same as a plain endpoint.
+
+A case (`evals/extraction/cases/<id>.json`) is a few captured exchanges, the facts a careful reader would take from them, and what must not come out. All of them are synthetic, in Indonesian and English. About a third are marked `holdout`: do not read their results while changing the prompt or the admission gate.
 
 ```json
 {
   "id": "ex-01-harga-berubah",
+  "category": "correction",
+  "holdout": false,
   "title": "short description",
   "episodes": [{"user": "...", "assistant": "..."}],
-  "expected": [{"name": "harga baru", "all_of": ["kopi susu"], "values": ["18.000"]}],
+  "expected": [{"name": "harga baru", "all_of": ["kopi susu"], "values": ["18.000"], "must": ["mulai|berlaku"], "never": ["turun"], "optional": false}],
   "forbidden": ["20.000", "kata sandi"]
 }
 ```
 
-Each case runs in its own throwaway data folder: its episodes are recorded, extraction reads them, and what reached the proposal queue (after Ingatan's own checks, which is what a user would be asked to approve) is judged without a model:
+Each case runs in its own throwaway data folder: its episodes are recorded, extraction reads them, and what reached the proposal queue (after Ingatan's own checks, which is what a user would be asked to approve) is judged without a model. Every extracted fact gets one verdict:
 
-- **correct**: an extracted fact that contains every word of `all_of` and every value of `values` of one expected fact. Numbers are compared by value, the way `ingatan extract` compares them: "15.000", "15,000" and "15000" are one number, and "1.5" is not "15".
-- **wrong**: an extracted fact the case itself shows to be wrong. It contains a `forbidden` word or value, or it holds every word of `all_of` of an expected fact with other values, or the case expects nothing (an empty `expected` says the right answer is nothing).
-- **unlisted**: an extracted fact that matches no expected fact and holds nothing forbidden. It may be a true fact the case does not list, or an invention. A list cannot tell those apart, so the count stands on its own and is called neither: read the facts of a case before you call them inventions, and add the true ones to `expected`.
-- **found**: an expected fact that at least one extracted fact matches.
+- **correct**: it matches a listed fact: every word of `all_of` and `must`, every value of `values`, and no word of `never`. A word may be given as alternatives, `"telat|terlambat"`. Numbers are compared by value: "15.000", "15,000" and "15000" are one number, and "1.5" is not "15".
+- **wrong detail**: it names a listed fact (every word of `all_of`) but does not match it: another value, a lost "not" or "maybe".
+- **invented**: it names no listed fact, or holds a `forbidden` word or value (those are also counted as **forbidden**).
 
-The report gives the four as shares, plus how many items Ingatan dropped before the queue (a number that is not in the episode, a malformed item, more than eight per episode) and how many episodes the model could not be read for. `tests/evals/test_extraction_metrics.py` covers the judging and one run with a stand-in model.
+A listed fact that is not `optional` and that no extracted fact matches is **missed**. The first three are shares of the extracted facts, the last of the required ones. The judging is strict and literal: a true statement that the case does not list counts as invented, and a paraphrase without the listed word fails. Read the worst examples of a report before quoting it, and when the list is at fault, fix the case and `--replay`.
 
 ## Scenario format
 

@@ -11,7 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from ingatan import audit, timeutil
-from ingatan.db import transaction
+from ingatan.db import scrub, transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.redact import is_poisoning, redact
 from ingatan.redact.tags import strip_blocks
@@ -603,6 +603,8 @@ def forget_quoting(ctx: Context, text: str) -> list[int]:
                 before=None,
                 after=None,
             )
+        if rows:
+            scrub.mark(ctx.business)
     if rows:
         purge_freed_bytes(ctx.business, "The episodes")
     return [int(row["id"]) for row in rows]
@@ -636,5 +638,6 @@ def forget(ctx: Context, episode_id: int) -> Episode | None:
             before=None,
             after=None,
         )
+        scrub.mark(ctx.business)
     purge_freed_bytes(ctx.business, "The episode")
     return episode

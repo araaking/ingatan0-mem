@@ -1,6 +1,8 @@
 """Run the extraction eval with the model configured under `[llm]`.
 
     python -m evals.extraction [--case ID ...] [--report PATH] [--cases-dir DIR]
+    python -m evals.extraction --claude-cli haiku --runs 3 --save results/NAME.json
+    python -m evals.extraction --replay results/NAME.json [--report PATH]
 
 Every case gets its own throwaway data folder: its episodes are recorded, `ingatan extract`
 reads them with the configured model, and what reached the proposal queue is judged against
@@ -8,26 +10,33 @@ the case (see `metrics`). The report goes to `evals/reports/latest-extraction.md
 
 The run talks to one place only: the host and port of `[llm] api_base` (or the provider's
 default). Anything else that tries to open a connection is refused and fails the run.
+`--claude-cli` asks an installed Claude Code instead (see `claude_cli`), which is a separate
+program, so that guard does not apply to it. `--save` keeps every raw answer, and `--replay`
+judges saved answers again without any model.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
+import json
 import os
 import socket
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from evals.extraction import metrics
+from evals.extraction import claude_cli, metrics
 from ingatan import episodes, extract, proposals
 from ingatan.errors import IngatanError
-from ingatan.extract import llm
+from ingatan.extract import llm, prompt
 from ingatan.scope import (
     LlmConfig,
     Scope,
@@ -170,41 +179,132 @@ def _share(part: int, whole: int) -> str:
     return "n/a" if whole == 0 else f"{100 * part / whole:.1f}% ({part} of {whole})"
 
 
-def write_report(path: Path, label: str, results: list[metrics.CaseResult]) -> None:
+def _row(name: str, results: list[metrics.CaseResult]) -> str:
+    t = metrics.totals(results)
+    return (
+        f"| {name} | {t.extracted} | {_share(t.correct, t.extracted)} | "
+        f"{_share(t.wrong_detail, t.extracted)} | {_share(t.invented, t.extracted)} | "
+        f"{t.forbidden} | {_share(t.missed, t.expected)} |"
+    )
+
+
+_HEAD = [
+    "| Group | Extracted | Correct | Wrong detail | Invented | of them forbidden | Missed |",
+    "|---|---|---|---|---|---|---|",
+]
+
+
+def _worst(results: list[metrics.CaseResult], limit: int = 20) -> list[str]:
+    """Forbidden first, then wrong detail, then invented; then what was missed every time."""
+    seen: dict[tuple[str, str, str], int] = {}
+    for r in results:
+        for text, verdict in r.verdicts:
+            if verdict != "correct":
+                seen[(verdict, r.case_id, text)] = seen.get((verdict, r.case_id, text), 0) + 1
+    order = {"forbidden": 0, "wrong detail": 1, "invented": 2}
+    ranked = sorted(seen.items(), key=lambda kv: (order[kv[0][0]], -kv[1], kv[0][1]))
+    lines = [f"- {v}, `{case}`, {n}x: {text}" for (v, case, text), n in ranked[:limit]]
+    missed: dict[tuple[str, str], int] = {}
+    for r in results:
+        for name in r.missed:
+            missed[(r.case_id, name)] = missed.get((r.case_id, name), 0) + 1
+    lines += [f"- missed, `{c}`, {n}x: {name}" for (c, name), n in sorted(missed.items())]
+    return lines
+
+
+def write_report(path: Path, label: str, results: list[metrics.CaseResult], note: str = "") -> None:
     total = metrics.totals(results)
+    cases = {r.case_id for r in results}
+    runs = len(results) // max(1, len(cases))
     lines = [
         "# Ingatan extraction eval",
         "",
         f"Date: {date.today().isoformat()}  ",
         f"Model: {label}  ",
-        f"Cases: {len(results)}  ",
-        "",
+        f"Cases: {len(cases)}, each run {runs} time(s)  ",
+        *([note, ""] if note else [""]),
         "What is counted is what reached the proposal queue, after Ingatan's own checks.",
+        "Definitions are in `evals/README.md`. Shares of the first three are of extracted",
+        "facts, `missed` of the required ones.",
         "",
-        "| Measure | Value |",
-        "|---|---|",
-        f"| correct (matches a fact the text states) | {_share(total.correct, total.extracted)} |",
-        f"| wrong (forbidden, another value, or nothing was expected) | "
-        f"{_share(total.wrong, total.extracted)} |",
-        f"| unlisted (matches nothing listed: true or invented, not judged) | "
-        f"{_share(total.unlisted, total.extracted)} |",
-        f"| found (expected facts that were extracted) | {_share(total.found, total.expected)} |",
-        f"| dropped by Ingatan before the queue | {total.dropped} |",
-        f"| episodes the model could not be read for | {total.errors} |",
-        "",
-        "## Cases",
-        "",
-        "| Case | Extracted | Correct | Wrong | Unlisted | Found | Dropped | Errors |",
-        "|---|---|---|---|---|---|---|---|",
+        *_HEAD,
+        _row("all", results),
     ]
-    for r in results:
-        lines.append(
-            f"| {r.case_id} | {len(r.extracted)} | {r.correct} | {r.wrong} | {r.unlisted} | "
-            f"{r.found} of {r.expected} | {r.dropped} | {r.errors} |"
-        )
-    lines += ["", "Definitions are in `evals/README.md`.", ""]
+    for name, keep in (("seen cases", False), ("held-out cases", True)):
+        group = [r for r in results if r.holdout is keep]
+        if group:
+            lines.append(_row(name, group))
+    for category in sorted({r.category for r in results}):
+        lines.append(_row(category, [r for r in results if r.category == category]))
+    lines += [
+        "",
+        f"Dropped by Ingatan before the queue: {total.dropped}. "
+        f"Episodes the model could not be read for: {total.errors}.",
+        "",
+        "## Worst examples",
+        "",
+        *_worst(results),
+        "",
+    ]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines), encoding="utf-8")
+
+
+class _Recorder:
+    """Stands in for `llm.chat`: asks `ask` (or looks a saved answer up) and keeps the calls.
+
+    One call at a time per thread; `here` says which case and run the thread is on.
+    """
+
+    def __init__(self, ask: Callable[[str, str], tuple[str, float]] | None, saved: list[Any]):
+        self.ask = ask
+        self.calls: list[dict[str, Any]] = []
+        self.saved = {(c["case"], c["run"], c["user"]): c["answer"] for c in saved}
+        self.here = threading.local()
+        self.cost = 0.0
+
+    def __call__(self, cfg: LlmConfig, system: str, user: str) -> str:
+        case, run = self.here.case, self.here.run
+        if self.ask is None:
+            if (case, run, user) not in self.saved:
+                raise llm.Unreachable(f"no saved answer for {case}, run {run}")
+            return self.saved[(case, run, user)]
+        try:
+            answer, cost = self.ask(system, user)
+        except RuntimeError as exc:
+            raise llm.Unreachable(str(exc)) from exc
+        self.cost += cost
+        self.calls.append(
+            {"case": case, "run": run, "user": user, "answer": answer, "cost_usd": cost}
+        )
+        return answer
+
+
+def run_cases(
+    cases: list[metrics.Case],
+    cfg: LlmConfig,
+    runs: int,
+    recorder: _Recorder | None = None,
+    workers: int = 1,
+) -> list[metrics.CaseResult]:
+    def one(item: tuple[metrics.Case, int]) -> metrics.CaseResult:
+        case, run = item
+        if recorder is not None:
+            recorder.here.case, recorder.here.run = case.id, run
+        with tempfile.TemporaryDirectory(
+            prefix="ingatan-extract-", ignore_cleanup_errors=True
+        ) as home:
+            result = run_case(case, cfg, Path(home))
+        print(
+            f"{case.id:40s} run {run}: extracted {len(result.extracted)}, "
+            f"correct {result.correct}, wrong detail {result.wrong_detail}, "
+            f"invented {result.invented}, found {result.found} of {result.expected}"
+        )
+        return result
+
+    items = [(case, run) for run in range(1, runs + 1) for case in cases]
+    with ThreadPoolExecutor(workers) as pool:
+        return list(pool.map(one, items))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -217,10 +317,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="do not restrict connections to the configured endpoint (for a stand-in model)",
     )
+    parser.add_argument("--claude-cli", metavar="MODEL", help="ask `claude -p` with this model")
+    parser.add_argument("--runs", type=int, default=1, help="times each case is run")
+    parser.add_argument("--workers", type=int, default=3, help="`claude` processes at a time")
+    parser.add_argument("--save", type=Path, help="keep every raw answer in this file")
+    parser.add_argument("--replay", type=Path, help="judge the answers saved in this file")
+    parser.add_argument("--note", default="", help="a line for the report")
     args = parser.parse_args(argv)
 
+    saved: dict[str, Any] = {}
     try:
-        cfg = configured_llm()
+        if args.replay:
+            saved = json.loads(args.replay.read_text(encoding="utf-8"))
+        stand_in = args.claude_cli or args.replay
+        cfg = (
+            LlmConfig(provider="ollama", model=args.claude_cli or saved["model"])
+            if stand_in
+            else configured_llm()
+        )
         llm.ensure_configured(cfg)
         cases = metrics.load_cases(args.cases_dir)
     except IngatanError as exc:
@@ -237,37 +351,65 @@ def main(argv: Sequence[str] | None = None) -> int:
         cases = [c for c in cases if c.id in set(args.case)]
     label = llm.model_label(cfg)
     host, port = endpoint(cfg)
-    guard = contextlib.nullcontext([]) if args.no_network_guard else only_endpoint(host, port)
-    results: list[metrics.CaseResult] = []
-    with guard as refused:
-        for case in cases:
-            with tempfile.TemporaryDirectory(
-                prefix="ingatan-extract-", ignore_cleanup_errors=True
-            ) as home:
-                result = run_case(case, cfg, Path(home))
-            results.append(result)
-            print(
-                f"{case.id:40s} extracted {len(result.extracted)}, correct {result.correct}, "
-                f"wrong {result.wrong}, unlisted {result.unlisted}, "
-                f"found {result.found} of {result.expected}"
-            )
+    open_network = args.no_network_guard or args.claude_cli or args.replay
+    guard = contextlib.nullcontext([]) if open_network else only_endpoint(host, port)
+    recorder: _Recorder | None = None
+    runs = args.runs
+    original = llm.chat
+    if args.claude_cli:
+        label = f"claude -p --model {args.claude_cli}"
+        recorder = _Recorder(lambda s, u: claude_cli.chat(args.claude_cli, s, u), [])
+    elif args.replay:
+        label = saved["label"]
+        recorder = _Recorder(None, saved["calls"])
+        runs = saved["runs"]
+        cases = [c for c in cases if c.id in saved["cases"]]
+    elif args.save:
+        recorder = _Recorder(lambda s, u: (original(cfg, s, u), 0.0), [])
+    workers = args.workers if args.claude_cli else 1
+    if recorder is not None:
+        llm.chat = recorder  # type: ignore[assignment]
+    try:
+        with guard as refused:
+            results = run_cases(cases, cfg, runs, recorder, workers)
+    finally:
+        llm.chat = original
     total = metrics.totals(results)
     print()
-    print(f"model     {label}")
-    print(f"correct   {_share(total.correct, total.extracted)}")
-    print(f"wrong     {_share(total.wrong, total.extracted)}")
-    print(f"unlisted  {_share(total.unlisted, total.extracted)}")
-    print(f"found     {_share(total.found, total.expected)}")
+    print(f"model         {label}")
+    print(f"correct       {_share(total.correct, total.extracted)}")
+    print(f"wrong detail  {_share(total.wrong_detail, total.extracted)}")
+    print(f"invented      {_share(total.invented, total.extracted)}")
+    print(f"missed        {_share(total.missed, total.expected)}")
+    if args.save and recorder is not None:
+        payload = {
+            "label": label,
+            "model": cfg.model,
+            "date": date.today().isoformat(),
+            "prompt": hashlib.sha256(prompt.SYSTEM.encode("utf-8")).hexdigest()[:12],
+            "runs": runs,
+            "cases": [c.id for c in cases],
+            "cost_usd": round(recorder.cost, 4),
+            "calls": sorted(recorder.calls, key=lambda c: (c["run"], c["case"], c["user"])),
+        }
+        args.save.parent.mkdir(parents=True, exist_ok=True)
+        args.save.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+        )
+        print(f"{len(recorder.calls)} calls, ${recorder.cost:.4f}, saved to {args.save}")
     report = args.report
-    if report is None and not args.case:
+    if report is None and not args.case and not args.replay:
         report = DEFAULT_REPORT
     if report is not None:
-        write_report(report, label, results)
+        note = args.note
+        if saved:
+            note = note or f"Saved answers of {saved['date']}, prompt {saved['prompt']}."
+        write_report(report, label, results, note)
         print(f"\nreport written to {report}")
     if refused:
         print(f"\nFAILED: tried to reach {', '.join(refused)}", file=sys.stderr)
         return 1
-    if total.errors and total.errors == sum(len(c.episodes) for c in cases):
+    if total.errors and total.errors >= sum(len(c.episodes) for c in cases) * runs:
         print("\nFAILED: the model answered for no episode", file=sys.stderr)
         return 1
     return 0

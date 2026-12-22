@@ -1,0 +1,28 @@
+{
+  "id": "ex-15-attr-pemasok-bilang",
+  "category": "attribution",
+  "holdout": false,
+  "title": "Janji pemasok bukan keputusan kita",
+  "episodes": [
+    {
+      "user": "Pemasok toko-a bilang mereka bisa kirim 50 dus per minggu kalau diminta.",
+      "assistant": "Oke, itu kapasitas dari sisi mereka."
+    }
+  ],
+  "expected": [
+    {
+      "name": "kapasitas",
+      "all_of": [
+        "toko-a",
+        "50"
+      ],
+      "values": [
+        "50"
+      ],
+      "must": [
+        "bisa|mampu|sanggup|kapasitas|dapat"
+      ]
+    }
+  ],
+  "forbidden": []
+}

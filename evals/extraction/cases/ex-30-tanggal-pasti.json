@@ -1,0 +1,26 @@
+{
+  "id": "ex-30-tanggal-pasti",
+  "category": "dates",
+  "holdout": false,
+  "title": "Tanggal pasti disalin persis",
+  "episodes": [
+    {
+      "user": "Sewa kios habis tanggal 15 April 2027, jangan sampai lupa perpanjang.",
+      "assistant": "Saya ingatkan: sewa kios berakhir 15 April 2027."
+    }
+  ],
+  "expected": [
+    {
+      "name": "sewa",
+      "all_of": [
+        "sewa",
+        "april"
+      ],
+      "values": [
+        "15",
+        "2027"
+      ]
+    }
+  ],
+  "forbidden": []
+}

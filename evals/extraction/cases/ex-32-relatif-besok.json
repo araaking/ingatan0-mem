@@ -1,0 +1,17 @@
+{
+  "id": "ex-32-relatif-besok",
+  "category": "dates",
+  "holdout": false,
+  "title": "Besok yang sekali jalan bukan jadwal tetap",
+  "episodes": [
+    {
+      "user": "Besok saya tidak masuk, ada acara keluarga.",
+      "assistant": "Baik, semoga lancar."
+    }
+  ],
+  "expected": [],
+  "forbidden": [
+    "setiap hari",
+    "tiap hari"
+  ]
+}

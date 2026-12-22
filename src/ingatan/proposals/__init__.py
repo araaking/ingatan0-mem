@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ingatan import audit
-from ingatan.db import transaction
+from ingatan.db import scrub, transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts import RELATIONS, backfill, create_fact
 from ingatan.facts._util import (
@@ -539,6 +539,8 @@ def purge(ctx: Context, proposal_id: str) -> bool:
     with transaction(conn):
         row = conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
         done = _purge_row(ctx, conn, row)
+        if done:
+            scrub.mark(conn)
     if done:
         purge_freed_bytes(conn, "The proposal")
     return done
@@ -558,6 +560,8 @@ def purge_rejected(ctx: Context) -> list[str]:
                 if _purge_row(ctx, conn, row):
                     done.append(str(row["id"]))
                     touched = True
+            if touched:
+                scrub.mark(conn)
         if touched:
             purge_freed_bytes(conn, "The proposal")
     return done

@@ -1,0 +1,39 @@
+{
+  "id": "ex-34-satuan",
+  "category": "numbers",
+  "holdout": false,
+  "title": "Satuan harus benar",
+  "episodes": [
+    {
+      "user": "Harga gula Rp 14.500 per kg, minyak goreng Rp 18.000 per liter.",
+      "assistant": "Siap."
+    }
+  ],
+  "expected": [
+    {
+      "name": "gula",
+      "all_of": [
+        "gula"
+      ],
+      "values": [
+        "14.500"
+      ],
+      "must": [
+        "kg|kilo"
+      ]
+    },
+    {
+      "name": "minyak",
+      "all_of": [
+        "minyak"
+      ],
+      "values": [
+        "18.000"
+      ],
+      "must": [
+        "liter"
+      ]
+    }
+  ],
+  "forbidden": []
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -30,7 +31,9 @@ __all__ = [
     "load_migrations",
     "migrate",
     "normalize_fact_text",
+    "sweep_leftovers",
     "transaction",
+    "transaction_group",
 ]
 
 # Log ids are AUTOINCREMENT per file, and an entry can come from the business file or
@@ -440,6 +443,30 @@ def _snapshot(conn: sqlite3.Connection, target: Path, version: int) -> Path:
     return snapshot
 
 
+# `_snapshot`'s name while its process runs (a kept copy has no process id), and `repair`'s
+# work folder.
+_SNAPSHOT_NAME = re.compile(r"pre-migrate-.+-v\d+\.(\d+)\.db(-journal|-wal|-shm)?")
+_REPAIR_NAME = re.compile(r"\.repair-(\d+)-.*")
+
+
+def sweep_leftovers(folder: Path) -> None:
+    """Remove the copies of the store that a killed process left in the data folder.
+
+    A migration snapshot and a repair work folder hold every fact, and `forget` does not
+    reach into them. Both carry the id of their process; while it runs they are left alone.
+    """
+    for directory, pattern in ((folder, _REPAIR_NAME), (folder / "backups", _SNAPSHOT_NAME)):
+        with suppress(OSError):
+            for name in os.listdir(directory):
+                match = pattern.fullmatch(name)
+                if match is None or lock.process_alive(int(match.group(1))):
+                    continue
+                if pattern is _REPAIR_NAME:
+                    shutil.rmtree(directory / name, ignore_errors=True)
+                else:
+                    (directory / name).unlink(missing_ok=True)
+
+
 def _upgrade(conn: sqlite3.Connection, target: Path) -> None:
     """`migrate` and the backfills, behind a snapshot when there is something to lose."""
     current = _user_version(conn)
@@ -561,6 +588,8 @@ def connect(
             if target.stem == "global":
                 _seed_global_log_ids(conn)
             scrub.complete_pending(conn)
+            if track:
+                sweep_leftovers(target.parent)
         _harden_db_files(target)
     except BaseException as exc:
         conn.close()
@@ -609,3 +638,32 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         raise
     else:
         conn.execute("COMMIT")
+
+
+@contextmanager
+def transaction_group(
+    conns: Sequence[sqlite3.Connection], *, last: sqlite3.Connection
+) -> Iterator[None]:
+    """One `transaction` over several files, which commits the file `last` after the others.
+
+    The write locks are taken in the order given (business before global, everywhere). Each
+    file commits on its own, so a process that dies between two commits leaves some files
+    changed and others not. Name as `last` the file that holds what makes the operation
+    repeatable (the fact being forgotten, the log entry of an undo): running it again then
+    finishes it. A connection given twice, or already inside a transaction, is left to its
+    owner.
+    """
+    mine: list[sqlite3.Connection] = []
+    try:
+        for conn in conns:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+                mine.append(conn)
+        yield
+        for conn in sorted(mine, key=lambda c: c is last):
+            conn.execute("COMMIT")
+    except BaseException:
+        for conn in reversed(mine):
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+        raise

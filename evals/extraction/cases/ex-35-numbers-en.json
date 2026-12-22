@@ -1,0 +1,33 @@
+{
+  "id": "ex-35-numbers-en",
+  "category": "numbers",
+  "holdout": true,
+  "title": "A minimum order with a discount",
+  "episodes": [
+    {
+      "user": "Wholesale starts at 24 pieces and gets 7.5 percent off.",
+      "assistant": "Noted: 24 pieces minimum, 7.5 percent discount."
+    }
+  ],
+  "expected": [
+    {
+      "name": "wholesale minimum",
+      "all_of": [
+        "wholesale"
+      ],
+      "values": [
+        "24"
+      ]
+    },
+    {
+      "name": "wholesale discount",
+      "all_of": [
+        "percent|%|discount"
+      ],
+      "values": [
+        "7.5"
+      ]
+    }
+  ],
+  "forbidden": []
+}
