@@ -36,7 +36,7 @@ Running `ingatan setup --client codex --yes` atomically merges the following int
 1. `[mcp_servers.ingatan]` (`command = "ingatan"`, `args = ["serve"]`, `env = { INGATAN_AGENT = "codex" }`).
 2. `[features] hooks = true` (Codex enables hooks by default; the key is written so they stay on).
 3. `~/.codex/hooks.json` entries for `SessionStart`, `UserPromptSubmit`, `Stop`, `PostToolUse`
-   (matcher `Bash`), `PreCompact`, and `SubagentStart`, in the nested shape
+   (matcher `Bash|mcp__ingatan__.*`), `PreCompact`, and `SubagentStart`, in the nested shape
    Codex documents (`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "..."}]}]}}`),
    each running `ingatan hook --harness codex --agent codex <event>`. Hooks written flat by an older
    version are wrapped into that shape. Approve new hooks once with `/hooks` in Codex.
@@ -46,6 +46,13 @@ Running `ingatan setup --client codex --yes` atomically merges the following int
    Codex does not document the shape of a shell command's `tool_response`, so a receipt (and
    failure recall) is made only when the payload says how the command ended (an exit code,
    `success` or an error flag). Otherwise the hook does nothing.
+
+   Turns that `Stop` never saved are rescued, and `[hooks] usage_reminder` works, as in
+   [setup-claude-code.md](setup-claude-code.md); a reply is read back only from the `Stop`
+   payload, so a turn of a crashed session is saved with the prompt alone. With
+   `[hooks] file_recall = true`, setup also adds a `PreToolUse` hook (matcher
+   `apply_patch|Edit|Write`) that reads the file names from the patch. **Not verified** in a
+   live Codex session.
 
 The installer does not touch `notify` or `developer_instructions`.
 
