@@ -17,6 +17,7 @@ from ingatan.facts._util import (
     clean_text,
     fact_dict,
     is_closed,
+    loads_list,
     mark_derived_sources_changed,
     now_iso,
     reload_open,
@@ -31,6 +32,7 @@ from ingatan.facts.create import (
     withdrawn_detail,
 )
 from ingatan.facts.links import pin_cap_message, pinned_in_tier
+from ingatan.filerefs import make_stamp, same_project
 from ingatan.scope import Context, find_fact
 from ingatan.search import embed as embed_store
 from ingatan.search.trust import snapshot_and_apply_trust
@@ -560,6 +562,16 @@ def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = Fals
         confirm_now = now_iso()
         new_sources_changed = old_sources_changed if settle_only else None
         trust_before: dict[str, Any] | None = None
+        old_stamp = row["file_stamps"] if "file_stamps" in row_keys else None
+        new_stamp = old_stamp
+        root = ctx.scope.project_dir
+        if not settle_only and "file_stamps" in row_keys and root:
+            # "Still true" is said about the files as they are now. A stamp taken in another
+            # project is left for a session there.
+            if old_stamp is None or same_project(root, old_stamp):
+                new_stamp = make_stamp(root, str(row["text"]), loads_list(row["entities"]))
+            if new_stamp != old_stamp:
+                conn.execute("UPDATE facts SET file_stamps = ? WHERE id = ?", (new_stamp, fact_id))
         if settle_only:
             new_mark = row["pending_proposal"]
         else:
@@ -614,6 +626,9 @@ def confirm(ctx: Context, fact_id: str, reason: str, *, settle_only: bool = Fals
             after_confirm["last_accessed_at"] = confirm_now
         if not settle_only and trust_before is not None:
             before_confirm["agent_trust"] = trust_before
+        if new_stamp != old_stamp:
+            before_confirm["file_stamps"] = old_stamp
+            after_confirm["file_stamps"] = new_stamp
         if old_sources_changed is not None:
             before_confirm["sources_changed_at"] = old_sources_changed
             after_confirm["sources_changed_at"] = new_sources_changed

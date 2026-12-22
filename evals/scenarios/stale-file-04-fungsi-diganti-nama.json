@@ -1,0 +1,67 @@
+{
+  "id": "stale-file-04-fungsi-diganti-nama",
+  "title": "A function named by the fact is renamed, then the fact is superseded",
+  "category": "stale-files",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "proyekku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "write_file",
+      "path": "app/config.py",
+      "content": "MAX_RETRIES = 3\nTIMEOUT_SECONDS = 30\n\ndef send_report():\n    return MAX_RETRIES\n"
+    },
+    {
+      "op": "remember",
+      "key": "old",
+      "text": "The report is sent by send_report in app/config.py.",
+      "keywords": [
+        "project file"
+      ],
+      "entities": []
+    },
+    {
+      "op": "write_file",
+      "path": "app/config.py",
+      "content": "MAX_RETRIES = 3\nTIMEOUT_SECONDS = 30\n\ndef deliver_report():\n    return MAX_RETRIES\n"
+    },
+    {
+      "op": "recall",
+      "query": "report is sent by",
+      "expect_top5": [
+        "old"
+      ],
+      "expect_status": {
+        "old": "check first"
+      }
+    },
+    {
+      "op": "remember",
+      "key": "new",
+      "text": "The report is sent by deliver_report in app/config.py.",
+      "keywords": [
+        "project file"
+      ],
+      "entities": []
+    },
+    {
+      "op": "supersede",
+      "old": "old",
+      "new": "new"
+    },
+    {
+      "op": "recall",
+      "query": "report is sent by",
+      "expect_top5": [
+        "new"
+      ],
+      "expect_status": {
+        "new": "valid"
+      }
+    }
+  ]
+}

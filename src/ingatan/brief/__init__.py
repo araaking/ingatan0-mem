@@ -14,7 +14,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
-from ingatan import episodes, proposals, timeutil
+from ingatan import episodes, filerefs, proposals, timeutil
 from ingatan.brief.actr import select_by_actr
 from ingatan.scope import DEFAULT_EPISODE_SHARE, Context
 from ingatan.search import CONFIDENCE_CHECK_FIRST, is_valid_sql, open_conflict_ids
@@ -77,6 +77,8 @@ class _Item:
     suffix: str = ""
     created_at: str = ""
     last_used: str = ""
+    # The fact's file stamp, until the files it names have been looked at (`_check_files`).
+    stamp: str = ""
 
     def clipped(self, cap: int) -> _Item:
         """This item with its text cut to make the line at most `cap` characters (best
@@ -144,7 +146,39 @@ def _item(row: sqlite3.Row, tags: list[str]) -> _Item:
         suffix=suffix,
         created_at=str(row["valid_from"]),
         last_used=str(row["last_used"]) if row["last_used"] else "",
+        stamp=str(row["file_stamps"]) if "file_stamps" in keys and row["file_stamps"] else "",
     )
+
+
+def _check_files(
+    ctx: Context,
+    text: str,
+    check: list[_Item],
+    sections: list[list[_Item]],
+    cache: filerefs.Cache,
+) -> bool:
+    """Look at the files named by the facts `text` shows, and only those.
+
+    A fact a file puts in doubt moves to `check` with the reason. True when one did, so
+    the brief has to be laid out again; no fact is looked at twice.
+    """
+    found: list[_Item] = []
+    for items in (check, *sections):
+        for i in range(len(items) - 1, -1, -1):
+            item = items[i]
+            if not item.stamp or item.prefix not in text:
+                continue
+            reason = filerefs.stale_reason(ctx.scope.project_dir, item.stamp, cache)
+            if not reason:
+                items[i] = replace(item, stamp="")
+                continue
+            tags = f"{item.suffix[2:-1]}; {reason}" if item.suffix else reason
+            suffix = f" ({tags})"
+            line = item.prefix + item.body + suffix
+            found.append(replace(item, stamp="", suffix=suffix, line=line))
+            del items[i]
+    check[:0] = reversed(found)
+    return bool(found)
 
 
 def _facts(
@@ -621,15 +655,21 @@ def subagent_slice(ctx: Context, max_chars: int) -> str:
     """
     check, tiers, _ = _facts(ctx)
     items = [i for i in (*check, *(i for t in tiers.values() for i in t)) if i.rank[0] or i.rank[3]]
-    items.sort(key=lambda i: i.rank, reverse=True)
-    lines = [_SUBAGENT_HEAD]
-    used = len(_SUBAGENT_HEAD)
-    for item in items:
-        line = item.clipped(SUBAGENT_LINE_CHARS).line[:SUBAGENT_LINE_CHARS]
-        if used + 1 + len(line) <= max_chars:
-            lines.append(line)
-            used += 1 + len(line)
-    return "\n".join(lines) if len(lines) > 1 else ""
+    files: filerefs.Cache = {}
+    while True:
+        items.sort(key=lambda i: i.rank, reverse=True)
+        lines = [_SUBAGENT_HEAD]
+        used = len(_SUBAGENT_HEAD)
+        for item in items:
+            line = item.clipped(SUBAGENT_LINE_CHARS).line[:SUBAGENT_LINE_CHARS]
+            if used + 1 + len(line) <= max_chars:
+                lines.append(line)
+                used += 1 + len(line)
+        text = "\n".join(lines) if len(lines) > 1 else ""
+        doubted: list[_Item] = []
+        if not _check_files(ctx, text, doubted, [items], files):
+            return text
+        items += doubted
 
 
 def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = None) -> str:
@@ -656,11 +696,15 @@ def build(ctx: Context, *, offer_episodes: bool = True, budget: int | None = Non
     # G12: stable profile — top stable rules rendered *after* `_DATA_WARNING` and budgeted.
     profile, profile_ids = _profile_items(ctx)
     check, tiers, omitted_pins = _facts(ctx, exclude_ids=profile_ids)
-    text = _core(header, check, 0, tiers, omitted_pins, profile)
-    if len(text) > limit:
-        text = _fit_core(
-            header, check, tiers, limit, omitted_pins, profile, actr_alpha=ctx.scope.actr_alpha
-        )
+    files: filerefs.Cache = {}
+    while True:
+        text = _core(header, check, 0, tiers, omitted_pins, profile)
+        if len(text) > limit:
+            text = _fit_core(
+                header, check, tiers, limit, omitted_pins, profile, actr_alpha=ctx.scope.actr_alpha
+            )
+        if not _check_files(ctx, text, check, [profile, *tiers.values()], files):
+            break
 
     if offer_episodes:
         found = _peek_episodes(ctx, episodes.MAX_OFFER)

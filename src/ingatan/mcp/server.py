@@ -803,6 +803,7 @@ def build_multi_server(
     episodes: EpisodesConfig | None = None,
     record_misses: bool = False,
     llm: LlmConfig | None = None,
+    project_dir: str = "",
 ) -> tuple[MCPServer, dict[str, Context]]:
     """Build one MCP server serving an allowlist of businesses (no cross-business search)."""
     resolved_embeddings = embeddings if embeddings is not None else EmbeddingConfig()
@@ -842,6 +843,7 @@ def build_multi_server(
                     episodes=resolved_episodes,
                     record_misses=record_misses,
                     llm=resolved_llm,
+                    project_dir=project_dir,
                 )
                 ctx = opened[name] = _open_with_retry(scope)
                 if not read_only and embed_store.is_enabled(scope.embeddings):
@@ -972,6 +974,7 @@ def run(*, read_only: bool = False) -> None:
             episodes=template.episodes,
             record_misses=template.record_misses,
             llm=template.llm,
+            project_dir=template.project_dir,
         )
         try:
             if effective_read_only:

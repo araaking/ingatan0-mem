@@ -109,7 +109,8 @@ def test_db_path(tmp_path: Path) -> None:
 def test_scope_from_config_file(tmp_path: Path) -> None:
     (tmp_path / ".ingatan.toml").write_text(TOML, encoding="utf-8")
     scope = resolve_scope(tmp_path, env={"INGATAN_HOME": str(tmp_path / "h")})
-    assert scope == Scope("tokoku", "claude-code", tmp_path / "h", 750)
+    project = str(tmp_path.resolve())  # the folder that holds `.ingatan.toml`
+    assert scope == Scope("tokoku", "claude-code", tmp_path / "h", 750, project_dir=project)
 
 
 def test_config_file_is_found_in_a_parent_folder(tmp_path: Path) -> None:

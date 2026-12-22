@@ -97,12 +97,18 @@ def _replaces_note(hit: search.FactHit) -> str:
     return f" (current version of {hit.replaces})" if hit.replaces else ""
 
 
+def _changed_note(hit: search.FactHit) -> str:
+    """What changed under a fact: its source facts, or a project file it names."""
+    note = " (a fact this was derived from changed)" if hit.sources_changed else ""
+    return f"{note} ({_flat(hit.file_note)})" if hit.file_note else note
+
+
 def _format_hit_full(hit: search.FactHit, *, remote: bool) -> str:
     role_tag = f" | {hit.category}" if hit.category != "fact" else ""
     pin_tag = " | pinned" if hit.pinned else ""
     slot_tag = f" | slot: {hit.slot}" if hit.slot else ""
     derived_note = f" | inferred from {', '.join(hit.derived_from)}" if hit.derived_from else ""
-    changed_note = " (a fact this was derived from changed)" if hit.sources_changed else ""
+    changed_note = _changed_note(hit)
     if hit.event_dates and any(d[:10] != hit.date for d in hit.event_dates):
         date_meta = f"event_date: {', '.join(hit.event_dates)} | recorded: {hit.date}"
     else:
@@ -117,7 +123,7 @@ def _format_hit_full(hit: search.FactHit, *, remote: bool) -> str:
 def _format_hit_compact(hit: search.FactHit) -> str:
     role_tag = f" | {hit.category}" if hit.category != "fact" else ""
     pin_tag = " | pinned" if hit.pinned else ""
-    changed_note = " (a fact this was derived from changed)" if hit.sources_changed else ""
+    changed_note = _changed_note(hit)
     event_tag = (
         f" | event_date: {hit.event_dates[0]}"
         if hit.event_dates and any(d[:10] != hit.date for d in hit.event_dates)
@@ -140,7 +146,7 @@ def _hit_chronological_key(hit: search.FactHit) -> tuple[str, str, str]:
 def _format_hit_abstract(hit: search.FactHit) -> str:
     role_tag = f" | {hit.category}" if hit.category != "fact" else ""
     pin_tag = " | pinned" if hit.pinned else ""
-    changed_note = " (a fact this was derived from changed)" if hit.sources_changed else ""
+    changed_note = _changed_note(hit)
     full_flat = _flat(hit.text)
     body = _flat(hit.abstract) or full_flat[:140]
     ellipsis = "… [L0]" if len(full_flat) > len(body) else ""

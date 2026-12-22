@@ -17,6 +17,7 @@ _REF_RE = re.compile(r"`((?:tests|evals)/[A-Za-z0-9_./-]+\.(?:py|json)(?:::[A-Za
 LAYER_RANK: dict[str, int] = {
     "errors": 0,
     "timeutil": 0,
+    "filerefs": 0,
     "db": 1,
     "redact": 2,
     "scope": 3,
