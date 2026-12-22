@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import threading
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -41,6 +42,7 @@ _WHITESPACE = re.compile(r"\s+")
 _TRAILING_CHARS = ".!?,;: "
 _CACHE_SIZE_KIB = -16384  # 16 MiB per-connection page cache
 _MMAP_SIZE_BYTES = 67_108_864  # 64 MiB read mmap cap (optional per platform)
+_CREATE_LOCK = threading.Lock()  # see `_ensure_private_file`
 
 
 @dataclass(frozen=True)
@@ -343,10 +345,19 @@ def _harden_file(path: Path) -> None:
 
 
 def _ensure_private_file(path: Path) -> None:
-    """Create `path` with mode 0600 if missing, and ensure 0600 on existing files (POSIX)."""
+    """Create `path` with mode 0600 if missing, and ensure 0600 on existing files (POSIX).
+
+    An existing file is never opened here. On POSIX, closing any descriptor of a file drops
+    every `fcntl` lock this process holds on it, SQLite's included: a second `connect` would
+    release the lock of the first one, the next short-lived process (a hook) would take itself
+    for the last user and delete the `-wal`, and this process would go on writing to a deleted
+    file. `O_EXCL` means a descriptor exists only for a file this call created, and the module
+    lock keeps another thread from connecting to that file before the descriptor is closed.
+    """
     if os.name != "nt":
-        with suppress(OSError):
-            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        with _CREATE_LOCK, suppress(OSError):
+            # `O_EXCL` does not follow a symlink, so resolve one first (a linked data folder).
+            fd = os.open(os.path.realpath(path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
             os.close(fd)
     _harden_file(path)
 

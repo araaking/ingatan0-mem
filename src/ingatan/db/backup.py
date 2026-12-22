@@ -67,17 +67,21 @@ def _private_db_files(path: Path) -> None:
 
 
 def _precreate_private(path: Path, *, exclusive: bool) -> None:
-    """Create `path` with mode 0600 before SQLite writes to it, avoiding a 0644 window."""
+    """Create `path` with mode 0600 before SQLite writes to it, avoiding a 0644 window.
+
+    A file that is already there is left unopened: closing a descriptor of a live database
+    would drop this process's SQLite locks on it (see `ingatan.db._ensure_private_file`).
+    """
     if os.name == "nt":
         if exclusive and path.exists():
             raise ValidationError(f"{path} already exists.")
         return
-    flags = os.O_CREAT | os.O_RDWR | (os.O_EXCL if exclusive else 0)
+    target = path if exclusive else os.path.realpath(path)
     try:
-        fd = os.open(path, flags, 0o600)
+        os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
     except FileExistsError as exc:
-        raise ValidationError(f"{path} already exists.") from exc
-    os.close(fd)
+        if exclusive:
+            raise ValidationError(f"{path} already exists.") from exc
     _private_file(path)
 
 
