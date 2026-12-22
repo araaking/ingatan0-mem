@@ -25,7 +25,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from ingatan import brief, episodes, facts, search
-from ingatan.errors import ConfigError, IngatanError
+from ingatan.db import health
+from ingatan.errors import ConfigError, IngatanError, StoreDamagedError
 from ingatan.facts import backfill
 from ingatan.mcp import formatters, schemas
 from ingatan.mcp.formatters import (
@@ -97,12 +98,14 @@ from ingatan.mcp.schemas import (
 from ingatan.scope import (
     DEFAULT_EPISODE_SHARE,
     DEFAULT_MAX_PINNED,
+    GLOBAL_NAME,
     ConsolidateConfig,
     Context,
     EmbeddingConfig,
     EpisodesConfig,
     LlmConfig,
     Scope,
+    db_path,
     open_context,
     open_context_with_retry,
     resolve_allowed_businesses,
@@ -118,7 +121,13 @@ from ingatan.search import (
 from ingatan.search import embed as embed_store
 from ingatan.search.local import limit_math_threads
 
-__all__ = ["background_fill", "build_multi_server", "build_server", "run"]
+__all__ = [
+    "background_fill",
+    "build_multi_server",
+    "build_server",
+    "damaged_context",
+    "run",
+]
 
 # Backward-compatible re-exports of moved schema & formatter helpers.
 HISTORY_CHANGE_CHARS = formatters.HISTORY_CHANGE_CHARS
@@ -169,7 +178,16 @@ def _scrub_home(message: str, home: Any) -> str:
     return message
 
 
-def _error(exc: BaseException, home: Any = None, *, remote: bool = False) -> ToolError:
+def _error(
+    exc: BaseException,
+    home: Any = None,
+    *,
+    remote: bool = False,
+    damaged_file: str | None = None,
+) -> ToolError:
+    if isinstance(exc, StoreDamagedError):
+        print(f"ingatan: {exc.message}", file=sys.stderr)
+        return ToolError(health.agent_message(exc.file, lost=exc.lost))
     if isinstance(exc, IngatanError):
         remote_msg = getattr(exc, "remote_message", None)
         if remote and isinstance(remote_msg, str) and remote_msg:
@@ -187,6 +205,9 @@ def _error(exc: BaseException, home: Any = None, *, remote: bool = False) -> Too
         if home is not None:
             message = _scrub_home(message, home)
         return ToolError(message)
+    if isinstance(exc, sqlite3.Error) and health.is_damage(exc):
+        print(f"ingatan: database error: {exc}", file=sys.stderr)
+        return ToolError(health.agent_message(damaged_file))
     if isinstance(exc, sqlite3.Error):
         # SQLite's own text names tables and constraints; only the operator needs it.
         print(f"ingatan: database error: {exc}", file=sys.stderr)
@@ -196,6 +217,28 @@ def _error(exc: BaseException, home: Any = None, *, remote: bool = False) -> Too
         return ToolError("The memory database could not complete the request.")
     print(f"ingatan: unexpected tool error: {type(exc).__name__}: {exc}", file=sys.stderr)
     return ToolError("An internal error occurred while handling the request.")
+
+
+def _note_failure(scope: Scope, exc: BaseException) -> str | None:
+    """Record which of the two files of `scope` a damage error came from."""
+    paths = [db_path(scope.home, name) for name in (scope.business, GLOBAL_NAME)]
+    return health.note_failure(paths, exc)
+
+
+def damaged_context(scope: Scope) -> Context:
+    """A stand-in for a store that cannot be opened: `build_server(..., damaged=True)` opens
+    the real files into it at the first call that can."""
+    return Context(
+        scope,
+        sqlite3.connect(":memory:", check_same_thread=False),
+        sqlite3.connect(":memory:", check_same_thread=False),
+    )
+
+
+def _reopen(ctx: Context) -> None:
+    live = _open_with_retry(ctx.scope)  # raises while the store is still damaged
+    ctx.close()
+    ctx.business, ctx.glob = live.business, live.glob
 
 
 async def _run_ctx(
@@ -211,7 +254,10 @@ async def _run_ctx(
         async with gate:
             return await asyncio.to_thread(_call)
     except Exception as exc:
-        raise _error(exc, ctx.scope.home, remote=remote) from exc
+        damaged_file = None
+        if health.is_damage(exc):
+            damaged_file = await asyncio.to_thread(_note_failure, ctx.scope, exc)
+        raise _error(exc, ctx.scope.home, remote=remote, damaged_file=damaged_file) from exc
 
 
 # ---- shared tool bodies: one implementation per tool, run in either server ----------
@@ -652,8 +698,13 @@ def build_server(
     *,
     remote: bool = False,
     ledger_provider: Callable[[], RecallLedger] | None = None,
+    damaged: bool = False,
 ) -> MCPServer:
-    """Build the server for an open context. Eight tools by default, three in read-only mode."""
+    """Build the server for an open context. Eight tools by default, three in read-only mode.
+
+    With `damaged=True`, `ctx` is a `damaged_context`: each call tries to open the store and
+    answers with what is wrong until that works, for instance after `ingatan repair`.
+    """
     server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS)
     gate = asyncio.Lock()
     own_ledger = RecallLedger()
@@ -662,8 +713,16 @@ def build_server(
     def get_ledger(_target: str | None) -> RecallLedger:
         return ledger_provider() if ledger_provider is not None else own_ledger
 
+    pending = [damaged]
+
+    def call(fn: Callable[[Context], str]) -> str:
+        if pending[0]:
+            _reopen(ctx)
+            pending[0] = False
+        return fn(ctx)
+
     async def invoke(_business: str | None, fn: Callable[[Context], str]) -> str:
-        return await _run_ctx(ctx, gate, lambda: fn(ctx), remote=remote)
+        return await _run_ctx(ctx, gate, lambda: call(fn), remote=remote)
 
     specs = _collect_tool_specs(
         feedback_enabled=ctx.scope.feedback_enabled,
@@ -755,7 +814,11 @@ def build_multi_server(
             async with gate:
                 return await asyncio.to_thread(_call)
         except Exception as exc:
-            raise _error(exc, home) from exc
+            damaged_file = None
+            failed = opened.get((business or "").strip())
+            if failed is not None and health.is_damage(exc):
+                damaged_file = await asyncio.to_thread(_note_failure, failed.scope, exc)
+            raise _error(exc, home, damaged_file=damaged_file) from exc
 
     server = MCPServer(
         SERVER_NAME,
@@ -875,16 +938,26 @@ def run(*, read_only: bool = False) -> None:
         scope = resolve_scope(report_project_choice=False)
         if read_only and not scope.read_only:
             scope = replace(scope, read_only=True)
-        ctx = _open_with_retry(scope)
-    except IngatanError as exc:
-        print(f"ingatan: {exc.message}", file=sys.stderr)
+        damaged = False
+        try:
+            ctx = _open_with_retry(scope)
+        except (IngatanError, sqlite3.DatabaseError) as exc:
+            if not health.is_damage(exc):
+                raise
+            # Stay up: a server that exits only shows as "failed" in the client, and the
+            # user never learns that their memory needs repair.
+            print(f"ingatan: {exc}", file=sys.stderr)
+            ctx, damaged = damaged_context(scope), True
+    except (IngatanError, sqlite3.Error) as exc:
+        message = exc.message if isinstance(exc, IngatanError) else f"database error: {exc}"
+        print(f"ingatan: {message}", file=sys.stderr)
         raise SystemExit(1) from exc
     try:
         if ctx.scope.read_only:
-            build_server(ctx).run("stdio")
+            build_server(ctx, damaged=damaged).run("stdio")
         else:
-            with background_fill([ctx.scope]):
-                build_server(ctx).run("stdio")
+            with background_fill([] if damaged else [ctx.scope]):
+                build_server(ctx, damaged=damaged).run("stdio")
     except KeyboardInterrupt:
         pass
     finally:

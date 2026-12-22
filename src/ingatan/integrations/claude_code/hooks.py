@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ingatan import episodes, timeutil
+from ingatan.db import health
 from ingatan.episodes.directives import detect_directive
 from ingatan.errors import ConfigError, SchemaError
 from ingatan.integrations._deadline import hook_deadline, resolve_deadline_ms
@@ -404,6 +405,8 @@ def _session_start(
 
     norm = normalize_hook_payload(payload, harness)
     offer = norm.source not in NO_OFFER_SOURCES
+    if damage := health.notice(scope.home, [scope.business, "global"]):
+        return format_hook_output(harness, "session-start", damage)
     ctx = open_context(scope, borrowed=True)
     try:
         # Build once, with the largest budget whose brief fits the cap inside the wrapper:
