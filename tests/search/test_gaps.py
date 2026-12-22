@@ -9,7 +9,7 @@ import pytest
 
 from ingatan import facts, search
 from ingatan.scope import Context, Scope, open_context
-from ingatan.search import MissMemory, core
+from ingatan.search import MissMemory
 
 
 def _open(home: Path, agent: str) -> Context:
@@ -106,19 +106,3 @@ def test_redacted_words_are_not_kept() -> None:
     secret = "sk-" + "a1B2c3D4" * 6
     memory.note(f"kunci {secret} toko", [secret, "kunci"])
     assert memory.offer("toko", []) == ["kunci"]
-
-
-def test_a_result_found_by_meaning_is_not_called_weak(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With semantic search on, a hit may answer the query without sharing a word with it."""
-    with open_context(Scope(business="tokoku", agent="asisten", home=tmp_path)) as ctx:
-        facts.remember(ctx, "Ongkos kirim toko-a ditanggung pembeli.", kind="stable")
-        query = "ongkos asuransi garansi"
-        assert search.recall(ctx, query, gap_words=True).unmatched == ("asuransi", "garansi")
-        monkeypatch.setattr(core.embed, "is_enabled", lambda _cfg: True)
-        monkeypatch.setattr(core.embed, "embed_text", lambda *_a, **_k: None)
-        found = search.recall(ctx, query, gap_words=True)
-        assert found.facts and found.unmatched == ()
-        nothing = search.recall(ctx, "asuransi garansi", gap_words=True)
-        assert not nothing.facts and nothing.unmatched == ("asuransi", "garansi")

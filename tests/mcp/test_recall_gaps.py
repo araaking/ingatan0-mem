@@ -68,3 +68,15 @@ def test_the_offered_words_make_the_first_wording_succeed_and_undo_takes_them_ba
 def test_another_connection_is_offered_nothing(ctx: Context) -> None:
     _exec_recall(ctx, "biaya pengiriman", ledger=RecallLedger())
     assert "earlier search" not in _remember(ctx, RecallLedger(), ["ongkir"])
+
+
+def test_a_weak_result_is_not_called_missing(ctx: Context) -> None:
+    """With results on the page (semantic search may have found the answer by meaning), the
+    line asks to check them; only an empty recall may say that nothing is stored."""
+    ledger = RecallLedger()
+    _remember(ctx, ledger, ["ongkir"])
+    weak = _exec_recall(ctx, "ongkos asuransi garansi", ledger=ledger)
+    assert "No fact you can see has: asuransi, garansi. Check that these results" in weak
+    assert "not stored" not in weak
+    empty = _exec_recall(ctx, "asuransi garansi", ledger=ledger)
+    assert "treat it as not stored" in empty

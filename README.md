@@ -58,7 +58,7 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 | *MemPalace*\* | Raw mode | *96.6%* (`all@5` 85.7%) | — | Self-published orientation figure\* |
 | *agentmemory*\* | BM25 only | *96.2%* (`all@5` 84.7%) | — | Self-published orientation figure\* |
 
-<sub>*Orientation only (not rerun by us; read from the Uteke comparison tables — harnesses, units, and settings may differ). Offline suites (zero API keys): <b><code>Ingatan-Epistemic-v1</code> 60/60 (100%, 0 leaks, 48.9% L0 token savings)</b> · <b><code>evals.tasks</code> v2 20/20 (100%)</b> · <b>bilingual offline evals: 101 scenarios (98 pass, 2 xfail, 1 skipped, 0 fail)</b>, <code>recall@5</code> <b>98.1%</b>, <code>hit@1</code> <b>92.5%</b>, <code>stale</code> <b>0.0%</b>, <code>leak</code> <b>0.0%</b>, <code>p50</code> <b>3.0 ms</b>.</sub>
+<sub>*Orientation only (not rerun by us; read from the Uteke comparison tables — harnesses, units, and settings may differ). Offline suites (zero API keys): <b><code>Ingatan-Epistemic-v1</code> 60/60 (100%, 0 leaks, 48.9% L0 token savings)</b> · <b><code>evals.tasks</code> v2 20/20 (100%)</b> · <b>bilingual offline evals: 109 scenarios (106 pass, 2 xfail, 1 skipped, 0 fail)</b>, <code>recall@5</code> <b>98.4%</b>, <code>hit@1</code> <b>92.7%</b>, <code>stale</code> <b>0.0%</b>, <code>leak</code> <b>0.0%</b>, <code>p50</code> <b>3.1 ms</b>.</sub>
 
 ## Architecture · Arsitektur
 
@@ -255,6 +255,8 @@ token_budget = 1000
 # directives = false        # jangan simpan prompt "ingat bahwa ..." sebagai fakta (bawaan: nyala; .ingatan.toml proyek boleh mematikannya)
 # subagent_brief = false    # jangan beri subagent baru ringkasan aturan (bawaan: nyala)
 # failure_recall = false    # jangan cari fakta terkait saat satu perintah gagal berulang (bawaan: nyala)
+# file_recall = true        # tunjukkan fakta yang menyebut berkas yang akan diedit (bawaan: mati; jalankan lagi `ingatan hooks install`)
+# usage_reminder = true     # ingatkan sesi yang lama tidak memakai memori (bawaan: mati; idem)
 
 # Pencarian semantik opsional (bawaan: mati). Lihat docs/EMBEDDINGS.md.
 # [embeddings]
@@ -298,6 +300,7 @@ Bisnis atau agent yang dipilih `.ingatan.toml` proyek baru dipakai setelah dikon
 | `INGATAN_INJECT_RECALL` | Menimpa `[hooks].inject_recall` (`1`/`0`) |
 | `INGATAN_HOOK_DIRECTIVES` | Menimpa `[hooks].directives` (`1`/`0`; bawaan nyala): prompt yang berupa instruksi ingatan eksplisit ("ingat bahwa ...", "mulai sekarang ...", "remember: ...") disimpan hook sebagai fakta business, atau usulan bila `require_approval` aktif, dan bisa dibatalkan dengan `ingatan undo` |
 | `INGATAN_SUBAGENT_BRIEF`, `INGATAN_FAILURE_RECALL` | Menimpa `[hooks].subagent_brief` dan `[hooks].failure_recall` (`1`/`0`; bawaan nyala) |
+| `INGATAN_FILE_RECALL`, `INGATAN_USAGE_REMINDER` | Menimpa `[hooks].file_recall` dan `[hooks].usage_reminder` (`1`/`0`; bawaan mati) |
 | `INGATAN_EMBED_PROVIDER` | Menimpa `[embeddings].provider` (`none`, `local`, `static`, `ollama`, `openai`, `gemini`; bawaan `none`) |
 | `INGATAN_STATIC_TABLE` | Path absolut tabel vektor statis `ISTV` v1 (hanya config home/env; `STATIC_PROFILE` belum terkalibrasi) |
 | `INGATAN_RERANKER`, `INGATAN_RERANKER_MODEL`, `INGATAN_RERANKER_MODEL_DIR`, `INGATAN_RERANKER_MULTILINGUAL`, `INGATAN_RERANKER_TIMEOUT_MS` | Pengaturan cross-encoder reranker opsional (hanya config home/env; bawaan mati, gagal-terbuka) |
@@ -352,7 +355,7 @@ ingatan proposals reject p_0123456789ab --business tokoku
 
 ### Status fakta
 
-- **check first**: fakta `volatile` yang sudah lewat tanggal tinjaunya, fakta yang sedang ditunggu proposal penggantinya, fakta turunan (`derived_from`) yang salah satu sumbernya diganti/ditarik/dilupakan (`sources_changed_at`), atau fakta dengan skor umpan balik `<= -1,5` (dua rating `misleading` yang diberikan berdekatan menandai fakta sekitar 12 hari sampai meluruh; satu rating tidak pernah). Brief menaruhnya di bagian tersendiri dan meminta agen tidak bertindak sebelum memeriksa. `confirm` atau `supersede` menghapus tanda ini.
+- **check first**: fakta `volatile` yang sudah lewat tanggal tinjaunya, fakta yang menyebut berkas proyek yang sudah dihapus atau tidak lagi memuat nama dan nilai di fakta itu (alasannya ikut ditampilkan; berkas yang sekadar berubah tidak menandai apa pun), fakta yang sedang ditunggu proposal penggantinya, fakta turunan (`derived_from`) yang salah satu sumbernya diganti/ditarik/dilupakan (`sources_changed_at`), atau fakta dengan skor umpan balik `<= -1,5` (dua rating `misleading` yang diberikan berdekatan menandai fakta sekitar 12 hari sampai meluruh; satu rating tidak pernah). Brief menaruhnya di bagian tersendiri dan meminta agen tidak bertindak sebelum memeriksa. `confirm` atau `supersede` menghapus tanda ini.
 - **possible conflict**: saat `remember` menemukan fakta serupa — atau fakta aktif lain di tier yang sama dengan kunci `slot` yang sama (`same slot`, tanpa menutup otomatis) — pasangan itu dicatat sebagai konflik terbuka. Kedua fakta membawa tanda ini sampai agen menyelesaikannya dengan `supersede`, atau dengan `confirm` yang menyebut id fakta satunya di alasan (atau lewat `ingatan conflicts review` / `ingatan conflicts prune` di CLI). `ingatan slots` mendaftar `slot` yang memiliki lebih dari satu fakta aktif. Pencocokan memadukan aturan leksikal (dengan pelindung ID sumber eksternal dan snapshot berkala beda tanggal) dan kemiripan semantik opsional, namun tetap bisa menandai pasangan yang sebenarnya sejalan. Fakta tanpa `entities` juga diperiksa: kalimat yang hampir sama dengan angka yang berubah ditandai, sedangkan dua subjek pada kalimat yang sama ("paket A" dan "paket B") dan dua pernyataan tanpa angka tidak. Teks yang sama yang disimpan lagi dengan daftar `entities` lain tetap fakta terpisah, tetapi keduanya ditandai.
 
 `ingatan conflicts` melaporkan dari log audit berapa kandidat konflik yang diselesaikan.
@@ -453,20 +456,20 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 
 ### Angka terukur
 
-Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-21, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (dijalankan 2026-12-21, model lokal pada 101 skenario), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sumber: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (dijalankan 2026-12-22, tanpa LLM, tanpa jaringan) dan [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (dijalankan 2026-12-22, model lokal pada 109 skenario), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md), dan [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-Eval terkini berisi 101 skenario dwibahasa Indonesia & Inggris (94 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan; dua skenario `paraphrase` ditandai *xfail* tanpa model embedding karena memang tidak berbagi kata atau akar kata; dengan model, satu dari keduanya ditemukan dan satu tidak (lihat di bawah). Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
+Eval terkini berisi 109 skenario dwibahasa Indonesia & Inggris (102 berbasis pola + 7 skenario insiden teranonimisasi). Satu di antaranya butuh model embedding dan dilewati pada run bawaan; dua skenario `paraphrase` ditandai *xfail* tanpa model embedding karena memang tidak berbagi kata atau akar kata; dengan model, satu dari keduanya ditemukan dan satu tidak (lihat di bawah). Angka ini adalah **baseline regresi**, dan kontribusi skenario insiden tambahan tetap sangat terbuka — lihat [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), dan [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
-| Metrik | Bawaan (FTS5 saja, 2026-12-21) | Dengan model lokal (2026-12-21) | Target tebakan awal |
+| Metrik | Bawaan (FTS5 saja, 2026-12-22) | Dengan model lokal (2026-12-22) | Target tebakan awal |
 |---|---|---|---|
-| Skenario | 101: 98 lulus, 2 xfail, 1 dilewati | 101: 99 lulus, 2 xfail, 0 dilewati | tidak ada |
-| recall@5 | 98,1% dari 107 pemeriksaan (100% di luar `paraphrase`) | 99,1% dari 109 pemeriksaan | di atas 80% |
-| hit@1 / MRR@10 | 92,5% / 0,848 dari 107 pemeriksaan | 94,5% / 0,856 dari 109 pemeriksaan | makin tinggi makin baik |
-| Stale rate | 0,0% dari 136 pemeriksaan recall | 0,0% dari 138 pemeriksaan recall | di bawah 5% |
-| Leak rate | 0,0% (0 dari 227 hasil) | 0,0% (0 dari 246 hasil) | 0 |
-| Token per brief | rata-rata 84, maksimum 256 dari 24 brief | rata-rata 84, maksimum 256 dari 24 brief | sekitar 1.000 |
-| Token per recall | rata-rata 43 dari 136 recall | rata-rata 46 dari 138 recall | dilaporkan |
-| Waktu recall | p50 3,0 ms, p95 5,1 ms | p50 8,2 ms, p95 12,3 ms | dilaporkan (bergantung mesin) |
+| Skenario | 109: 106 lulus, 2 xfail, 1 dilewati | 109: 107 lulus, 2 xfail, 0 dilewati | tidak ada |
+| recall@5 | 98,4% dari 123 pemeriksaan (100% di luar `paraphrase`) | 99,2% dari 125 pemeriksaan | di atas 80% |
+| hit@1 / MRR@10 | 92,7% / 0,860 dari 123 pemeriksaan | 95,2% / 0,870 dari 125 pemeriksaan | makin tinggi makin baik |
+| Stale rate | 0,0% dari 156 pemeriksaan recall | 0,0% dari 158 pemeriksaan recall | di bawah 5% |
+| Leak rate | 0,0% (0 dari 247 hasil) | 0,0% (0 dari 267 hasil) | 0 |
+| Token per brief | rata-rata 85, maksimum 256 dari 25 brief | rata-rata 85, maksimum 256 dari 25 brief | sekitar 1.000 |
+| Token per recall | rata-rata 40 dari 156 recall | rata-rata 43 dari 158 recall | dilaporkan |
+| Waktu recall | p50 3,1 ms, p95 5,0 ms | p50 8,4 ms, p95 12,4 ms | dilaporkan (bergantung mesin) |
 
 Pemeriksaan kode, dijalankan 2026-12-17 di Linux dengan Python 3.13 (perintahnya ada di [Pengembangan](#id-pengembangan)):
 
@@ -475,12 +478,12 @@ Pemeriksaan kode, dijalankan 2026-12-17 di Linux dengan Python 3.13 (perintahnya
 | Test (`pytest`) | 3.303 lulus, 5 dilewati (butuh model embedding lokal `INGATAN_TEST_MODEL_DIR`), 0 gagal |
 | Lint dan format (`ruff check`, `ruff format --check`) | bersih (460 berkas terformat) |
 | Type check (`pyright`) | 0 error, 0 peringatan |
-| Eval (`python -m evals`, 2026-12-21) | 98 lulus, 2 xfail, 1 dilewati, 0 gagal dari 101 skenario; 0 percobaan jaringan |
-| Eval dengan model lokal (`--embeddings local`, 2026-12-21) | 99 lulus, 2 xfail, 0 dilewati, 0 gagal dari 101 skenario; 0 percobaan jaringan |
+| Eval (`python -m evals`, 2026-12-22) | 106 lulus, 2 xfail, 1 dilewati, 0 gagal dari 109 skenario; 0 percobaan jaringan |
+| Eval dengan model lokal (`--embeddings local`, 2026-12-22) | 107 lulus, 2 xfail, 0 dilewati, 0 gagal dari 109 skenario; 0 percobaan jaringan |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori: 101 skenario (98 lulus, 2 xfail paraphrase, 1 dilewati semantic).">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Grafik batang jumlah skenario eval per kategori: 109 skenario (106 lulus, 2 xfail paraphrase, 1 dilewati semantic).">
 </picture>
 
 <details>
@@ -492,16 +495,17 @@ Pemeriksaan kode, dijalankan 2026-12-17 di Linux dengan Python 3.13 (perintahnya
 | inflection | 10 | 10 | 0 | 10 | 0 | 0 |
 | brief | 9 | 7 | 2 | 9 | 0 | 0 |
 | temporal | 7 | 7 | 0 | 7 | 0 | 0 |
+| usage | 7 | 6 | 1 | 7 | 0 | 0 |
 | graph | 6 | 6 | 0 | 6 | 0 | 0 |
-| leak-agent | 5 | 5 | 0 | 5 | 0 | 0 |
+| leak-agent | 6 | 6 | 0 | 6 | 0 | 0 |
 | proposal | 5 | 5 | 0 | 5 | 0 | 0 |
 | ranking | 5 | 5 | 0 | 5 | 0 | 0 |
 | leak-business | 4 | 4 | 0 | 4 | 0 | 0 |
 | literal | 4 | 4 | 0 | 4 | 0 | 0 |
 | partial-word | 4 | 3 | 1 | 4 | 0 | 0 |
 | stale | 4 | 4 | 0 | 4 | 0 | 0 |
+| stale-files | 4 | 4 | 0 | 4 | 0 | 0 |
 | supersede | 4 | 4 | 0 | 4 | 0 | 0 |
-| usage | 4 | 3 | 1 | 4 | 0 | 0 |
 | forget | 3 | 3 | 0 | 3 | 0 | 0 |
 | dedupe | 2 | 2 | 0 | 2 | 0 | 0 |
 | multisession | 2 | 2 | 0 | 2 | 0 | 0 |
@@ -511,7 +515,7 @@ Pemeriksaan kode, dijalankan 2026-12-17 di Linux dengan Python 3.13 (perintahnya
 | accent | 1 | 1 | 0 | 1 | 0 | 0 |
 | filter | 1 | 1 | 0 | 1 | 0 | 0 |
 | semantic | 1 | 1 | 0 | 0 | 0 | 1 |
-| **Total** | **101** | **94** | **7** | **98** | **2** | **1** |
+| **Total** | **109** | **102** | **7** | **106** | **2** | **1** |
 
 </details>
 
@@ -522,9 +526,9 @@ Pemeriksaan kode, dijalankan 2026-12-17 di Linux dengan Python 3.13 (perintahnya
 
 Angka tiap brief (token dan anggarannya) ada di tabel *Briefs measured* di [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md). Kedua grafik digambar oleh `scripts/render_eval_charts.py` dari laporan itu; sebuah test gagal bila grafik tertinggal dari laporannya.
 
-Ekstraksi fakta opsional (`ingatan extract`) **belum diukur**: `python -m evals.extraction` menghitung berapa bagian dari fakta hasil ekstraksi yang benar, berapa yang salah, dan berapa yang tidak ada di daftar jawaban (bisa benar, bisa karangan: penilainya tidak bisa membedakan), pada 7 kasus dengan jawaban yang sudah diketahui, tetapi butuh model yang kamu atur di `[llm]`. Sampai ada laporan di `evals/reports/latest-extraction.md`, README ini tidak menyebut angka apa pun untuknya.
+Ekstraksi fakta opsional (`ingatan extract`) diukur sekali (2026-12-22) dengan `claude-haiku-5-5` pada 47 kasus sintetis pendek, masing-masing tiga kali: dari 132 usulan, 94,7% benar, 3,0% salah detail, dan 2,3% karangan; tidak ada fakta wajib yang terlewat. Penilaian pertama atas jawaban yang sama memberi 86,4% benar sebelum daftar jawaban empat kasus dikoreksi. Model lokal **belum diukur**, dan kira-kira satu dari dua puluh usulan keliru, jadi periksa setiap usulan. Laporan: [evals/reports/latest-extraction.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-extraction.md).
 
-Pada run model 2026-12-21 (101 skenario), semua skenario lulus di kedua mode kecuali dua yang memang ditandai *xfail* khusus mode model. Pertama, di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung. Kedua, `paraphrase-02-pengiriman-luar-kota`: pertanyaan dan fakta tidak berbagi satu kata pun, model memberi skor 0,815, di bawah `recall_floor` 0,83, jadi fakta itu tidak ditemukan; pasangan `paraphrase-01-jam-tutup-operasional` skornya 0,832, tepat di atas ambang, sehingga ditemukan. Jadi dengan model, satu dari dua skenario `paraphrase` ditemukan (batas model yang tercatat di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
+Pada run model 2026-12-22 (109 skenario), semua skenario lulus di kedua mode kecuali dua yang memang ditandai *xfail* khusus mode model. Pertama, di `graph-01-dua-lompatan` model E5 memberi fakta yang seharusnya ditemukan lewat tautan skor 0,84, di atas `recall_floor` 0,83, sehingga fakta itu muncul langsung. Kedua, `paraphrase-02-pengiriman-luar-kota`: pertanyaan dan fakta tidak berbagi satu kata pun, model memberi skor 0,815, di bawah `recall_floor` 0,83, jadi fakta itu tidak ditemukan; pasangan `paraphrase-01-jam-tutup-operasional` skornya 0,832, tepat di atas ambang, sehingga ditemukan. Jadi dengan model, satu dari dua skenario `paraphrase` ditemukan (batas model yang tercatat di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); ambangnya hanya diubah dengan angka kalibrasi). Jadi angka ini menjaga dari regresi, bukan mengukur seberapa banyak model menambah recall. Ukuran itu ada di [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): dari 13 pertanyaan yang tidak berbagi satu kata pun dengan faktanya, model lokal menempatkan fakta yang benar di urutan pertama untuk 5.
 
 Memori satu proses server stdio setelah 500 fakta: di satu laptop Windows 11 (Python 3.14.3, mcp 2.3.0): 79,5 MB tanpa model, 275,0 MB dengan model lokal bawaan termuat (puncak 324,1 MB); di satu container Linux x86-64 (Python 3.13.18, 2026-12-02): 75,7 MB tanpa model, 285,9 MB dengan model (puncak 319,8 MB); dan di VM Linux x86-64 (Python 3.13.5, 2026-12-17, tanpa model): 75,5 MB saat diam dan 80,3 MB termuat/puncak. Model dilepas setelah lima menit diam.
 
@@ -610,7 +614,7 @@ src/ingatan/
   mcp/           server MCP (schemas, formatters, stdio, dan HTTP di http.py)
   cli/           perintah untuk manusia (termasuk `ingatan studio`, `sleep`)
   integrations/  adaptor & hook untuk Antigravity, Claude Code, Codex, OpenCode, Pi Code, dan Hermes
-evals/           harness, 101 skenario, dan 20 tugas agen terverifikasi (`evals.tasks`)
+evals/           harness, 109 skenario, dan 20 tugas agen terverifikasi (`evals.tasks`)
 tests/           satu folder per modul
 docs/            desain, PRD, peta jalan, kontrak, embedding, RAM, panduan setup
 scripts/         pengukuran: RAM, kecepatan, kalibrasi embedding; grafik eval
@@ -832,6 +836,8 @@ token_budget = 1000
 # directives = false        # do not save "remember: ..." prompts as facts (default: on; a project .ingatan.toml may turn it off)
 # subagent_brief = false    # do not give a new subagent the pinned rules (default: on)
 # failure_recall = false    # do not look up related facts when one command keeps failing (default: on)
+# file_recall = true        # show the facts that name the file about to be edited (default: off; run `ingatan hooks install` again)
+# usage_reminder = true     # remind a session that has not used memory for long (default: off; same)
 
 # Optional semantic search (off by default). See docs/EMBEDDINGS.md.
 # [embeddings]
@@ -875,6 +881,7 @@ The business or agent a project `.ingatan.toml` chooses is used only after it is
 | `INGATAN_INJECT_RECALL` | Overrides `[hooks].inject_recall` (`1`/`0`) |
 | `INGATAN_HOOK_DIRECTIVES` | Overrides `[hooks].directives` (`1`/`0`; default on): a prompt that is an explicit memory instruction ("remember: ...", "from now on ...", "ingat bahwa ...") is saved by the hook as a business fact, or a proposal under `require_approval`, and can be undone with `ingatan undo` |
 | `INGATAN_SUBAGENT_BRIEF`, `INGATAN_FAILURE_RECALL` | Override `[hooks].subagent_brief` and `[hooks].failure_recall` (`1`/`0`; default on) |
+| `INGATAN_FILE_RECALL`, `INGATAN_USAGE_REMINDER` | Override `[hooks].file_recall` and `[hooks].usage_reminder` (`1`/`0`; default off) |
 | `INGATAN_EMBED_PROVIDER` | Overrides `[embeddings].provider` (`none`, `local`, `static`, `ollama`, `openai`, `gemini`; default `none`) |
 | `INGATAN_STATIC_TABLE` | Absolute path to an `ISTV` v1 static vector table (home/env only; `STATIC_PROFILE` is uncalibrated) |
 | `INGATAN_RERANKER`, `INGATAN_RERANKER_MODEL`, `INGATAN_RERANKER_MODEL_DIR`, `INGATAN_RERANKER_MULTILINGUAL`, `INGATAN_RERANKER_TIMEOUT_MS` | Opt-in cross-encoder reranker settings (home/env only; default off, fail-open) |
@@ -929,7 +936,7 @@ ingatan proposals reject p_0123456789ab --business tokoku
 
 ### Fact status
 
-- **check first**: a `volatile` fact past its review date, one that a proposal is waiting to replace, a derived fact (`derived_from`) whose source was superseded/retracted/forgotten (`sources_changed_at`), or a fact with a feedback score `<= -1.5` (two `misleading` ratings given close together flag a fact for about 12 days, until they decay; one rating never does). The brief lists these in their own section and tells the agent not to act on them before checking. `confirm` or `supersede` clears the mark.
+- **check first**: a `volatile` fact past its review date, a fact that names a project file which was removed or no longer holds the names and values the fact states (the reason is shown; a file that merely changed flags nothing), one that a proposal is waiting to replace, a derived fact (`derived_from`) whose source was superseded/retracted/forgotten (`sources_changed_at`), or a fact with a feedback score `<= -1.5` (two `misleading` ratings given close together flag a fact for about 12 days, until they decay; one rating never does). The brief lists these in their own section and tells the agent not to act on them before checking. `confirm` or `supersede` clears the mark.
 - **possible conflict**: when `remember` finds a similar fact — or another open fact in the same tier holding the same `slot` key (`same slot`, without auto-closing) — the pair is recorded as an open conflict. Both facts carry this tag until the agent resolves it with `supersede`, or with `confirm` naming the other fact id in the reason (or via `ingatan conflicts review` / `ingatan conflicts prune` in the CLI). `ingatan slots` lists slots with more than one open fact. Matching combines lexical rules (with external resource-ID and distinct dated-snapshot guards) and optional semantic similarity, though it can still flag pairs that agree. Facts with no `entities` are checked too: a nearly identical sentence with a changed figure is flagged, while two subjects on one sentence ("paket A" and "paket B") and two statements with no figure are not. The same text saved again with another `entities` list stays a separate fact, but both are flagged.
 
 `ingatan conflicts` reports, from the audit log, how many conflict candidates were resolved.
@@ -1030,20 +1037,20 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 
 ### Measured numbers
 
-Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-21, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (run on 2026-12-21, local model over 101 scenarios), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
+Sources: [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md) (run on 2026-12-22, no LLM, no network) and [evals/reports/latest-semantic.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-semantic.md) (run on 2026-12-22, local model over 109 scenarios), [docs/RAM.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/RAM.md) and [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md).
 
-The current eval contains 101 bilingual scenarios in Indonesian and English (94 pattern-based + 7 anonymized incident scenarios). One needs an embedding model and is skipped in the default run; two `paraphrase` scenarios are expected failures (`xfail`) without an embedding model because query and fact share zero words or roots; with the model, one of the two is found and one is not (see below). These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
+The current eval contains 109 bilingual scenarios in Indonesian and English (102 pattern-based + 7 anonymized incident scenarios). One needs an embedding model and is skipped in the default run; two `paraphrase` scenarios are expected failures (`xfail`) without an embedding model because query and fact share zero words or roots; with the model, one of the two is found and one is not (see below). These numbers serve as a **regression baseline**; open-source contributions and additional anonymized incident scenarios are welcome — see [CONTRIBUTING.md](https://github.com/araaking/ingatan0-mem/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/araaking/ingatan0-mem/blob/main/AGENTS.md), [docs/INVARIANTS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/INVARIANTS.md), and [CHANGELOG.md](https://github.com/araaking/ingatan0-mem/blob/main/CHANGELOG.md).
 
-| Metric | Default (FTS5 only, 2026-12-21) | With the local model (2026-12-21) | First-guess target |
+| Metric | Default (FTS5 only, 2026-12-22) | With the local model (2026-12-22) | First-guess target |
 |---|---|---|---|
-| Scenarios | 101: 98 pass, 2 xfail, 1 skipped | 101: 99 pass, 2 xfail, 0 skipped | none |
-| recall@5 | 98.1% over 107 checks (100% outside `paraphrase`) | 99.1% over 109 checks | over 80% |
-| hit@1 / MRR@10 | 92.5% / 0.848 over 107 checks | 94.5% / 0.856 over 109 checks | higher is better |
-| Stale rate | 0.0% over 136 recall checks | 0.0% over 138 recall checks | under 5% |
-| Leak rate | 0.0% (0 of 227 results) | 0.0% (0 of 246 results) | 0 |
-| Tokens per brief | mean 84, max 256 over 24 briefs | mean 84, max 256 over 24 briefs | about 1,000 |
-| Tokens per recall | mean 43 over 136 recalls | mean 46 over 138 recalls | reported |
-| Recall time | p50 3.0 ms, p95 5.1 ms | p50 8.2 ms, p95 12.3 ms | reported (machine-dependent) |
+| Scenarios | 109: 106 pass, 2 xfail, 1 skipped | 109: 107 pass, 2 xfail, 0 skipped | none |
+| recall@5 | 98.4% over 123 checks (100% outside `paraphrase`) | 99.2% over 125 checks | over 80% |
+| hit@1 / MRR@10 | 92.7% / 0.860 over 123 checks | 95.2% / 0.870 over 125 checks | higher is better |
+| Stale rate | 0.0% over 156 recall checks | 0.0% over 158 recall checks | under 5% |
+| Leak rate | 0.0% (0 of 247 results) | 0.0% (0 of 267 results) | 0 |
+| Tokens per brief | mean 85, max 256 over 25 briefs | mean 85, max 256 over 25 briefs | about 1,000 |
+| Tokens per recall | mean 40 over 156 recalls | mean 43 over 158 recalls | reported |
+| Recall time | p50 3.1 ms, p95 5.0 ms | p50 8.4 ms, p95 12.4 ms | reported (machine-dependent) |
 
 Code checks, run on 2026-12-17 on Linux with Python 3.13 (the commands are under [Development](#en-development)):
 
@@ -1052,12 +1059,12 @@ Code checks, run on 2026-12-17 on Linux with Python 3.13 (the commands are under
 | Tests (`pytest`) | 3,303 pass, 5 skipped (need the local embedding model `INGATAN_TEST_MODEL_DIR`), 0 fail |
 | Lint and format (`ruff check`, `ruff format --check`) | clean (460 files formatted) |
 | Type check (`pyright`) | 0 errors, 0 warnings |
-| Evals (`python -m evals`, 2026-12-21) | 98 pass, 2 xfail, 1 skipped, 0 fail over 101 scenarios; 0 network attempts |
-| Evals with the local model (`--embeddings local`, 2026-12-21) | 99 pass, 2 xfail, 0 skipped, 0 fail over 101 scenarios; 0 network attempts |
+| Evals (`python -m evals`, 2026-12-22) | 106 pass, 2 xfail, 1 skipped, 0 fail over 109 scenarios; 0 network attempts |
+| Evals with the local model (`--embeddings local`, 2026-12-22) | 107 pass, 2 xfail, 0 skipped, 0 fail over 109 scenarios; 0 network attempts |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-dark.svg">
-  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category: 101 scenarios (98 pass, 2 xfail paraphrase, 1 skipped semantic).">
+  <img src="https://raw.githubusercontent.com/araaking/ingatan0-mem/main/assets/eval-scenarios-light.svg" width="720" alt="Bar chart of eval scenarios per category: 109 scenarios (106 pass, 2 xfail paraphrase, 1 skipped semantic).">
 </picture>
 
 <details>
@@ -1069,16 +1076,17 @@ Code checks, run on 2026-12-17 on Linux with Python 3.13 (the commands are under
 | inflection | 10 | 10 | 0 | 10 | 0 | 0 |
 | brief | 9 | 7 | 2 | 9 | 0 | 0 |
 | temporal | 7 | 7 | 0 | 7 | 0 | 0 |
+| usage | 7 | 6 | 1 | 7 | 0 | 0 |
 | graph | 6 | 6 | 0 | 6 | 0 | 0 |
-| leak-agent | 5 | 5 | 0 | 5 | 0 | 0 |
+| leak-agent | 6 | 6 | 0 | 6 | 0 | 0 |
 | proposal | 5 | 5 | 0 | 5 | 0 | 0 |
 | ranking | 5 | 5 | 0 | 5 | 0 | 0 |
 | leak-business | 4 | 4 | 0 | 4 | 0 | 0 |
 | literal | 4 | 4 | 0 | 4 | 0 | 0 |
 | partial-word | 4 | 3 | 1 | 4 | 0 | 0 |
 | stale | 4 | 4 | 0 | 4 | 0 | 0 |
+| stale-files | 4 | 4 | 0 | 4 | 0 | 0 |
 | supersede | 4 | 4 | 0 | 4 | 0 | 0 |
-| usage | 4 | 3 | 1 | 4 | 0 | 0 |
 | forget | 3 | 3 | 0 | 3 | 0 | 0 |
 | dedupe | 2 | 2 | 0 | 2 | 0 | 0 |
 | multisession | 2 | 2 | 0 | 2 | 0 | 0 |
@@ -1088,7 +1096,7 @@ Code checks, run on 2026-12-17 on Linux with Python 3.13 (the commands are under
 | accent | 1 | 1 | 0 | 1 | 0 | 0 |
 | filter | 1 | 1 | 0 | 1 | 0 | 0 |
 | semantic | 1 | 1 | 0 | 0 | 0 | 1 |
-| **Total** | **101** | **94** | **7** | **98** | **2** | **1** |
+| **Total** | **109** | **102** | **7** | **106** | **2** | **1** |
 
 </details>
 
@@ -1099,9 +1107,9 @@ Code checks, run on 2026-12-17 on Linux with Python 3.13 (the commands are under
 
 The figures for each brief (tokens and budget) are in the *Briefs measured* table of [evals/reports/latest.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest.md). Both charts are drawn by `scripts/render_eval_charts.py` from that report; a test fails when a chart falls behind it.
 
-The optional fact extraction (`ingatan extract`) is **not measured yet**: `python -m evals.extraction` counts how much of what a model extracts is correct, how much is wrong, and how much is not on the list of answers (true or invented: the judge cannot tell), on 7 cases with a known answer, but it needs the model you configure under `[llm]`. Until there is a report in `evals/reports/latest-extraction.md`, this README states no figure for it.
+The optional fact extraction (`ingatan extract`) was measured once (2026-12-22) with `claude-haiku-5-5` on 47 short synthetic cases, three runs each: of 132 proposals 94.7% were correct, 3.0% had a wrong detail and 2.3% were invented; no required fact was missed. The first scoring of the same answers gave 86.4% correct, before the answer lists of four cases were corrected. Local models are **not measured yet**, and about one proposal in twenty is not right, so review every one. Report: [evals/reports/latest-extraction.md](https://github.com/araaking/ingatan0-mem/blob/main/evals/reports/latest-extraction.md).
 
-In the model run of 2026-12-21 (101 scenarios), every scenario passes in both modes except two marked *xfail* for model runs only. First, in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly. Second, `paraphrase-02-pengiriman-luar-kota`: query and fact share no word, the model scores the pair 0.815, below the `recall_floor` of 0.83, so the fact is not found; its sister `paraphrase-01-jam-tutup-operasional` scores 0.832, just over the floor, and is found. So with the model, one of the two `paraphrase` scenarios is found (the model limit recorded in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
+In the model run of 2026-12-22 (109 scenarios), every scenario passes in both modes except two marked *xfail* for model runs only. First, in `graph-01-dua-lompatan` the E5 model scores the fact that should be reached through a link 0.84, above its `recall_floor` of 0.83, so it is returned directly. Second, `paraphrase-02-pengiriman-luar-kota`: query and fact share no word, the model scores the pair 0.815, below the `recall_floor` of 0.83, so the fact is not found; its sister `paraphrase-01-jam-tutup-operasional` scores 0.832, just over the floor, and is found. So with the model, one of the two `paraphrase` scenarios is found (the model limit recorded in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md); the cut-off changes only with calibration numbers). So these numbers guard against regressions; they do not measure how much recall the model adds. That measurement is in [docs/EMBEDDINGS.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/EMBEDDINGS.md): of 13 questions that share no word with their fact, the local model ranks the right fact first for 5.
 
 Memory of one stdio server process after 500 facts: on one Windows 11 laptop (Python 3.14.3, mcp 2.3.0): 79.5 MB without a model, 275.0 MB with the default local model loaded (peak 324.1 MB); on one Linux x86-64 container (Python 3.13.18, 2026-12-02): 75.7 MB without a model, 285.9 MB with it (peak 319.8 MB); and on a Linux x86-64 VM (Python 3.13.5, 2026-12-17, no model): 75.5 MB idle and 80.3 MB loaded/peak. The model is unloaded after five idle minutes.
 
@@ -1187,7 +1195,7 @@ src/ingatan/
   mcp/           MCP server (schemas, formatters, stdio, and HTTP in http.py)
   cli/           commands for humans (including `ingatan studio`, `sleep`)
   integrations/  adapters & hooks for Antigravity, Claude Code, Codex, OpenCode, Pi Code, and Hermes
-evals/           harness, 101 scenarios, and 20 action-verified tasks (`evals.tasks`)
+evals/           harness, 109 scenarios, and 20 action-verified tasks (`evals.tasks`)
 tests/           one folder per module
 docs/            design, PRD, roadmap, contract, embeddings, RAM, setup guides
 scripts/         measurements: RAM, speed, embedding calibration; eval charts
