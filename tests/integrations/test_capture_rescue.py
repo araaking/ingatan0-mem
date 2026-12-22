@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from ingatan import episodes, facts
-from ingatan.db._filenames import file_mentions, names_file
+from ingatan.filerefs import file_mentions, names_file
 from ingatan.integrations import _rescue
 from ingatan.integrations.claude_code import hooks, install
 from ingatan.integrations.claude_code.status import inspect_capture_health

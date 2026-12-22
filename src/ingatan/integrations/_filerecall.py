@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ingatan import timeutil
-from ingatan.db._filenames import file_mentions, names_file
+from ingatan.filerefs import file_mentions, names_file
 from ingatan.scope import Context
 
 __all__ = ["edited_paths", "facts_naming"]

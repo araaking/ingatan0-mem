@@ -24,8 +24,11 @@ from typing import Any
 
 __all__ = [
     "Cache",
+    "file_mentions",
+    "is_generic",
     "make_stamp",
     "named_files",
+    "names_file",
     "project_root",
     "relative_file",
     "same_project",
@@ -278,3 +281,53 @@ def _look(root: str, rel: str) -> tuple[int, int, str | None] | None:
     except (FileNotFoundError, NotADirectoryError):
         return None
     return info.st_size, info.st_mtime_ns, None
+
+
+# ---- does a mention in stored text mean the file at this path? ----------------------------
+#
+# The other direction of `named_files`: the path is known (a file about to be edited) and the
+# text may name it by the end of its path only. Pure string work, also for paths such as
+# `app/[id]/page.tsx` that `named_files`, which looks a name up on disk, cuts short.
+
+# A token that ends in a file extension, with any directories written before it.
+_MENTION_RE = re.compile(
+    r"(?<![\w.@~/\\-])((?:[A-Za-z]:)?(?:[\w.@~+\-\[\]()]*[/\\])*[\w.@+\-\[\]]*[\w\]]"
+    r"\.[A-Za-z][A-Za-z0-9]{0,9})(?![\w/\\-]|\.\w)"
+)
+# Base names that many folders or projects have: one alone says nothing about which file.
+_STEM_WORDS = (
+    "__init__ __main__ index main app mod lib config settings utils util helpers types "
+    "constants models model schema views urls routes route page layout styles style "
+    "readme changelog license contributing package tsconfig pyproject setup cargo go "
+    "common base core test tests conftest install status cli server client api db data "
+    "docker-compose dockerfile makefile skill agents claude gemini hooks plugin"
+)
+_GENERIC_STEMS = frozenset(_STEM_WORDS.split())
+
+
+def file_mentions(text: str) -> list[str]:
+    """The file names and paths written in `text`, with `/` separators, in order."""
+    found = (m.group(1).replace("\\", "/") for m in _MENTION_RE.finditer(text))
+    return list(dict.fromkeys(found))
+
+
+def is_generic(base_name: str) -> bool:
+    name = base_name.casefold().lstrip(".")
+    return name.split(".", 1)[0] in _GENERIC_STEMS
+
+
+def names_file(mention: str, path: str) -> bool:
+    """Whether `mention` means the file at `path`.
+
+    The mention must be the end of the path, on a folder boundary: `api/client.py` does not
+    mean `web/client.py`. A generic base name counts only with a folder before it.
+    """
+    wanted = mention.replace("\\", "/").casefold()
+    while wanted.startswith(("./", "~/")):
+        wanted = wanted[2:]
+    target = path.replace("\\", "/").casefold()
+    if not wanted or ("/" not in wanted and is_generic(wanted)):
+        return False
+    if target == wanted:
+        return True
+    return target.endswith(wanted if wanted.startswith("/") else "/" + wanted)
