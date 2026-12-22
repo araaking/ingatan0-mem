@@ -386,4 +386,6 @@ class _ToolSpec:
     writes: bool = False
     destructive: bool = False
     uses_ledger: bool = False
+    # `run` takes `session=`, the tag of the connection that is writing (never in the schema).
+    uses_session: bool = False
     idempotent: bool | None = None

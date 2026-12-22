@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ingatan.cli.render import one_line, safe
+from ingatan.db import is_server_session
 from ingatan.facts._util import is_closed, loads_dict
 from ingatan.facts.review import OpenConflict
 from ingatan.scope import Context, find_fact
@@ -45,7 +46,8 @@ def describe(ctx: Context, pair: OpenConflict, position: int, total: int) -> lis
         source = loads_dict(str(row["source"]))
         # Who wrote it and where it came from are written by agents too: shown, never run.
         written_by = one_line(str(source.get("agent") or row["agent"]))
-        origin = source.get("document") or source.get("session")
+        session = source.get("session")
+        origin = source.get("document") or (None if is_server_session(session) else session)
         valid_from, tier = safe(str(row["valid_from"])[:10]), safe(str(row["tier"]))
         head = f"  {label}  {valid_from}  [{tier}]  by {written_by}"
         if origin:

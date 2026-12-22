@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import inspect
 import json
 import os
@@ -387,6 +388,8 @@ def _exec_remember(
     part_of: list[str] | None = None,
     derived_from: list[str] | None = None,
     slot: str | None = None,
+    *,
+    session: str | None = None,
 ) -> str:
     return _remember_text(
         facts.remember(
@@ -406,6 +409,7 @@ def _exec_remember(
             part_of=part_of,
             derived_from=derived_from,
             slot=slot,
+            source={"session": session} if session else None,
         )
     )
 
@@ -536,6 +540,7 @@ TOOL_SPECS: tuple[_ToolSpec, ...] = (
             _param("dedup", DedupArg, True),
         ),
         writes=True,
+        uses_session=True,
     ),
     _ToolSpec(
         "supersede",
@@ -630,6 +635,7 @@ def _register(
     business: bool,
     remote: bool,
     ledger_provider: Callable[[str | None], RecallLedger] | None = None,
+    session_provider: Callable[[], str | None] | None = None,
 ) -> None:
     """Add `spec` to `server` with a signature the SDK turns into the tool's schema."""
     params = [_param("business", BusinessArg), *spec.params] if business else list(spec.params)
@@ -644,6 +650,8 @@ def _register(
             values["remote"] = remote
         if spec.uses_ledger and ledger_provider is not None:
             values["ledger"] = ledger_provider(target)
+        if spec.uses_session and session_provider is not None:
+            values["session"] = session_provider()
         return await invoke(target, lambda ctx: spec.run(ctx, **values))
 
     tool.__signature__ = signature  # pyright: ignore[reportFunctionMemberAccess]
@@ -661,6 +669,19 @@ def _register(
         annotations=annotations,
         structured_output=False,
     )(tool)
+
+
+def new_session_tag(client_session: str | None = None) -> str:
+    """The session recorded for what one MCP connection saves (`db.is_server_session`).
+
+    A new random tag, or, for a client that names its own session (the HTTP session
+    header), a tag derived from that name: the header itself is never stored.
+    """
+    if client_session:
+        digest = hashlib.sha256(client_session.encode("utf-8", "replace")).hexdigest()
+    else:
+        digest = uuid.uuid4().hex
+    return f"mcp-{digest[:10]}"
 
 
 def _collect_tool_specs(
@@ -699,6 +720,7 @@ def build_server(
     remote: bool = False,
     ledger_provider: Callable[[], RecallLedger] | None = None,
     damaged: bool = False,
+    session_provider: Callable[[], str | None] | None = None,
 ) -> MCPServer:
     """Build the server for an open context. Eight tools by default, three in read-only mode.
 
@@ -708,7 +730,10 @@ def build_server(
     server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS)
     gate = asyncio.Lock()
     own_ledger = RecallLedger()
-    session_tag = f"mcp-{uuid.uuid4().hex[:10]}"
+    session_tag = new_session_tag()
+
+    def get_session() -> str | None:
+        return session_provider() if session_provider is not None else session_tag
 
     def get_ledger(_target: str | None) -> RecallLedger:
         return ledger_provider() if ledger_provider is not None else own_ledger
@@ -734,7 +759,15 @@ def build_server(
     for spec in specs:
         if ctx.scope.read_only and spec.writes:
             continue
-        _register(server, spec, invoke, business=False, remote=remote, ledger_provider=get_ledger)
+        _register(
+            server,
+            spec,
+            invoke,
+            business=False,
+            remote=remote,
+            ledger_provider=get_ledger,
+            session_provider=get_session,
+        )
     return server
 
 
@@ -838,7 +871,7 @@ def build_multi_server(
             return RecallLedger()
         return ledgers.setdefault(key, RecallLedger())
 
-    multi_session_tag = f"mcp-{uuid.uuid4().hex[:10]}"
+    multi_session_tag = new_session_tag()
     specs = _collect_tool_specs(
         feedback_enabled=feedback_enabled,
         consolidate_enabled=resolved_consolidate.enabled,
@@ -849,7 +882,15 @@ def build_multi_server(
     for spec in specs:
         if read_only and spec.writes:
             continue
-        _register(server, spec, invoke, business=True, remote=False, ledger_provider=multi_ledger)
+        _register(
+            server,
+            spec,
+            invoke,
+            business=True,
+            remote=False,
+            ledger_provider=multi_ledger,
+            session_provider=lambda: multi_session_tag,
+        )
 
     return server, opened
 

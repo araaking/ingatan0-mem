@@ -31,7 +31,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from ingatan.db import health
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.facts import backfill
-from ingatan.mcp.server import build_server, damaged_context
+from ingatan.mcp.server import build_server, damaged_context, new_session_tag
 from ingatan.scope import (
     Context,
     Scope,
@@ -78,6 +78,11 @@ ScopeKey = tuple[str, str] | tuple[str, str, bool]
 
 _CURRENT_LEDGER: contextvars.ContextVar[RecallLedger | None] = contextvars.ContextVar(
     "ingatan_http_ledger", default=None
+)
+# The session tag of the request being served; None when the client named no session: one
+# cached server answers every client of a token, so it has no session of its own.
+_CURRENT_SESSION: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "ingatan_http_session", default=None
 )
 MAX_HTTP_LEDGERS = 512
 
@@ -408,6 +413,7 @@ class HTTPApp:
                 remote=True,
                 ledger_provider=_http_ledger,
                 damaged=damaged,
+                session_provider=_CURRENT_SESSION.get,
             )
             # Stateless: every request stands alone, which fits per-request token auth and
             # needs no session table. JSON responses: no server-initiated messages exist.
@@ -552,6 +558,9 @@ class HTTPApp:
                 # distinct clients never share session state.
                 ledger = RecallLedger()
             cv_token = _CURRENT_LEDGER.set(ledger)
+            session_token = _CURRENT_SESSION.set(
+                new_session_tag(session_id) if session_id else None
+            )
             response_started = False
 
             async def _tracked_send(message: Message) -> None:
@@ -571,6 +580,7 @@ class HTTPApp:
                 if not response_started:
                     await _respond(send, 500, {"error": "internal server error"})
             finally:
+                _CURRENT_SESSION.reset(session_token)
                 _CURRENT_LEDGER.reset(cv_token)
         finally:
             self._release_server(server)
