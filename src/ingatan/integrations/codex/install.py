@@ -25,10 +25,26 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
     import tomli as tomllib
 
-__all__ = ["codex_home", "config_toml_change", "hooks_json_change", "install_changes"]
+__all__ = [
+    "HOOK_EVENTS",
+    "codex_home",
+    "config_toml_change",
+    "hooks_json_change",
+    "install_changes",
+]
 
 BY_HAND_TOML = "Add [mcp_servers.ingatan] and [features] hooks = true to ~/.codex/config.toml."
-BY_HAND_HOOKS = "Add SessionStart, UserPromptSubmit, and Stop hooks to ~/.codex/hooks.json."
+BY_HAND_HOOKS = "Add the Ingatan hooks to ~/.codex/hooks.json as docs/setup-codex.md shows."
+# Codex event -> (`ingatan hook` event, matcher). Codex has no PostToolUseFailure: failed
+# commands arrive on PostToolUse.
+HOOK_EVENTS: dict[str, tuple[str, str]] = {
+    "SessionStart": ("session-start", ""),
+    "UserPromptSubmit": ("user-prompt", ""),
+    "Stop": ("stop", ""),
+    "PostToolUse": ("post-tool-use", "Bash"),
+    "PreCompact": ("pre-compact", ""),
+    "SubagentStart": ("subagent-start", ""),
+}
 
 
 def codex_home(home_dir: Path | None = None, env: Mapping[str, str] | None = None) -> Path:
@@ -109,29 +125,16 @@ def hooks_json_change(
     *,
     env: Mapping[str, str] | None = None,
 ) -> ConfigChange | None:
-    """Add `SessionStart`, `UserPromptSubmit`, and `Stop` entries to Codex `hooks.json`."""
+    """Add the missing Ingatan entries (`HOOK_EVENTS`) to Codex `hooks.json`."""
     path = codex_home(home_dir, env) / "hooks.json"
     cmd = resolve_ingatan_command()
-    desired = {
-        "SessionStart": {
+    desired: dict[str, dict[str, Any]] = {}
+    for event, (name, matcher) in HOOK_EVENTS.items():
+        handler = {
             "type": "command",
-            "command": _shell_command(
-                cmd, "hook", "--harness", "codex", "--agent", "codex", "session-start"
-            ),
-        },
-        "UserPromptSubmit": {
-            "type": "command",
-            "command": _shell_command(
-                cmd, "hook", "--harness", "codex", "--agent", "codex", "user-prompt"
-            ),
-        },
-        "Stop": {
-            "type": "command",
-            "command": _shell_command(
-                cmd, "hook", "--harness", "codex", "--agent", "codex", "stop"
-            ),
-        },
-    }
+            "command": _shell_command(cmd, "hook", "--harness", "codex", "--agent", "codex", name),
+        }
+        desired[event] = {**({"matcher": matcher} if matcher else {}), "hooks": [handler]}
 
     def mutate(data: dict[str, Any]) -> bool:
         hooks = data.setdefault("hooks", {})
@@ -141,12 +144,12 @@ def hooks_json_change(
         for event, entry in desired.items():
             current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
             if current is None:
-                hooks[event] = [{"hooks": [entry]}]
+                hooks[event] = [entry]
                 changed = True
             elif not isinstance(current, list):
                 raise ConfigError(f"`hooks.{event}` in {path} is not a list. {BY_HAND_HOOKS}")
             elif not any(_runs_ingatan_codex_hook(item) for item in current):  # pyright: ignore[reportUnknownVariableType]
-                current.append({"hooks": [entry]})  # pyright: ignore[reportUnknownMemberType]
+                current.append(entry)  # pyright: ignore[reportUnknownMemberType]
                 changed = True
             else:
                 # Older installs wrote the handler flat in the event array; Codex documents

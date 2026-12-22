@@ -116,7 +116,7 @@ def test_a_manifest_cannot_name_a_file_outside_its_folder(tmp_path: Path) -> Non
 # ---- hooks install ---------------------------------------------------------------------
 
 
-def test_hooks_install_writes_the_three_hooks_and_keeps_the_rest(
+def test_hooks_install_writes_every_hook_and_keeps_the_rest(
     invoke: Invoke, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
@@ -136,7 +136,7 @@ def test_hooks_install_writes_the_three_hooks_and_keeps_the_rest(
     assert result.exit_code == 0, result.output
     data = json.loads(settings.read_text(encoding="utf-8"))
     assert data["permissions"] == {"allow": ["Bash(ls)"]}
-    assert set(data["hooks"]) == {"SessionStart", "UserPromptSubmit", "Stop"}
+    assert set(data["hooks"]) == set(install.HOOK_ENTRIES)
     assert data["hooks"]["Stop"][0]["hooks"][0]["command"] == "notify"
     assert data["hooks"]["Stop"][1]["hooks"][0]["args"] == ["hook", "stop"]
     assert settings.read_text(encoding="utf-8").startswith('{\n    "')  # indentation kept

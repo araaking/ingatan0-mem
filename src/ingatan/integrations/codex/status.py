@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ingatan.integrations.codex.install import (
+    HOOK_EVENTS,
     _is_flat_ingatan_hook,  # pyright: ignore[reportPrivateUsage]
     _runs_ingatan_codex_hook,  # pyright: ignore[reportPrivateUsage]
     codex_home,
@@ -62,7 +63,8 @@ def inspect_status(
                     and features.get("codex_hooks") is not False  # pyright: ignore[reportUnknownMemberType]
                 )
 
-    required = ("SessionStart", "UserPromptSubmit", "Stop")
+    required = tuple(HOOK_EVENTS)
+    core = ("SessionStart", "UserPromptSubmit", "Stop")
     missing: list[str] = []
     if not hooks_path.is_file():
         missing = list(required)
@@ -93,7 +95,12 @@ def inspect_status(
                     ):
                         missing.append(event)
 
-    hooks_ok = hooks_path.is_file() and not missing
+    hooks_ok = hooks_path.is_file() and not any(e in missing for e in core)
+    if hooks_ok and missing:
+        warnings.append(
+            f"{hooks_path} has no Ingatan hook for {', '.join(missing)}; "
+            "add it with `ingatan setup --client codex`."
+        )
     if hooks_ok and not hooks_enabled:
         warnings.append("Codex hooks are turned off ([features] hooks = false) in config.toml.")
     return CodexStatus(

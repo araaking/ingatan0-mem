@@ -152,21 +152,20 @@ def global_mcp_change(home_dir: Path | None = None) -> ConfigChange | None:
 
 
 def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
-    """Register Ingatan's three Claude Code hooks in `~/.claude/settings.json`."""
+    """Register Ingatan's Claude Code hooks in `~/.claude/settings.json`."""
     user_home = home_dir if home_dir is not None else Path.home()
     settings_path = user_home / SETTINGS_FILE
     cmd = resolve_ingatan_command()
     # Keep bare `ingatan` when resolved via fallback; use resolved path when available so
     # desktop/IDE runs without interactive shell PATH still reach the hook binary.
     entries: dict[str, dict[str, Any]] = json.loads(json.dumps(HOOK_ENTRIES))
-    for event_key, entry in entries.items():
+    for entry in entries.values():
         for handler in entry.get("hooks", []):
             handler["command"] = cmd
-            if event_key in ("SessionStart", "UserPromptSubmit", "Stop"):
-                args = list(handler.get("args", []))
-                if "--harness" not in args:
-                    args.extend(["--harness", "claude-code", "--agent", "claude-code"])
-                handler["args"] = args
+            args = list(handler.get("args", []))
+            if "--harness" not in args:
+                args.extend(["--harness", "claude-code", "--agent", "claude-code"])
+            handler["args"] = args
 
     migrated = False
 
@@ -220,6 +219,15 @@ def global_install_changes(home_dir: Path | None = None) -> list[ConfigChange]:
 # ---- hooks ------------------------------------------------------------------------------
 
 SETTINGS_FILE = Path(".claude") / "settings.json"
+# Receipts and failure recall concern shell commands only: no process is started for the
+# other tools.
+_SHELL_MATCHER = "Bash|PowerShell"
+
+
+def _hook(event: str, timeout: int) -> dict[str, Any]:
+    return {"type": "command", "command": "ingatan", "args": ["hook", event], "timeout": timeout}
+
+
 # One entry per Claude Code event, as docs/setup-claude-code.md shows them.
 HOOK_ENTRIES: dict[str, dict[str, Any]] = {
     "SessionStart": {
@@ -256,6 +264,19 @@ HOOK_ENTRIES: dict[str, dict[str, Any]] = {
             }
         ]
     },
+    # `async`: a successful call never gets context back, so it need not wait for the hook.
+    # (The receipt of the very last call of a headless run can be lost; see Stop above.)
+    "PostToolUse": {
+        "matcher": _SHELL_MATCHER,
+        "hooks": [{**_hook("post-tool-use", 15), "async": True}],
+    },
+    # Failed calls arrive here; not async, so that recalled facts reach the agent at once.
+    "PostToolUseFailure": {
+        "matcher": _SHELL_MATCHER,
+        "hooks": [_hook("post-tool-use-failure", 15)],
+    },
+    "PreCompact": {"hooks": [_hook("pre-compact", 30)]},
+    "SubagentStart": {"hooks": [_hook("subagent-start", 15)]},
 }
 _MIGRATION_NOTE = (
     "The capture hook (Stop) is no longer run in the background: Claude Code cuts a "
@@ -321,7 +342,7 @@ def _user_level_events(settings_path: Path) -> set[str]:
 
 
 def hooks_change(settings_path: Path) -> ConfigChange | None:
-    """The change that adds Ingatan's three hooks to the Claude Code settings file.
+    """The change that adds Ingatan's hooks to the Claude Code settings file.
 
     An event that already has a hook calling `ingatan hook` is left as it is, and so is
     everything else in the file. None when nothing is missing. Raises `ConfigError` when

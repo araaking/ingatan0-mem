@@ -136,9 +136,12 @@ def _inspect_episodes(scope: Scope | None, home: Path) -> tuple[str | None, int]
     except sqlite3.Error:
         return None, 0
     try:
+        # A tool receipt is not a captured turn: it must not hide a Stop hook that fails.
+        columns = {str(r[1]) for r in conn.execute("PRAGMA table_info(episodes)")}
+        turn = "actor_role NOT IN ('tool', 'tool_error')" if "actor_role" in columns else "1"
         row = conn.execute(
-            "SELECT max(created_at), "
-            "sum(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) "
+            f"SELECT max(CASE WHEN {turn} THEN created_at END), "
+            f"sum(CASE WHEN status = 'pending' AND {turn} THEN 1 ELSE 0 END) "
             "FROM episodes WHERE agent = ?",
             (scope.agent,),
         ).fetchone()
@@ -233,6 +236,13 @@ def inspect_capture_health(
                 f"Ingatan hooks ({', '.join(both)}) are in both {user_state.path} and "
                 f"{proj_state.path}, so they run twice. Remove them from one of the two files."
             )
+    installed = {*proj_state.installed_events, *user_state.installed_events}
+    missing = [e for e in HOOK_ENTRIES if e not in installed]
+    if installed and missing:
+        flag = " --user" if user_state.installed_events else ""
+        warnings.append(
+            f"No Ingatan hook for {', '.join(missing)}. Add it with `ingatan hooks install{flag}`."
+        )
     if pending_files >= PILING_PENDING_COUNT or (
         pending_files > 0 and oldest_age is not None and oldest_age >= STALE_PENDING_SECONDS
     ):

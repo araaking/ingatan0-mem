@@ -30,7 +30,12 @@ def test_a_fresh_install_writes_stop_without_async(tmp_path: Path) -> None:
     assert "async" not in handler
     assert handler["timeout"] == 30
     assert change.note == ""
-    assert all("async" not in h for e in install.HOOK_ENTRIES.values() for h in e["hooks"])
+    # Only PostToolUse, which never returns context for a successful call, may run async.
+    assert [
+        event
+        for event, e in install.HOOK_ENTRIES.items()
+        if any(h.get("async") for h in e["hooks"])
+    ] == ["PostToolUse"]
 
 
 def test_an_old_stop_entry_loses_only_the_async_key(tmp_path: Path) -> None:
@@ -71,7 +76,7 @@ def test_the_second_run_reports_nothing_to_change(tmp_path: Path) -> None:
 def test_someone_elses_async_hook_alone_needs_no_migration(tmp_path: Path) -> None:
     settings = tmp_path / "settings.json"
     hooks = _entries()
-    hooks["PostToolUse"] = [{"hooks": [{"type": "command", "command": "lint", "async": True}]}]
+    hooks["Notification"] = [{"hooks": [{"type": "command", "command": "lint", "async": True}]}]
     settings.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
     assert install.hooks_change(settings) is None
 
@@ -90,6 +95,6 @@ def test_a_missing_event_is_added_and_the_old_stop_is_still_migrated(tmp_path: P
     change = install.hooks_change(settings)
     assert change is not None and change.note
     after = json.loads(change.after)["hooks"]
-    assert set(after) == {"SessionStart", "UserPromptSubmit", "Stop"}
+    assert set(after) == set(install.HOOK_ENTRIES)
     assert "async" not in after["Stop"][0]["hooks"][0]
     assert len(after["Stop"]) == 1

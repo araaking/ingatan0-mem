@@ -242,6 +242,8 @@ class Scope:
     mmr_lambda: float = DEFAULT_MMR_LAMBDA
     expand_neighbors: bool = True
     tool_receipts: bool = True
+    subagent_brief: bool = True
+    failure_recall: bool = True
     fusion: str = DEFAULT_RECALL_FUSION
     lexical_prf: bool = False
     touch_throttle_seconds: float = 0.0
@@ -448,6 +450,31 @@ def _parse_tool_receipts(
         return parse_bool(
             proj_sec["tool_receipts"], label=f"[hooks] tool_receipts in {project_origin}"
         )
+    return True
+
+
+def _parse_hook_switch(
+    key: str,
+    env_name: str,
+    source: Mapping[str, str],
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> bool:
+    """An on-by-default `[hooks]` switch, resolved like `directives`: the env variable, else
+    the trusted home config; a project `.ingatan.toml` can only turn it off."""
+    raw_env = (source.get(env_name) or "").strip()
+    if raw_env:
+        return parse_bool(raw_env, label=env_name)
+    for cfg, origin in ((home_cfg, home_origin), (project_cfg, project_origin)):
+        section = cfg.get("hooks")
+        if (
+            isinstance(section, dict)
+            and key in section
+            and not parse_bool(section[key], label=f"[hooks] {key} in {origin}")
+        ):
+            return False
     return True
 
 
@@ -1737,6 +1764,24 @@ def resolve_scope(
             )
         ),
         tool_receipts=_parse_tool_receipts(source, config, project_origin, home_cfg, home_origin),
+        subagent_brief=_parse_hook_switch(
+            "subagent_brief",
+            "INGATAN_SUBAGENT_BRIEF",
+            source,
+            config,
+            project_origin,
+            home_cfg,
+            home_origin,
+        ),
+        failure_recall=_parse_hook_switch(
+            "failure_recall",
+            "INGATAN_FAILURE_RECALL",
+            source,
+            config,
+            project_origin,
+            home_cfg,
+            home_origin,
+        ),
         fusion=(
             proj_fusion
             if (proj_fusion := parse_recall_fusion(config, project_origin)) is not None
