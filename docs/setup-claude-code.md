@@ -111,7 +111,7 @@ this in `~/.claude/settings.json` (all projects) or `.claude/settings.json` (one
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "Bash|PowerShell|mcp__ingatan__.*|mcp__plugin_.*ingatan.*",
         "hooks": [
           { "type": "command", "command": "ingatan", "args": ["hook", "post-tool-use"], "timeout": 15, "async": true }
         ]
@@ -144,7 +144,8 @@ this in `~/.claude/settings.json` (all projects) or `.claude/settings.json` (one
 ```
 
 An install made by an earlier version has only the first three: run `ingatan hooks install`
-(or `ingatan setup`) again to add the rest. `ingatan hooks status` and `ingatan doctor` name
+(or `ingatan setup`) again to add the rest. It also widens the older `Bash|PowerShell` matcher
+of Ingatan's PostToolUse hook. `ingatan hooks status` and `ingatan doctor` name
 the events that are missing.
 
 What each one does:
@@ -154,10 +155,21 @@ What each one does:
 | SessionStart | `ingatan hook session-start` | Prints `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<ingatan-context>...</ingatan-context>"}}`. On `startup`, `clear` and `fork` the brief ends with up to three episodes to digest. On `compact` and `resume` the brief is injected again without the episodes. On `compact` and `clear` the list of facts already shown restarts from the new brief, since earlier ones may have left the context. The brief is built once, with its budget capped so that the output fits `HOOK_OUTPUT_MAX_CHARS` (9,000 chars); episodes are offered only when they are shown. The ids of facts already shown go to `<data home>/pending/<session_id>.served` (pruned after seven days, like pending prompts). |
 | UserPromptSubmit | `ingatan hook user-prompt` | Strips balanced `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks first, then stores the redacted prompt in `<data home>/pending/<session_id>.json` (or `<session_id>.<prompt_id>.json` when `prompt_id` is present). If `[hooks] inject_recall = true` (opt-in), also returns up to 3 word-index recall hits wrapped in `<ingatan-context>`. Otherwise prints nothing. A prompt that is an explicit memory instruction ("remember: ...", "from now on ...", "ingat bahwa ...") is also saved as a business fact (a proposal under `require_approval`) and the reply names its id and the undo command; `[hooks] directives = false` turns this off. |
 | Stop | `ingatan hook stop` | Pairs the stored prompt (the file of its own `prompt_id` when the payload has one, else the session's file) with `last_assistant_message` (stripped of `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks) and records one episode; per-prompt files of interrupted turns that are more than ten minutes older than the one claimed are removed. Prints nothing. Skipped when `stop_hook_active` is true, no prompt is stored, or the user text is empty after stripping. |
-| PostToolUse | `ingatan hook post-tool-use` | Shell commands only. Keeps a receipt of a successful test, lint, build or check command (command, exit code; no output). Runs in the background, so a successful call does not wait for it; the receipt of the very last command of a headless run can be lost. |
+| PostToolUse | `ingatan hook post-tool-use` | Shell commands and Ingatan's own tools (which only mark that memory was used, for the usage reminder). Keeps a receipt of a successful test, lint, build or check command (command, exit code; no output). Runs in the background, so a successful call does not wait for it; the receipt of the very last command of a headless run can be lost. |
 | PostToolUseFailure | `ingatan hook post-tool-use-failure` | Shell commands only. Keeps a receipt of the failed command with the redacted end of its error (160 characters). After 3 failures of the same command within 5 shell calls of a session, adds up to 2 matching rules, procedures or other facts as `additionalContext`. |
 | PreCompact | `ingatan hook pre-compact` | Saves the turn in progress as an episode, which Stop then completes. Prints nothing (PreCompact output would become compaction instructions). |
 | SubagentStart | `ingatan hook subagent-start` | Gives a new subagent the pinned facts, rules and procedures (at most 2,000 characters; no episodes, nothing counted as used). Forks are skipped. |
+
+**Turns that Stop never saved.** A prompt whose Stop was killed, whose session crashed or
+whose database could not be written stays in `<data home>/pending/`. A later `session-start`
+or `stop` of the same business saves it as an episode of the original agent: with the reply
+when Stop had stored it or the transcript still has it, else with the reply
+`[reply not captured]`. A prompt file of a session is left alone until the session has been
+silent for an hour (its own files and its transcript), or until that session is resumed. A
+Stop that comes after all completes the rescued episode instead of adding another. At most
+five files per run, within the hook's deadline. A file written by an older version names no
+agent: it is saved only when the episodes of that session name one, else removed after seven
+days. Prompts that are entirely `<private>` are never stored.
 
 Stored text: only the user prompt and Claude's final reply, stripped of `<private>...</private>`,
 `<ingatan-context>...</ingatan-context>`, and `<system-reminder>...</system-reminder>` blocks,
@@ -211,6 +223,30 @@ hashes, never a command or an error.
 
 Each of these hooks starts one `ingatan` process per shell command or subagent. PostToolUse
 runs in the background; the others are waited for.
+
+### Opt-in: usage reminder and facts about the edited file
+
+Both are off by default, because neither has a measured benefit. Turn them on in
+`<data home>/config.toml` (a project `.ingatan.toml` can only turn them off):
+
+```toml
+[hooks]
+usage_reminder = true   # INGATAN_USAGE_REMINDER=1
+file_recall = true      # INGATAN_FILE_RECALL=1
+```
+
+**`usage_reminder`**: at the 8th and, once more, at the 24th prompt of a session that has
+called no Ingatan tool or `ingatan recall` command, UserPromptSubmit adds one line saying that
+stored memory exists and naming `recall` and `remember`. Nothing is added when the store has
+nothing visible to the agent, is damaged or is read-only, or when `inject_recall` is on. It
+needs the PostToolUse matcher above, so run `ingatan hooks install` after upgrading.
+
+**`file_recall`**: run `ingatan hooks install` after turning it on; it adds a `PreToolUse` hook
+(matcher `Edit|Write|MultiEdit|NotebookEdit`) only then. Before an edit, up to two rules,
+procedures or facts that name the file are added as context, each once per session. A mention
+must match the end of the path on a folder boundary, and a generic base name (`index.ts`,
+`__init__.py`, `README.md`, `config.json`, ...) counts only with its folder. Word match only;
+the call is never blocked or approved. It costs one short process per edit.
 
 ### Opt-in per-prompt recall (`[hooks] inject_recall = true`)
 
