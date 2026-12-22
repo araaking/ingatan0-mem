@@ -9,10 +9,8 @@ import pytest
 
 from ingatan.brief.actr import (
     ACT_R_DECAY,
-    MAX_REINFORCEMENT_HISTORY,
     POOL_CAP,
     actr_score,
-    append_reinforcement_date,
     pool_size,
     recency_head_size,
     select_by_actr,
@@ -104,21 +102,11 @@ def test_select_by_actr_tie_breaks_by_recency_then_pool_index() -> None:
     assert [n.name for n in selected] == ["head", "first"]
 
 
-def test_pool_size_and_append_reinforcement_date() -> None:
+def test_pool_size() -> None:
     assert pool_size(10, 0.0) == 10
     assert pool_size(10, 1.0) == 50
     assert pool_size(200, 1.0) == POOL_CAP
     assert pool_size(600, 1.0) == 600
-
-    dates = [f"2026-11-{d:02d}" for d in range(1, MAX_REINFORCEMENT_HISTORY + 1)]
-    # Idempotent when day already present.
-    assert append_reinforcement_date(dates, "2026-11-05") == dates
-    # FIFO-trimmed when adding a new day past MAX_REINFORCEMENT_HISTORY.
-    appended = append_reinforcement_date(dates, "2026-11-11")
-    assert len(appended) == MAX_REINFORCEMENT_HISTORY
-    assert appended[0] == "2026-11-02"
-    assert appended[-1] == "2026-11-11"
-    assert append_reinforcement_date(dates, "2026-11-11", max_history=0) == []
 
 
 def test_select_by_actr_missing_created_at_raises() -> None:
