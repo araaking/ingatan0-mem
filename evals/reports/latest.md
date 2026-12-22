@@ -1,7 +1,7 @@
 # Ingatan eval report
 
 Date: 2026-12-22  
-Result: 101 scenarios: 98 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
+Result: 105 scenarios: 102 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
 
@@ -9,14 +9,14 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 98.1% (107 checks) | over 80% |
-| hit@1 | 92.5% (107 checks) | higher is better |
-| MRR@10 | 0.848 (107 checks) | higher is better |
-| stale rate | 0.0% (136 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 227 results) | 0 |
-| tokens per brief | mean 84, max 256 (24 briefs) | about 1,000 |
-| tokens per recall | mean 43 (136 recalls) | reported |
-| recall time | p50 3.0 ms, p95 5.1 ms | reported (machine-dependent) |
+| recall@5 | 98.3% (116 checks) | over 80% |
+| hit@1 | 93.1% (116 checks) | higher is better |
+| MRR@10 | 0.857 (116 checks) | higher is better |
+| stale rate | 0.0% (145 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 237 results) | 0 |
+| tokens per brief | mean 85, max 256 (25 briefs) | about 1,000 |
+| tokens per recall | mean 42 (145 recalls) | reported |
+| recall time | p50 3.0 ms, p95 5.0 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
@@ -41,6 +41,7 @@ Network attempts during the run: 0
 | ranking | 5 | 100.0% | 80.0% | 0.750 |
 | retract | 2 | 100.0% | 100.0% | 1.000 |
 | stale | 9 | 100.0% | 100.0% | 1.000 |
+| stale-files | 9 | 100.0% | 100.0% | 1.000 |
 | supersede | 5 | 100.0% | 100.0% | 0.917 |
 | temporal | 9 | 100.0% | 100.0% | 0.789 |
 | usage | 6 | 100.0% | 100.0% | 0.875 |
@@ -137,6 +138,10 @@ Definitions are in `evals/README.md`.
 | stale-02-jadwal-review-eksplisit | stale | pattern | PASS |  |
 | stale-03-confirm-valid-lagi | stale | pattern | PASS |  |
 | stale-04-fakta-stabil-tidak-basi | stale | pattern | PASS |  |
+| stale-file-01-nilai-berubah | stale-files | pattern | PASS |  |
+| stale-file-02-perubahan-lain-tidak-menandai | stale-files | pattern | PASS |  |
+| stale-file-03-berkas-dihapus | stale-files | pattern | PASS |  |
+| stale-file-04-fungsi-diganti-nama | stale-files | pattern | PASS |  |
 | supersede-01-harga-lama-tidak-muncul | supersede | pattern | PASS |  |
 | supersede-02-rantai-tiga-versi | supersede | pattern | PASS |  |
 | supersede-03-riwayat-dengan-include-closed | supersede | pattern | PASS |  |
@@ -194,6 +199,7 @@ Reason: paraphrase suite (measures what semantic embeddings add)
 | proposal-03-ditolak-tidak-pernah-muncul | tokoku/seo-agent | 20 | 1000 |
 | retract-01-nilai-salah-kembali | tokoku/admin | 59 | 1000 |
 | stale-04-fakta-stabil-tidak-basi | tokoku/asisten | 55 | 1000 |
+| stale-file-01-nilai-berubah | proyekku/asisten | 109 | 1000 |
 | supersede-02-rantai-tiga-versi | tokoku/penulis | 58 | 1000 |
 
 ## Notes

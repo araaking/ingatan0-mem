@@ -1,0 +1,52 @@
+{
+  "id": "stale-file-03-berkas-dihapus",
+  "title": "The file a fact names is removed",
+  "category": "stale-files",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "proyekku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "write_file",
+      "path": "tools/sync_report.py",
+      "content": "def main():\n    pass\n"
+    },
+    {
+      "op": "remember",
+      "key": "tool",
+      "text": "tools/sync_report.py uploads the weekly report to the shared folder.",
+      "keywords": [
+        "project file"
+      ],
+      "entities": []
+    },
+    {
+      "op": "recall",
+      "query": "weekly report upload",
+      "expect_top5": [
+        "tool"
+      ],
+      "expect_status": {
+        "tool": "valid"
+      }
+    },
+    {
+      "op": "delete_file",
+      "path": "tools/sync_report.py"
+    },
+    {
+      "op": "recall",
+      "query": "weekly report upload",
+      "expect_top5": [
+        "tool"
+      ],
+      "expect_status": {
+        "tool": "check first"
+      }
+    }
+  ]
+}

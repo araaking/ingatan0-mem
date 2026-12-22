@@ -154,6 +154,7 @@ class InProcessDriver:
                 max_pinned=self.max_pinned,
                 require_approval=self.require_approval,
                 embeddings=self.embeddings,
+                project_dir=str((self.home / "_eval_project").resolve()),
             )
             found = self._contexts[actor] = open_context(scope)
         return found
@@ -272,6 +273,15 @@ class InProcessDriver:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         ingest.ingest_path(self.ctx(actor), target)
+
+    def write_file(self, rel_path: str, content: str | None) -> None:
+        """Write (or delete, with None) a file of the scenario's project folder."""
+        target = self.home / "_eval_project" / rel_path
+        if content is None:
+            target.unlink()
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
 
     def add_alias(self, actor: Actor, term: str, expands_to: list[str]) -> None:
         for canonical in expands_to:
