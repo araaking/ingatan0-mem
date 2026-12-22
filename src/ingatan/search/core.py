@@ -88,6 +88,7 @@ from ingatan.search.entity_graph import (
     expand_bridge_entities,
 )
 from ingatan.search.feedback import feedback_for_fact, feedback_for_facts
+from ingatan.search.gaps import gap_words as find_gap_words
 from ingatan.search.lexical import (
     _WORD,
     ALIAS_WEIGHT,
@@ -335,6 +336,8 @@ class RecallResult:
     explanations: dict[str, RecallExplain] = field(default_factory=dict)
     dropped: dict[str, str] = field(default_factory=dict)
     query_date_window: tuple[str, str] | None = None
+    # Query words found in no visible fact, set only when `gap_words=True` and results are weak.
+    unmatched: tuple[str, ...] = ()
 
 
 def status_of(
@@ -605,6 +608,7 @@ def recall(
     lexical_prf: bool | None = None,
     touch_throttle_seconds: float | None = None,
     reranker: rerank.CallableReranker | None = None,
+    gap_words: bool = False,
 ) -> RecallResult:
     """Facts (both files, visibility applied), document notes, and related facts."""
     eff_fusion = ctx.scope.fusion if fusion is None else fusion
@@ -632,12 +636,15 @@ def recall(
     )
     date_window: DateWindow | None = None
     search_query = query
+    # The words of a date phrase filter by date, so they are never reported as unmatched.
+    topic_query = query
     temporal_only = False
     if query and between_window is None:
         date_window, remainder = parse_query_date_window(
             query, reference=ref_dt, tz_name=ctx.scope.timezone
         )
         if date_window is not None:
+            topic_query = remainder
             temporal_only = all(t.casefold() in STOPWORDS for t in _tokens(remainder))
             if temporal_only:
                 search_query = remainder
@@ -1355,6 +1362,19 @@ def recall(
         and resolved_as_of is None
     ):
         _record_miss(ctx, query, reference=reference)
+    unmatched = (
+        find_gap_words(
+            ctx,
+            topic_query,
+            [" ".join([h.text, *h.entities, *h.keywords]) for h in hits]
+            + [note.text for note in notes],
+            validity_sql=validity_sql,
+            time_param=time_param,
+            superseded_sql=_only_superseded_sql("f") if superseded_in_play else None,
+        )
+        if gap_words
+        else []
+    )
     return RecallResult(
         facts=hits,
         notes=notes,
@@ -1362,4 +1382,5 @@ def recall(
         explanations=explanations,
         dropped=dropped if dropped is not None else {},
         query_date_window=(window.start, window.end) if window is not None else None,
+        unmatched=tuple(unmatched),
     )

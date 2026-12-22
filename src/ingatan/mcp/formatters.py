@@ -192,6 +192,18 @@ def _format_notes(notes: Sequence[search.NoteHit], *, remote: bool) -> list[str]
     return blocks
 
 
+def gap_line(words: tuple[str, ...]) -> str:
+    return f"No fact you can see has: {', '.join(words)}. Try a synonym, or treat it as not stored."
+
+
+def retry_hint(fact_id: str, words: Sequence[str]) -> str:
+    """One line offering the words of an earlier weak search as keywords of `fact_id`."""
+    return (
+        f"If {fact_id} answers your earlier search for {', '.join(words)}: remember its exact "
+        "text again (same tier, category and entities) with those words in keywords."
+    )
+
+
 def _render_recall(
     query: str,
     result: search.RecallResult,
@@ -208,7 +220,10 @@ def _render_recall(
     lines: list[str] = []
     if not result.facts:
         lines.append(f'No facts found for "{query}".')
-        lines.append("Try other wordings: synonyms, root words, Indonesian and English terms.")
+        if not result.unmatched:
+            lines.append("Try other wordings: synonyms, root words, Indonesian and English terms.")
+        else:
+            lines.append(gap_line(result.unmatched))
         rendered_ids: tuple[str, ...] = ()
         related_out = result.related
         notes_out = result.notes
@@ -269,6 +284,8 @@ def _render_recall(
             as_abstract=not details,
         )
         lines.append(header)
+        if result.unmatched:
+            lines.append(gap_line(result.unmatched))
         for hit in plan.full:
             if compact:
                 lines.append(_format_hit_compact(hit))

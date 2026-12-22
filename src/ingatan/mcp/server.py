@@ -34,6 +34,7 @@ from ingatan.mcp.formatters import (
     _history_text,
     _remember_text,
     _render_recall,
+    retry_hint,
 )
 from ingatan.mcp.schemas import (
     BRIEF_DOC,
@@ -354,6 +355,7 @@ def _exec_recall(
         between=between,
         # Deferred touching must not hide an empty answer from the miss log.
         record_miss=True,
+        gap_words=True,
     )
     text, rendered_ids = _render_recall(
         query,
@@ -366,6 +368,12 @@ def _exec_recall(
         ledger=ledger,
         skip_served=skip_served,
     )
+    if ledger is not None and not ctx.scope.read_only and as_of is None:
+        top = result.facts[0] if result.facts else None
+        found = (top.text, top.keywords) if top is not None and top.status == "valid" else None
+        words = ledger.misses.after_search(query, result.unmatched, found)
+        if top is not None and words:
+            text += "\n\n" + retry_hint(top.id, words)
     if defer_touch and not ctx.scope.read_only and as_of is None and rendered_ids:
         touch_facts(ctx, rendered_ids)
     return text
@@ -390,28 +398,33 @@ def _exec_remember(
     slot: str | None = None,
     *,
     session: str | None = None,
+    ledger: RecallLedger | None = None,
 ) -> str:
-    return _remember_text(
-        facts.remember(
-            ctx,
-            text,
-            keywords=keywords,
-            entities=entities,
-            tier=tier,
-            kind=kind,
-            category=category,
-            pinned=pinned,
-            review_after=review_after,
-            episode=episode,
-            check_conflicts=check_conflicts,
-            related_to=related_to,
-            dedup=dedup,
-            part_of=part_of,
-            derived_from=derived_from,
-            slot=slot,
-            source={"session": session} if session else None,
-        )
+    result = facts.remember(
+        ctx,
+        text,
+        keywords=keywords,
+        entities=entities,
+        tier=tier,
+        kind=kind,
+        category=category,
+        pinned=pinned,
+        review_after=review_after,
+        episode=episode,
+        check_conflicts=check_conflicts,
+        related_to=related_to,
+        dedup=dedup,
+        part_of=part_of,
+        derived_from=derived_from,
+        slot=slot,
+        source={"session": session} if session else None,
     )
+    reply = _remember_text(result)
+    if ledger is not None and result.fact_id:
+        words = ledger.misses.offer(text, [*(keywords or []), *(entities or [])])
+        if words:
+            reply += "\n\n" + retry_hint(result.fact_id, words)
+    return reply
 
 
 def _exec_supersede(ctx: Context, old: str, new: str) -> str:
@@ -541,6 +554,7 @@ TOOL_SPECS: tuple[_ToolSpec, ...] = (
         ),
         writes=True,
         uses_session=True,
+        uses_ledger=True,
     ),
     _ToolSpec(
         "supersede",

@@ -164,3 +164,12 @@ def test_recall_command_says_which_old_fact_a_hit_replaces(
     assert as_json["hits"][0]["replaces"] == old.fact_id
     closed = invoke("recall", "ongkir JNE Bandung", "--include-closed")
     assert "current version of" not in closed.output
+
+
+def test_recall_command_names_the_words_no_fact_has(invoke: Invoke, cli_ctx: Context) -> None:
+    _fact(cli_ctx)
+    result = invoke("recall", "asuransi")
+    assert result.exit_code == 0, result.output
+    assert "No fact you can see has: asuransi." in result.output
+    as_json = invoke("recall", "asuransi", "--json")
+    assert '"unmatched": ["asuransi"]' in as_json.output
