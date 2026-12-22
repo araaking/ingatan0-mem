@@ -150,7 +150,8 @@ def memory_status(ctx: Context) -> MemoryStatus:
     open_conflicts = len(open_pairs(ctx))
     pending_episodes = int(
         business.execute(
-            "SELECT count(*) FROM episodes WHERE agent = ? AND status = 'pending'",
+            "SELECT count(*) FROM episodes WHERE agent = ? AND status = 'pending' "
+            "AND actor_role NOT IN ('tool', 'tool_error')",
             (ctx.scope.agent,),
         ).fetchone()[0]
     )
