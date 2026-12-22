@@ -375,7 +375,7 @@ loads the model itself.
 One limit to know: one process holds one model. Servers of the same data folder that are
 configured for different local models make it load them in turn.
 
-Measured on Linux (2026-12-21, commit `152c836`, Linux 6.12.122+deb13-cloud-amd64 x86_64,
+Measured on Linux (2026-12-21, commit `30c4d53`, Linux 6.12.122+deb13-cloud-amd64 x86_64,
 Python 3.13.5, 8 logical CPUs, `xenova/multilingual-e5-small`; see [RAM.md](RAM.md)):
 
 | Mode | Session 1 MB | Session 2 MB | Session 3 MB | Shared process MB | Total MB |
@@ -407,7 +407,7 @@ this setting.
   ignored, and `ingatan doctor` counts the facts that still need `ingatan reindex`.
 - Long texts are split with sliding-window chunking (`EMBED_CHUNK_CHARS = 1200`,
   `EMBED_CHUNK_OVERLAP = 200`, `MAX_EMBED_CHUNKS = 8`) and combined with top-2 pooling
-  (`pool_chunk_scores`: `0.80 * s1 + 0.20 * ((s1 + s2) / 2.0)`). On LoCoMo (`152c836`,
+  (`pool_chunk_scores`: `0.80 * s1 + 0.20 * ((s1 + s2) / 2.0)`). On LoCoMo (`30c4d53`,
   2026-12-21; see [benchmarks/RESULTS.md](../benchmarks/RESULTS.md)), `locomo-session-e5`
   recovered from `0.870 / 0.755` (`0.724` MRR) on `3ce5aa0` to **`0.926 / 0.806` (`0.797` MRR)**
   (surpassing the word index `0.919 / 0.804`), and `locomo-turn-e5` rose from `0.890 / 0.777`
@@ -422,7 +422,7 @@ this setting.
   validity filter (`validity_sql`, `visible_sql`, category, date window) against the matched IDs
   before hydrating rows, so expired, retracted, superseded, or cross-agent/business rows are
   never returned. Matrices exceeding the byte cap (or runs without `numpy`) fall back to the
-  `SCAN_CHUNK_ROWS = 1024` streaming scan. Measured on `152c836` via
+  `SCAN_CHUNK_ROWS = 1024` streaming scan. Measured on `30c4d53` via
   `pytest -s tests/search/test_embed_matrix_cache.py -k test_matrix_cache_benchmark_1000_facts_384d`
   (`1000x384` int8): `cold = 5.61 ms`, `warm = 0.59 ms`, **`9.54x`** speedup.
 - Quantized arithmetic can differ slightly between CPU families. The cut-offs were measured

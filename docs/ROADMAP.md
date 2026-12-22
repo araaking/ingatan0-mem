@@ -47,7 +47,7 @@ starts by itself (`ingatan embeddings serve` runs it by hand). It stays **opt-in
 (`default = false`) unless the maintainer decides to make `shared` the default for the local
 provider.
 
-**Measured (Linux x86-64, Python 3.13.5, commit `152c836`, `xenova/multilingual-e5-small`).**
+**Measured (Linux x86-64, Python 3.13.5, commit `30c4d53`, `xenova/multilingual-e5-small`).**
 `scripts/measure_embed_ram.py --sessions 3` (matches [RAM.md](RAM.md) and [EMBEDDINGS.md](EMBEDDINGS.md)):
 
 | Mode | Session 1 | Session 2 | Session 3 | Shared proc | Total |

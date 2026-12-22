@@ -15,7 +15,7 @@ disagree.
 - **2026-12-06** (Windows 11, Python 3.14.3, Ingatan source at git commit `3ce5aa0`): `longmemeval-s-turn-e5`, `longmemeval-s-turn-rerun`, and the nine Claude question-answering runs.
 - **2026-12-17** (Linux, Python 3.13.5):
   - **v0.5 audit-upgrade retrieval & `muse-ember-1.1` QA runs (commits `c43d090` / `fc5fec8`)**: the four word-index retrieval runs (`longmemeval-s-session`, `locomo-turn`, `locomo-session` at `c43d090`, and `longmemeval-s-turn` at `fc5fec8` with `MMR_MAX_RERANK = 5`), refreshed 24,000-char QA contexts, and the two live `ingatan`-context `muse-ember-1.1` QA runs (`locomo-session-muse-ember`, `longmemeval-s-turn-muse-ember`) on the v0.5 word-index contexts at commit `fc5fec8`. The two `oracle` ceiling runs (`locomo-oracle-muse-ember`, `longmemeval-s-oracle-muse-ember`) remain unchanged since oracle sessions depend only on the dataset.
-- **2026-12-21** (Linux, Python 3.13.5, commit `152c836`):
+- **2026-12-21** (Linux, Python 3.13.5, commit `30c4d53`):
   - **Refreshed LoCoMo local-embedding (`-e5`) retrieval runs**: `locomo-turn-e5` and `locomo-session-e5` rerun with v0.5/v0.6 multi-chunk top-2 pooling and the contiguous vector matrix cache (the four `longmemeval-s-*` runs remain at their original commits/dates above).
   - **Offline epistemic & agent-task suites**: `Ingatan-Epistemic-v1` (60-case bilingual 6-axis suite via `python -m benchmarks epistemic`) and `evals.tasks` v2 (20 action-verified tasks via `python -m evals.tasks`).
 
@@ -109,13 +109,13 @@ latest write). Results across small edits remain stable to around one question i
 ### What the embedding model does to retrieval
 
 `longmemeval-s-turn-e5` was recorded on the 2026-12-06 baseline (`3ce5aa0`); `locomo-turn-e5` and
-`locomo-session-e5` were rerun on 2026-12-21 (`152c836`):
+`locomo-session-e5` were rerun on 2026-12-21 (`30c4d53`):
 
 - Against the 2026-12-06 baseline (`3ce5aa0`), LongMemEval-S turn-unit `recall_any@5` went from
   0.953 to 0.981 and `recall_all@5` from 0.830 to 0.874.
 - On 2026-12-06 (`3ce5aa0`), LoCoMo session-unit retrieval dropped with the small embedding model
   (`0.893 -> 0.870` `recall_any@5`, `0.779 -> 0.755` `recall_all@5`, `0.724` MRR) and turn-unit
-  reached `0.890 / 0.777` (`0.750` MRR). Under v0.5/v0.6 (`152c836`, combining sliding-window
+  reached `0.890 / 0.777` (`0.750` MRR). Under v0.5/v0.6 (`30c4d53`, combining sliding-window
   multi-chunk top-2 pooling, the contiguous vector matrix cache, and v0.5 ranking/entity-bridge
   improvements), both LoCoMo `-e5` runs recovered and now surpass the word index:
   - `locomo-session-e5`: `recall_any@5` `0.870 -> 0.926` (+0.056; word index `0.919`),
@@ -259,7 +259,7 @@ the four `muse-ember-1.1` runs cost at most $2.65 combined.
 
 Alongside public retrieval/QA benchmarks, Ingatan tracks two offline, zero-API-key suites covering
 epistemic correctness, multi-hop entity bridging, token efficiency, privacy isolation, and
-action-verified agent task behavior (rerun at commit `152c836` on Linux, Python 3.13.5, 2026-12-21).
+action-verified agent task behavior (rerun at commit `30c4d53` on Linux, Python 3.13.5, 2026-12-21).
 
 ### `Ingatan-Epistemic-v1` (60 bilingual cases)
 

@@ -84,7 +84,7 @@ python scripts/measure_embed_ram.py --sessions 3 --shared   # three sessions, on
 
 The last two add up the resident memory of processes that are alive at the same time
 (`[embeddings] shared`, see [EMBEDDINGS.md](EMBEDDINGS.md)). Measured on Linux
-(2026-12-21, commit `152c836`, Linux 6.12.122+deb13-cloud-amd64 x86_64, Python 3.13.5,
+(2026-12-21, commit `30c4d53`, Linux 6.12.122+deb13-cloud-amd64 x86_64, Python 3.13.5,
 8 logical CPUs, `xenova/multilingual-e5-small`):
 
 | Mode | Session 1 MB | Session 2 MB | Session 3 MB | Shared process MB | Total MB |

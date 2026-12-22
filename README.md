@@ -538,7 +538,7 @@ Kecepatan di `scripts/bench_scale.py` (korpus sintetis 60 kata, kasus terburuk):
 
 ### Benchmark publik
 
-Dijalankan sendiri, satu kali per konfigurasi, pada LongMemEval-S (470 pertanyaan yang bisa dijawab) dan LoCoMo (1.536 pertanyaan yang bisa dijawab dan punya bukti): run indeks kata v0.5 (`c43d090` / `fc5fec8`) dan QA `muse-ember-1.1` pada konteks v0.5 (`fc5fec8`) pada 2026-12-17 (Linux, Python 3.13.5), run ulang model lokal LoCoMo (`locomo-{turn,session}-e5`) pada 2026-12-21 (`152c836`, Linux, Python 3.13.5), sedangkan `longmemeval-s-turn-e5` dan QA Claude pada 2026-12-06 (Windows 11, Python 3.14.3). Retrieval mengukur apakah sesi bukti masuk 5 teratas, tanpa LLM; tiap giliran percakapan disimpan sebagai satu fakta. "Dengan model" memakai model embedding lokal opsional.
+Dijalankan sendiri, satu kali per konfigurasi, pada LongMemEval-S (470 pertanyaan yang bisa dijawab) dan LoCoMo (1.536 pertanyaan yang bisa dijawab dan punya bukti): run indeks kata v0.5 (`c43d090` / `fc5fec8`) dan QA `muse-ember-1.1` pada konteks v0.5 (`fc5fec8`) pada 2026-12-17 (Linux, Python 3.13.5), run ulang model lokal LoCoMo (`locomo-{turn,session}-e5`) pada 2026-12-21 (`30c4d53`, Linux, Python 3.13.5), sedangkan `longmemeval-s-turn-e5` dan QA Claude pada 2026-12-06 (Windows 11, Python 3.14.3). Retrieval mengukur apakah sesi bukti masuk 5 teratas, tanpa LLM; tiap giliran percakapan disimpan sebagai satu fakta. "Dengan model" memakai model embedding lokal opsional.
 
 | Dataset | Retrieval | recall_any@5 | recall_all@5 |
 |---|---|---|---|
@@ -560,7 +560,7 @@ Tanpa konteks apa pun, penjawab benar 0 dari 329 pertanyaan LoCoMo yang bisa dij
 
 ### Benchmark epistemik & tugas agen
 
-Dua rangkaian evaluasi luring tanpa API key (dijalankan pada commit `152c836`, Linux Python 3.13.5, 2026-12-21):
+Dua rangkaian evaluasi luring tanpa API key (dijalankan pada commit `30c4d53`, Linux Python 3.13.5, 2026-12-21):
 
 - **`Ingatan-Epistemic-v1`** (`python -m benchmarks epistemic`, [`benchmarks/results/epistemic/ingatan-epistemic-v1.json`](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/results/epistemic/ingatan-epistemic-v1.json)): **60 / 60 lulus (100,0%)** di 6 sumbu (10 kasus per sumbu: 5 ID + 5 EN), **0,0000 leak rate**, **0 kebocoran byte `forget`**, dan **48,9% penghematan token L0 rata-rata**.
 
@@ -1119,7 +1119,7 @@ Speed in `scripts/bench_scale.py` (a synthetic 60-word corpus, a hard case): on 
 
 ### Public benchmarks
 
-Run by us, once per configuration, on LongMemEval-S (470 answerable questions) and LoCoMo (1,536 answerable questions with evidence): the v0.5 word-index runs (`c43d090` / `fc5fec8`) and live `muse-ember-1.1` QA runs on the v0.5 contexts (`fc5fec8`) on 2026-12-17 (Linux, Python 3.13.5), the rerun local-model LoCoMo runs (`locomo-{turn,session}-e5`) on 2026-12-21 (`152c836`, Linux, Python 3.13.5), and `longmemeval-s-turn-e5` plus Claude QA runs on 2026-12-06 (Windows 11, Python 3.14.3). Retrieval measures whether the gold evidence sessions come back in the top 5, with no LLM; every conversation turn is stored as one fact. "With the model" uses the optional local embedding model.
+Run by us, once per configuration, on LongMemEval-S (470 answerable questions) and LoCoMo (1,536 answerable questions with evidence): the v0.5 word-index runs (`c43d090` / `fc5fec8`) and live `muse-ember-1.1` QA runs on the v0.5 contexts (`fc5fec8`) on 2026-12-17 (Linux, Python 3.13.5), the rerun local-model LoCoMo runs (`locomo-{turn,session}-e5`) on 2026-12-21 (`30c4d53`, Linux, Python 3.13.5), and `longmemeval-s-turn-e5` plus Claude QA runs on 2026-12-06 (Windows 11, Python 3.14.3). Retrieval measures whether the gold evidence sessions come back in the top 5, with no LLM; every conversation turn is stored as one fact. "With the model" uses the optional local embedding model.
 
 | Dataset | Retrieval | recall_any@5 | recall_all@5 |
 |---|---|---|---|
@@ -1141,7 +1141,7 @@ With no context at all, the answerer gets 0 of 329 answerable LoCoMo questions r
 
 ### Epistemic & agent-task benchmarks
 
-Two offline, zero-API-key suites run at commit `152c836` (Linux, Python 3.13.5, 2026-12-21):
+Two offline, zero-API-key suites run at commit `30c4d53` (Linux, Python 3.13.5, 2026-12-21):
 
 - **`Ingatan-Epistemic-v1`** (`python -m benchmarks epistemic`, [`benchmarks/results/epistemic/ingatan-epistemic-v1.json`](https://github.com/araaking/ingatan0-mem/blob/main/benchmarks/results/epistemic/ingatan-epistemic-v1.json)): **60 / 60 PASS (100.0%)** across 6 axes (10 cases each: 5 ID + 5 EN), **0.0000 leak rate**, **0 forget byte leaks**, and **48.9% mean L0 token savings**.
 

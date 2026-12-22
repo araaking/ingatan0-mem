@@ -18,7 +18,7 @@
   "facts_stored": 272,
   "facts_refused": 0,
   "ingatan_version": "0.5.0",
-  "git_commit": "152c83637101168e43ae2a2ebedc310c189b2cbf",
+  "git_commit": "30c4d5365c29b82f16147122d5df50bce10dd1e7",
   "python": "3.13.5",
   "platform": "Linux-6.12.122+deb13-cloud-amd64-x86_64-with-glibc2.41",
   "started": "2026-12-21T23:44:23Z",
