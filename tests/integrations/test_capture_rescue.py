@@ -317,22 +317,36 @@ def test_facts_shown_before_an_edit(
 # ---- installers -------------------------------------------------------------------------
 
 
-def test_install_widens_the_old_matcher_and_adds_the_edit_hook_when_on(
+def test_hooks_of_features_that_are_off_are_not_installed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = tmp_path / "settings.json"
-    old = json.loads(json.dumps(install.HOOK_ENTRIES["PostToolUse"]))
-    old["matcher"] = "Bash|PowerShell"
-    settings.write_text(json.dumps({"hooks": {"PostToolUse": [old]}}), encoding="utf-8")
-    change = install.hooks_change(settings)
-    assert change is not None
-    after = json.loads(change.after)["hooks"]
-    assert after["PostToolUse"] == [install.HOOK_ENTRIES["PostToolUse"]]
-    assert "PreToolUse" not in after
 
+    def install_claude() -> dict[str, Any]:
+        change = install.hooks_change(settings)
+        assert change is not None
+        settings.write_text(change.after, encoding="utf-8")
+        return json.loads(change.after)["hooks"]
+
+    def install_codex(env: dict[str, str]) -> dict[str, Any]:
+        change = codex_install.hooks_json_change(tmp_path, env=env)
+        assert change is not None
+        path = codex_install.codex_home(tmp_path, env) / "hooks.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(change.after, encoding="utf-8")
+        return json.loads(change.after)["hooks"]
+
+    plain = install_claude()
+    assert plain["PostToolUse"][0]["matcher"] == "Bash|PowerShell"
+    assert "PreToolUse" not in plain
+    assert install.hooks_change(settings) is None  # nothing left to do while they are off
+    assert install_codex({})["PostToolUse"][0]["matcher"] == "Bash"
+
+    monkeypatch.setenv("INGATAN_USAGE_REMINDER", "1")
     monkeypatch.setenv("INGATAN_FILE_RECALL", "1")
-    settings.write_text(change.after, encoding="utf-8")
-    again = install.hooks_change(settings)
-    assert again is not None and "PreToolUse" in json.loads(again.after)["hooks"]
-    codex = codex_install.hooks_json_change(tmp_path, env={"INGATAN_FILE_RECALL": "1"})
-    assert codex is not None and "PreToolUse" in json.loads(codex.after)["hooks"]
+    on = install_claude()
+    assert "mcp__ingatan__.*" in on["PostToolUse"][0]["matcher"]
+    assert len(on["PostToolUse"]) == 1 and "PreToolUse" in on
+    codex = install_codex({"INGATAN_USAGE_REMINDER": "1", "INGATAN_FILE_RECALL": "1"})
+    assert codex["PostToolUse"][0]["matcher"] == "Bash|mcp__ingatan__.*"
+    assert len(codex["PostToolUse"]) == 1 and "PreToolUse" in codex

@@ -36,7 +36,7 @@ Running `ingatan setup --client codex --yes` atomically merges the following int
 1. `[mcp_servers.ingatan]` (`command = "ingatan"`, `args = ["serve"]`, `env = { INGATAN_AGENT = "codex" }`).
 2. `[features] hooks = true` (Codex enables hooks by default; the key is written so they stay on).
 3. `~/.codex/hooks.json` entries for `SessionStart`, `UserPromptSubmit`, `Stop`, `PostToolUse`
-   (matcher `Bash|mcp__ingatan__.*`), `PreCompact`, and `SubagentStart`, in the nested shape
+   (matcher `Bash`; with `[hooks] usage_reminder` on also `mcp__ingatan__.*`), `PreCompact`, and `SubagentStart`, in the nested shape
    Codex documents (`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "..."}]}]}}`),
    each running `ingatan hook --harness codex --agent codex <event>`. Hooks written flat by an older
    version are wrapped into that shape. Approve new hooks once with `/hooks` in Codex.
