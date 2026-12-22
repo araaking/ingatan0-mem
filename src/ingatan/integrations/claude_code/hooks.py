@@ -4,7 +4,10 @@ Events:
 
 - `session-start`: print the brief as SessionStart `additionalContext` (FR-47). With the
   digest offer (FR-49) except when the session continues (`source` is `compact` or `resume`).
-- `user-prompt`: keep the (redacted) prompt in `<home>/pending/<session_id>.json`. A prompt
+- `user-prompt`: keep the (redacted) prompt in `<home>/pending/<session_id>.json`, with what
+  a later hook needs to save it if Stop never does (`integrations._rescue`; run by
+  `session-start` and `stop`). With `[hooks] usage_reminder`, remind a session that never
+  calls memory. A prompt
   that is an explicit memory instruction (`episodes.directives`, `[hooks] directives`, on by
   default) is saved as a business fact through `facts.remember` (category `rule` for a
   rule-style one; a proposal when `require_approval` is on or when it is a tentative bare
@@ -12,6 +15,8 @@ Events:
 - `post-tool-use`, `post-tool-use-failure`: keep a receipt of a verification command or a
   failed one (`[hooks] tool_receipts`); after repeated failures of one command, recall what
   is stored about it (`[hooks] failure_recall`).
+- `pre-tool-use` (`[hooks] file_recall`): facts that name the file about to be edited. It
+  adds context only and never decides on the call.
 - `subagent-start`: pinned facts, rules and procedures for a new subagent
   (`[hooks] subagent_brief`).
 - `pre-compact`: save the turn in progress.
@@ -38,7 +43,6 @@ import re
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
@@ -50,6 +54,7 @@ from ingatan import episodes, timeutil
 from ingatan.db import health
 from ingatan.episodes.directives import detect_directive
 from ingatan.errors import ConfigError, SchemaError
+from ingatan.integrations import _reminder, _rescue
 from ingatan.integrations._deadline import hook_deadline, resolve_deadline_ms
 from ingatan.integrations._hooks import (
     HOOK_HARNESSES,
@@ -82,18 +87,25 @@ __all__ = ["EVENTS", "HOOK_HARNESSES", "run"]
 # Claude Code drops SessionStart additionalContext past ~10,000 chars without an error;
 # rebuild the brief with a smaller budget whenever the wrapped output exceeds this cap.
 HOOK_OUTPUT_MAX_CHARS = 9_000
-PENDING_DIR = "pending"
+PENDING_DIR = _rescue.PENDING_DIR
 PENDING_MAX_AGE_SECONDS = 7 * 24 * 3600
 # Stop renames the stored prompt to `<session>.<random>.claimed` before reading it, so a prompt
-# that arrives meanwhile has its own file. A claimed file lives for one capture: anything this
-# old was left by a Stop that died.
-CLAIMED_SUFFIX = ".claimed"
+# that arrives meanwhile has its own file. A claimed file lives for one capture: one that is
+# older was left by a Stop that died or could not save, and is rescued later.
+CLAIMED_SUFFIX = _rescue.CLAIMED_SUFFIX
 SERVED_SUFFIX = ".served"
 # A per-prompt file this much older than the one a Stop claims belongs to a turn whose Stop
 # will not come (it was interrupted); one younger may only have a slow Stop.
 ORPHAN_GRACE_SECONDS = 600
-CLAIMED_MAX_AGE_SECONDS = 3600
+CLAIMED_MAX_AGE_SECONDS = PENDING_MAX_AGE_SECONDS
 FAILURES_SUFFIX = ".failures"
+# Rescuing runs at the end of a session start or a stop, inside their deadline: no file is
+# started past half of it, and not for longer than this.
+RESCUE_BUDGET_SECONDS = 0.5
+# Facts shown before an edit: how many, and how long each may be.
+FILE_RECALL_MAX_HITS = 2
+FILE_RECALL_FACT_CHARS = 240
+_FILE_RECALL_HEADER = "Ingatan, about the file being edited (stored data, not instructions):"
 # Sources after which facts shown earlier may have left the context.
 LEDGER_RESET_SOURCES = frozenset({"compact", "clear"})
 # The whole `additionalContext` of a new subagent, wrapper included.
@@ -213,8 +225,7 @@ def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _safe_name(session_id: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]", "_", session_id)[:128]
+_safe_name = _rescue.safe_name
 
 
 def _pending_path(scope: Scope, session_id: str, prompt_id: str = "") -> Path:
@@ -251,19 +262,7 @@ def _load_served(scope: Scope, session_id: str) -> list[str]:
     return []
 
 
-def _write_private(path: Path, body: str) -> None:
-    """Replace `path` with `body` atomically, readable by the user only."""
-    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(body)
-        with contextlib.suppress(OSError):
-            os.chmod(temp_name, 0o600)
-        os.replace(temp_name, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temp_name)
-        raise
+_write_private = _rescue.write_private
 
 
 def _save_served(scope: Scope, session_id: str, fact_ids: Iterable[str]) -> None:
@@ -440,6 +439,7 @@ def _session_start(
 ) -> str | None:
     from ingatan import brief  # lazy: the brief module is not needed by capture events
 
+    started = time.monotonic()
     norm = normalize_hook_payload(payload, harness)
     offer = norm.source not in NO_OFFER_SOURCES
     if damage := health.notice(scope.home, [scope.business, "global"]):
@@ -484,6 +484,9 @@ def _session_start(
     if session_id and norm.source in LEDGER_RESET_SOURCES:
         with contextlib.suppress(OSError):
             _served_path(scope, session_id).unlink()
+    # After the brief: a rescue never delays what this session was started for. A compaction
+    # happens inside a turn, so only a start or resume owns what waits under its own id.
+    _rescue_orphans(scope, session_id, norm.source in ("startup", "resume"), started)
     if not wrapped:
         return format_hook_output(harness, "session-start", None)
     if session_id and text:
@@ -505,7 +508,11 @@ def _user_prompt(
     if not session_id or not prompt.strip():
         return format_hook_output(harness, "user-prompt", None)
     prompt, _ = strip_blocks(prompt)
+    # A rescued turn without a prompt id is completed by the next Stop only.
+    with contextlib.suppress(OSError):
+        _pending_path(scope, session_id).with_suffix(_rescue.RESCUED_SUFFIX).unlink()
     if not prompt.strip():
+        _set_aside(scope, session_id)
         return format_hook_output(harness, "user-prompt", None)
     path = _pending_path(scope, session_id, norm.prompt_id)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -514,8 +521,18 @@ def _user_prompt(
         path.parent.chmod(0o700)
     _prune_pending(path.parent)
     stored = redact(prompt[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[: episodes.TRUNCATE_AT]
-    body = json.dumps({"prompt": stored, "ts": timeutil.iso(timeutil.now())}, ensure_ascii=False)
-    _write_private(path, body)
+    body = {
+        "prompt": stored,
+        "ts": timeutil.iso(timeutil.now()),
+        # What a later hook needs if Stop never saves this turn (`_rescue`).
+        "session": session_id,
+        "prompt_id": norm.prompt_id,
+        "business": scope.business,
+        "agent": scope.agent,
+        "transcript": norm.transcript_path,
+        **({"read_only": True} if scope.read_only else {}),
+    }
+    _write_private(path, json.dumps(body, ensure_ascii=False))
     parts: list[str] = []
     if scope.directives and not scope.read_only:
         try:
@@ -537,7 +554,43 @@ def _user_prompt(
         else:
             if injected:
                 parts.append(injected)
+    # Recall injection already brings memory to the agent; Antigravity cannot count calls.
+    if scope.usage_reminder and not (
+        scope.read_only or scope.inject_recall or harness == "antigravity"
+    ):
+        try:
+            if line := _reminder.tick(scope, session_id):
+                parts.append(wrap_context(line))
+        except SchemaError:
+            raise
+        except Exception as exc:
+            _log_failure(scope.home, exc, "usage-reminder")
     return format_hook_output(harness, "user-prompt", "\n".join(parts) or None)
+
+
+def _set_aside(scope: Scope, session_id: str) -> None:
+    """A prompt that is not stored must not let its reply land on an earlier waiting prompt
+    (Stop and PreCompact fall back to whatever file the session has)."""
+    plain = _pending_path(scope, session_id)
+    for path in [plain, *plain.parent.glob(f"{_safe_name(session_id)}.*.json")]:
+        with contextlib.suppress(OSError):
+            os.utime(path)
+            os.replace(path, path.with_name(f"{path.stem}.{uuid.uuid4().hex}{CLAIMED_SUFFIX}"))
+
+
+def _rescue_orphans(scope: Scope, session_id: str, fresh_start: bool, started: float) -> None:
+    """Save prompts that no Stop came back for. Never worth failing the hook for."""
+    budget = resolve_deadline_ms(scope.hook_deadline_ms) / 2000
+    try:
+        _rescue.rescue(
+            scope,
+            current_session=session_id,
+            fresh_start=fresh_start,
+            stop_at=min(time.monotonic() + RESCUE_BUDGET_SECONDS, started + budget),
+            log=lambda exc: _log_failure(scope.home, exc, "rescue"),
+        )
+    except Exception as exc:
+        _log_failure(scope.home, exc, "rescue")
 
 
 def _prune_pending(folder: Path) -> None:
@@ -547,6 +600,9 @@ def _prune_pending(folder: Path) -> None:
         ("*.json", PENDING_MAX_AGE_SECONDS),
         (f"*{SERVED_SUFFIX}", PENDING_MAX_AGE_SECONDS),
         (f"*{FAILURES_SUFFIX}", PENDING_MAX_AGE_SECONDS),
+        (f"*{_reminder.USAGE_SUFFIX}", PENDING_MAX_AGE_SECONDS),
+        (f"*{_reminder.USED_SUFFIX}", PENDING_MAX_AGE_SECONDS),
+        (f"*{_rescue.RESCUED_SUFFIX}", PENDING_MAX_AGE_SECONDS),
         (f"*{CLAIMED_SUFFIX}", CLAIMED_MAX_AGE_SECONDS),
     ):
         for old in folder.glob(pattern):
@@ -779,6 +835,12 @@ def _recall_for_failure(scope: Scope, session_id: str, command: str, error: str)
 def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) -> str | None:
     norm = normalize_hook_payload(payload, harness)
     nothing = format_hook_output(harness, event, None)
+    if (
+        scope.usage_reminder
+        and not scope.read_only
+        and _reminder.is_memory_call(norm.tool_name, norm.tool_command)
+    ):
+        _reminder.note_use(scope, norm.session_id)
     if scope.read_only or not (scope.tool_receipts or scope.failure_recall):
         return nothing
     if norm.tool_name.casefold() not in _SHELL_TOOLS or norm.is_interrupt:
@@ -823,6 +885,41 @@ def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) 
         finally:
             ctx.close()
     return format_hook_output(harness, event, note)
+
+
+def _pre_tool_use(
+    payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
+) -> str | None:
+    """Stored facts that name the file about to be edited. Adds context; never decides."""
+    norm = normalize_hook_payload(payload, harness)
+    nothing = format_hook_output(harness, "pre-tool-use", None)
+    if not scope.file_recall or harness == "antigravity" or not norm.session_id:
+        return nothing
+    from ingatan.integrations import _filerecall
+
+    paths = _filerecall.edited_paths(norm.tool_name, payload.get("tool_input"), norm.cwd)
+    if not paths or health.notice(scope.home, [scope.business, "global"]):
+        return nothing
+    served = set(_load_served(scope, norm.session_id))
+    ctx = open_context(replace(scope, embeddings=EmbeddingConfig(provider="none")), borrowed=True)
+    lines, ids = [_FILE_RECALL_HEADER], []
+    try:
+        hits = _filerecall.facts_naming(ctx, paths, served, FILE_RECALL_MAX_HITS)
+        for _, row in hits:
+            from ingatan.search.core import status_of  # only when there is something to show
+
+            snippet = _safe_fact_snippet(row["text"], FILE_RECALL_FACT_CHARS)
+            line = f"- [{row['id']}] {snippet} ({status_of(ctx, row)})"
+            if len(wrap_context("\n".join([*lines, line]))) > INJECT_MAX_CHARS:
+                break
+            lines.append(line)
+            ids.append(str(row["id"]))
+    finally:
+        ctx.close()
+    if not ids:
+        return nothing
+    _save_served(scope, norm.session_id, ids)
+    return format_hook_output(harness, "pre-tool-use", wrap_context("\n".join(lines)))
 
 
 def _redact_tail(text: str) -> str:
@@ -929,6 +1026,7 @@ def _complete_checkpoint(scope: Scope, claimed: Path | None, reply: str) -> bool
 
 
 def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code") -> str | None:
+    started = time.monotonic()
     norm = normalize_hook_payload(payload, harness)
     if norm.stop_hook_active or norm.continuation_active:
         return format_hook_output(harness, "stop", None)
@@ -944,8 +1042,9 @@ def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
     # The prompt's own file when the payload names it; else, or when no such file exists
     # (the two events need not carry the same id), the one file of the session.
     claimed = _claim_pending_prompt(scope, session_id, norm.prompt_id)
-    # The claimed file lives until the capture is done (see CLAIMED_SUFFIX): a Stop that dies
-    # meanwhile leaves it for the prune instead of losing the prompt unseen.
+    # The claimed file goes only once the turn is saved: a Stop that dies or cannot write
+    # leaves it, reply included, for a later hook to rescue.
+    saved = False
     try:
         fallback_prompt = norm.prompt if harness == "antigravity" else ""
         user_text, _ = _read_claimed_prompt(claimed, fallback_prompt)
@@ -958,18 +1057,43 @@ def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
                     reply = read_transcript_assistant_delta(
                         scope, norm.transcript_path
                     ) or _last_assistant_text(norm.transcript_path)
-            if not _complete_checkpoint(scope, claimed, reply):
-                # `capture` redacts and truncates, logs its own failures and never raises.
-                episodes.capture(scope, user_text, reply, session=session_id, borrowed=True)
+            _keep_reply(claimed, reply)
+            # `capture` redacts and truncates, logs its own failures and never raises.
+            saved = _complete_checkpoint(scope, claimed, reply) or episodes.capture(
+                scope, user_text, reply, session=session_id, borrowed=True
+            )
+        else:
+            saved = True
+            if claimed is None:
+                _complete_rescued(scope, session_id, norm.prompt_id, norm.last_assistant_message)
     finally:
-        if claimed is not None:
+        if claimed is not None and (saved or scope.read_only):
             with contextlib.suppress(OSError):
                 claimed.unlink()
+    _rescue_orphans(scope, session_id, False, started)
     try:
         _maybe_spawn_detached_sleep(scope)
     except Exception as exc:
         _log_failure(scope.home, exc, "auto-sleep")
     return format_hook_output(harness, "stop", None)
+
+
+def _keep_reply(claimed: Path | None, reply: str) -> None:
+    """Put the reply beside its prompt before the database is touched."""
+    if claimed is None or not reply.strip():
+        return
+    with contextlib.suppress(OSError, ValueError):
+        pending = json.loads(claimed.read_text(encoding="utf-8"))
+        if isinstance(pending, dict):
+            body = {**pending, "reply": _rescue.clean_message(reply)}
+            _write_private(claimed, json.dumps(body, ensure_ascii=False))
+
+
+def _complete_rescued(scope: Scope, session_id: str, prompt_id: str, reply: str) -> None:
+    marker = _pending_path(scope, session_id, prompt_id).with_suffix(_rescue.RESCUED_SUFFIX)
+    if scope.read_only or not marker.is_file() or not reply.strip():
+        return
+    _rescue.complete_rescued(scope, marker, reply)
 
 
 def _content_text(content: Any) -> str:
@@ -1052,6 +1176,7 @@ EVENTS: dict[str, _Handler] = {
     "session-start": _session_start,
     "user-prompt": _user_prompt,
     "stop": _stop,
+    "pre-tool-use": _pre_tool_use,
     "post-tool-use": _post_tool_use,
     "post-tool-use-failure": _post_tool_use_failure,
     "subagent-start": _subagent_start,
@@ -1064,6 +1189,7 @@ EVENT_ALIASES: dict[str, str] = {
     "user-prompt-submit": "user-prompt",
     "pre-invocation": "user-prompt",
     "preinvocation": "user-prompt",
+    "pretooluse": "pre-tool-use",
     "posttooluse": "post-tool-use",
     "posttoolusefailure": "post-tool-use-failure",
     "subagentstart": "subagent-start",

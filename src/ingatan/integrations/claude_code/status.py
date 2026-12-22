@@ -10,14 +10,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ingatan.integrations._rescue import CLAIMED_GRACE_SECONDS, CLAIMED_SUFFIX
 from ingatan.integrations.claude_code.install import (
-    HOOK_ENTRIES,
     SETTINGS_FILE,
     _has_ingatan_hook,  # pyright: ignore[reportPrivateUsage]
     _runs_ingatan_hook,  # pyright: ignore[reportPrivateUsage]
     _runs_stop_hook,  # pyright: ignore[reportPrivateUsage]
+    has_old_matcher,
+    hook_entries,
 )
-from ingatan.scope import Scope, db_path
+from ingatan.scope import Scope, db_path, resolve_hook_opt_in
 
 __all__ = [
     "CaptureHealth",
@@ -44,6 +46,8 @@ class HookInstallState:
     has_async_stop: bool = False
     parse_error: str | None = None
     needs_path: bool = False
+    # An Ingatan hook still has the matcher of an earlier version.
+    old_matcher: bool = False
 
     @property
     def all_installed(self) -> bool:
@@ -76,28 +80,28 @@ def _uses_existing_abs_command(handler: Any) -> bool:
 
 def _inspect_settings(path: Path) -> HookInstallState:
     if not path.is_file():
-        return HookInstallState(path=path, exists=False, missing_events=tuple(HOOK_ENTRIES))
+        return HookInstallState(path=path, exists=False, missing_events=tuple(hook_entries()))
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return HookInstallState(
-            path=path, exists=True, missing_events=tuple(HOOK_ENTRIES), parse_error=str(exc)
+            path=path, exists=True, missing_events=tuple(hook_entries()), parse_error=str(exc)
         )
     if not isinstance(raw, dict):
         return HookInstallState(
             path=path,
             exists=True,
-            missing_events=tuple(HOOK_ENTRIES),
+            missing_events=tuple(hook_entries()),
             parse_error="not a JSON object",
         )
     hooks_obj: Any = raw.get("hooks")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
     if not isinstance(hooks_obj, dict):
-        return HookInstallState(path=path, exists=True, missing_events=tuple(HOOK_ENTRIES))
+        return HookInstallState(path=path, exists=True, missing_events=tuple(hook_entries()))
     installed: list[str] = []
     missing: list[str] = []
     has_async_stop = False
     needs_path = False
-    for event in HOOK_ENTRIES:
+    for event in hook_entries():
         entries: Any = hooks_obj.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
         if _has_ingatan_hook(entries):
             installed.append(event)
@@ -122,6 +126,7 @@ def _inspect_settings(path: Path) -> HookInstallState:
         missing_events=tuple(missing),
         has_async_stop=has_async_stop,
         needs_path=needs_path,
+        old_matcher=has_old_matcher(hooks_obj),  # pyright: ignore[reportUnknownArgumentType]
     )
 
 
@@ -163,11 +168,13 @@ def _inspect_pending(home: Path) -> tuple[int, float | None]:
     now = time.time()
     count = 0
     oldest: float | None = None
-    for path in folder.glob("*.json"):
+    for path in [*folder.glob("*.json"), *folder.glob(f"*{CLAIMED_SUFFIX}")]:
         try:
             age = max(0.0, now - path.stat().st_mtime)
         except OSError:
             continue
+        if path.name.endswith(CLAIMED_SUFFIX) and age < CLAIMED_GRACE_SECONDS:
+            continue  # a Stop is at work on it
         count += 1
         if oldest is None or age > oldest:
             oldest = age
@@ -236,8 +243,15 @@ def inspect_capture_health(
                 f"Ingatan hooks ({', '.join(both)}) are in both {user_state.path} and "
                 f"{proj_state.path}, so they run twice. Remove them from one of the two files."
             )
+    if resolve_hook_opt_in("usage_reminder"):
+        for state, flag in ((proj_state, ""), (user_state, " --user")):
+            if state.old_matcher:
+                warnings.append(
+                    f"{state.path} does not show Ingatan's own tool calls to the hook, so the "
+                    f"usage reminder cannot see them. Run `ingatan hooks install{flag}`."
+                )
     installed = {*proj_state.installed_events, *user_state.installed_events}
-    missing = [e for e in HOOK_ENTRIES if e not in installed]
+    missing = [e for e in hook_entries() if e not in installed]
     if installed and missing:
         flag = " --user" if user_state.installed_events else ""
         warnings.append(
@@ -251,7 +265,9 @@ def inspect_capture_health(
         warnings.append(
             f"{pending_files} pending prompt file(s) waiting in {home / PENDING_DIR}{age_note}"
             f"{ep_note}: Stop hook may not be running or finishing. "
-            "Run `ingatan hooks install` and inspect `capture-errors.log`."
+            "Run `ingatan hooks install` and inspect `capture-errors.log`. A later session start "
+            "or stop saves them as episodes; one left by an older version that cannot be "
+            "attributed is removed after 7 days."
         )
     if (proj_state.needs_path or user_state.needs_path) and not on_path:
         warnings.append(
