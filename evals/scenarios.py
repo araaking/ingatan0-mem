@@ -28,6 +28,7 @@ __all__ = [
 
 CATEGORIES = (
     "stale",
+    "stale-files",
     "supersede",
     "leak-agent",
     "leak-business",
@@ -64,6 +65,8 @@ OPS = (
     "approve",
     "reject",
     "advance_days",
+    "write_file",
+    "delete_file",
     "link",
     "recall",
     "brief",
@@ -112,6 +115,8 @@ _FIELDS: dict[str, tuple[set[str], set[str]]] = {
     "approve": ({"key"}, set()),
     "reject": ({"key"}, set()),
     "advance_days": ({"days"}, set()),
+    "write_file": ({"path", "content"}, set()),
+    "delete_file": ({"path"}, set()),
     "link": ({"from", "to"}, {"relation"}),
     "ingest": ({"path", "content"}, set()),
     "alias": ({"term", "expands_to"}, set()),

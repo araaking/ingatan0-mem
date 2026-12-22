@@ -1,0 +1,76 @@
+{
+  "id": "stale-file-01-nilai-berubah",
+  "title": "A value named by the fact changes: check first, valid again after confirm",
+  "category": "stale-files",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "proyekku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "write_file",
+      "path": "app/config.py",
+      "content": "MAX_RETRIES = 3\nTIMEOUT_SECONDS = 30\n\ndef send_report():\n    return MAX_RETRIES\n"
+    },
+    {
+      "op": "remember",
+      "key": "retry",
+      "text": "In app/config.py MAX_RETRIES is 3 for sending the report.",
+      "keywords": [
+        "project file"
+      ],
+      "entities": []
+    },
+    {
+      "op": "recall",
+      "query": "MAX_RETRIES report",
+      "expect_top5": [
+        "retry"
+      ],
+      "expect_status": {
+        "retry": "valid"
+      }
+    },
+    {
+      "op": "write_file",
+      "path": "app/config.py",
+      "content": "MAX_RETRIES = 5\nWORKERS = 3\nTIMEOUT_SECONDS = 30\n\ndef send_report():\n    return MAX_RETRIES\n"
+    },
+    {
+      "op": "recall",
+      "query": "MAX_RETRIES report",
+      "expect_top5": [
+        "retry"
+      ],
+      "expect_status": {
+        "retry": "check first"
+      }
+    },
+    {
+      "op": "brief",
+      "expect_in_section": {
+        "check first": [
+          "retry"
+        ]
+      }
+    },
+    {
+      "op": "confirm",
+      "key": "retry",
+      "reason": "Read app/config.py again with the user."
+    },
+    {
+      "op": "recall",
+      "query": "MAX_RETRIES report",
+      "expect_top5": [
+        "retry"
+      ],
+      "expect_status": {
+        "retry": "valid"
+      }
+    }
+  ]
+}

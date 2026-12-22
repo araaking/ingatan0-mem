@@ -270,6 +270,20 @@ class _Run:
         fn(self.actor(step), str(d["path"]), str(d["content"]))
         self.log.append(f"  ingest {d['path']}")
 
+    def _op_write_file(self, step: Step) -> None:
+        fn = getattr(self.driver, "write_file", None)
+        if fn is None:
+            raise _Stop("this driver has no project folder")
+        fn(str(step.data["path"]), str(step.data["content"]))
+        self.log.append(f"  write {step.data['path']}")
+
+    def _op_delete_file(self, step: Step) -> None:
+        fn = getattr(self.driver, "write_file", None)
+        if fn is None:
+            raise _Stop("this driver has no project folder")
+        fn(str(step.data["path"]), None)
+        self.log.append(f"  delete {step.data['path']}")
+
     def _op_alias(self, step: Step) -> None:
         d = step.data
         fn = getattr(self.driver, "add_alias", None)
