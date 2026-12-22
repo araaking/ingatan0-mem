@@ -136,6 +136,12 @@ class InProcessDriver:
         # this: they reach the caller like any result and are judged the same way.
         self.last_related: list[Hit] = []
         self.last_notes: list[str] = []
+        # What the last `recall` reported as unmatched, and the words the last `remember` or
+        # `recall` offered as keywords. One memory of weak searches per actor, as one
+        # connection has in the MCP server.
+        self.last_unmatched: list[str] = []
+        self.last_offer: list[str] = []
+        self._misses: dict[Actor, search.MissMemory] = {}
 
     # -- plumbing ---------------------------------------------------------
 
@@ -210,6 +216,10 @@ class InProcessDriver:
             # A server's background worker does this a moment after `remember` returns.
             # The harness has no worker, and its next step must see what a user would.
             backfill.fill_pending(self.ctx(actor))
+        self.last_offer = []
+        if result.fact_id:
+            memory = self._misses.setdefault(actor, search.MissMemory())
+            self.last_offer = memory.offer(text, [*keywords, *(entities or [])])
         return Remembered(result.fact_id, result.proposal_id, result.message)
 
     def supersede(self, actor: Actor, old_id: str, new_id: str) -> str | None:
@@ -257,7 +267,15 @@ class InProcessDriver:
             limit=limit,
             include_closed=include_closed,
             category=category,
+            gap_words=True,
             **extra,  # type: ignore[arg-type]
+        )
+        self.last_unmatched = list(result.unmatched)
+        top = result.facts[0] if result.facts else None
+        self.last_offer = self._misses.setdefault(actor, search.MissMemory()).after_search(
+            query,
+            result.unmatched,
+            (top.text, top.keywords) if top is not None and top.status == "valid" else None,
         )
         self.last_related = [Hit(h.id, h.text, h.status, h.tier) for h in result.related]
         self.last_notes = [n.text for n in result.notes]
