@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from ingatan import audit, facts, search
+from ingatan.db import is_server_session
 from ingatan.search import RecallLedger, assemble_recall, classify_query_intent, fact_fingerprint
 from ingatan.search.focus import ContextFocusConfig, focus_dialogue
 
@@ -43,7 +44,8 @@ def _file_name(path: str) -> str:
 def _source_text(source: dict[str, Any], remote: bool = False) -> str:
     parts = [str(source.get("agent") or "unknown")]
     for key in ("document", "session"):
-        if source.get(key):
+        # A server's own session tag means nothing to a reader and is not shown.
+        if source.get(key) and not (key == "session" and is_server_session(source[key])):
             value = str(source[key])
             # A remote client sees the file name only, as for notes (`_note_location`).
             parts.append(f"{key}: {_file_name(value) if remote and key == 'document' else value}")
@@ -61,6 +63,23 @@ def _hide_paths(value: Any) -> Any:
         }
     if isinstance(value, list):
         return [_hide_paths(item) for item in value]  # pyright: ignore[reportUnknownVariableType]
+    return value
+
+
+def _hide_server_sessions(value: Any) -> Any:
+    """`value` (a logged change) without the session tags an MCP server recorded itself,
+    and without the row order that goes with them."""
+    if isinstance(value, dict):
+        entries: dict[str, Any] = value  # pyright: ignore[reportUnknownVariableType]
+        tagged = is_server_session(entries.get("source_session"))
+        return {
+            key: _hide_server_sessions(item)
+            for key, item in entries.items()
+            if not (key in ("session", "source_session") and is_server_session(item))
+            and not (key == "source_seq" and tagged)
+        }
+    if isinstance(value, list):
+        return [_hide_server_sessions(item) for item in value]  # pyright: ignore[reportUnknownVariableType]
     return value
 
 
@@ -360,7 +379,8 @@ def _history_text(target: str, entries: list[audit.LogEntry], *, remote: bool = 
             f" (log #{entry.id})"
         )
         if entry.change is not None:
-            change = _hide_paths(entry.change) if remote else entry.change
+            change = _hide_server_sessions(entry.change)
+            change = _hide_paths(change) if remote else change
             detail = json.dumps(change, ensure_ascii=False, sort_keys=True)
             if len(detail) > HISTORY_CHANGE_CHARS:
                 detail = detail[:HISTORY_CHANGE_CHARS] + "…"
