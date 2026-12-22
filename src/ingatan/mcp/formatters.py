@@ -192,8 +192,14 @@ def _format_notes(notes: Sequence[search.NoteHit], *, remote: bool) -> list[str]
     return blocks
 
 
-def gap_line(words: tuple[str, ...]) -> str:
-    return f"No fact you can see has: {', '.join(words)}. Try a synonym, or treat it as not stored."
+def gap_line(words: tuple[str, ...], *, empty: bool) -> str:
+    """Names the query words no visible fact has, above an empty or a weak result."""
+    advice = (
+        "Try a synonym, or treat it as not stored."
+        if empty
+        else "Check that these results answer the question, or try a synonym."
+    )
+    return f"No fact you can see has: {', '.join(words)}. {advice}"
 
 
 def retry_hint(fact_id: str, words: Sequence[str]) -> str:
@@ -223,7 +229,7 @@ def _render_recall(
         if not result.unmatched:
             lines.append("Try other wordings: synonyms, root words, Indonesian and English terms.")
         else:
-            lines.append(gap_line(result.unmatched))
+            lines.append(gap_line(result.unmatched, empty=True))
         rendered_ids: tuple[str, ...] = ()
         related_out = result.related
         notes_out = result.notes
@@ -285,7 +291,7 @@ def _render_recall(
         )
         lines.append(header)
         if result.unmatched:
-            lines.append(gap_line(result.unmatched))
+            lines.append(gap_line(result.unmatched, empty=False))
         for hit in plan.full:
             if compact:
                 lines.append(_format_hit_compact(hit))

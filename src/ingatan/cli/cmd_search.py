@@ -165,7 +165,7 @@ def recall_command(
             from ingatan.mcp.formatters import gap_line
 
             # On stderr: scripts read the hit lines from stdout.
-            typer.echo(safe(gap_line(result.unmatched)), err=True)
+            typer.echo(safe(gap_line(result.unmatched, empty=not result.facts)), err=True)
         if max_tokens is not None and not explain:
             from ingatan.search.assemble import assemble_recall
 
