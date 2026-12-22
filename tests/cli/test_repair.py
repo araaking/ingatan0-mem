@@ -213,7 +213,6 @@ def test_backup_of_a_damaged_store_fails_and_keeps_a_marked_copy(
 
 
 @pytest.mark.parametrize("command", [["repair", "--apply"], ["restore", "BACKUP", "--yes"]])
-@pytest.mark.skipif(os.name == "nt", reason="the holder below uses flock semantics")
 def test_repair_and_restore_refuse_while_another_process_uses_the_store(
     ingatan_home: Path, invoke: Invoke, command: list[str]
 ) -> None:

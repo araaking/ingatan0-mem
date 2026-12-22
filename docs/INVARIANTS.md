@@ -258,7 +258,6 @@ to them.
 - `tests/concurrency/test_reopen_keeps_locks.py`
 
 **Known gaps.**
-- The Windows form of the store lock (one byte per process) has no test run on Windows. On a
-  file system without advisory locks the store is not locked at all.
+- On a file system without advisory locks the store is not locked at all.
 - A server started by an Ingatan older than the store lock is noticed only on Linux (through
   `/proc`).

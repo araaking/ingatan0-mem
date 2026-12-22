@@ -1,6 +1,6 @@
 # Ingatan eval report
 
-Date: 2026-12-21  
+Date: 2026-12-22  
 Result: 101 scenarios: 98 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
@@ -16,7 +16,7 @@ Network attempts during the run: 0
 | leak rate | 0.0% (0 of 227 results) | 0 |
 | tokens per brief | mean 84, max 256 (24 briefs) | about 1,000 |
 | tokens per recall | mean 43 (136 recalls) | reported |
-| recall time | p50 3.1 ms, p95 5.4 ms | reported (machine-dependent) |
+| recall time | p50 3.0 ms, p95 5.1 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
