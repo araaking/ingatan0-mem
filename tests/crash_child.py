@@ -210,7 +210,7 @@ def serve(parallel: int) -> None:
             while waiting and len(running) < parallel:
                 index, job = waiting.pop(0)
                 running[_forked(job["args"], job["out"], job["err"])] = index
-            pid, status = os.wait()
+            pid, status = os.wait()  # type: ignore[attr-defined]  # never run on Windows
             codes[running.pop(pid)] = os.waitstatus_to_exitcode(status)
         print(json.dumps(codes), flush=True)
 
