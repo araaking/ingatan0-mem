@@ -8,6 +8,7 @@ is completed by the next delete, or the next time the file is opened by a server
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
 import time
 from collections.abc import Sequence
@@ -15,7 +16,13 @@ from pathlib import Path
 
 from ingatan.errors import ScrubPendingError
 
-__all__ = ["BUDGET_SECONDS", "complete_pending", "pending_error", "scrub"]
+__all__ = [
+    "BUDGET_SECONDS",
+    "complete_pending",
+    "drop_waiting_turns",
+    "pending_error",
+    "scrub",
+]
 
 BUDGET_SECONDS = 4.0
 _ALL_TABLES = ("facts_fts", "facts_tri", "notes_fts", "notes_tri")
@@ -83,3 +90,22 @@ def pending_error(what: str) -> ScrubPendingError:
         "log. It is completed by the next forget, by the next server start or `ingatan` "
         "command (`ingatan gc`), once that process has finished."
     )
+
+
+def drop_waiting_turns(home: Path, text: str, *, agent: str | None = None) -> None:
+    """Delete the hooks' waiting turns (`<home>/pending/`) that quote `text` word for word.
+
+    A turn waiting there may later become an episode, so what `forget` removes must go from it
+    too. `agent` limits this to that agent's turns (and those that name no agent).
+    """
+    folder = home / "pending"
+    for pattern in ("*.json", "*.claimed"):
+        for path in folder.glob(pattern):
+            try:
+                body = json.loads(path.read_text(encoding="utf-8"))
+                if agent is not None and body.get("agent") not in (None, agent):
+                    continue
+                if any(text in str(body.get(key) or "") for key in ("prompt", "reply")):
+                    path.unlink()
+            except (OSError, ValueError, AttributeError):
+                continue
