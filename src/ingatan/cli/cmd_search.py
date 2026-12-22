@@ -134,6 +134,7 @@ def recall_command(
             include_related=not no_related,
             explain=explain,
             between=between_pair,
+            gap_words=True,
         )
     if json_out:
         payload: dict[str, Any] = {
@@ -155,9 +156,16 @@ def recall_command(
             payload["dropped"] = result.dropped
             if result.query_date_window is not None:
                 payload["query_date_window"] = list(result.query_date_window)
+        if result.unmatched:
+            payload["unmatched"] = list(result.unmatched)
         typer.echo(json.dumps(payload, ensure_ascii=True, sort_keys=True))
     else:
         printed = False
+        if result.unmatched:
+            from ingatan.mcp.formatters import gap_line
+
+            # On stderr: scripts read the hit lines from stdout.
+            typer.echo(safe(gap_line(result.unmatched)), err=True)
         if max_tokens is not None and not explain:
             from ingatan.search.assemble import assemble_recall
 
