@@ -36,6 +36,7 @@ __all__ = [
     "count_failure",
     "detect_signal",
     "find",
+    "find_turn",
     "forget",
     "left_out",
     "mark_processed",
@@ -177,8 +178,17 @@ def _clean(text: str, limit: int = TRUNCATE_AT) -> str:
     return redact(cleaned[: limit + REDACT_MARGIN])[:limit]
 
 
-def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | None = None) -> int:
+def record(
+    ctx: Context,
+    user_text: str,
+    assistant_text: str,
+    *,
+    session: str | None = None,
+    created_at: str | None = None,
+) -> int:
     """Store one turn for the calling agent and return its id. Raises on any failure.
+
+    `created_at` is for a turn saved later than it happened.
 
     The agent keeps at most `MAX_PENDING_EPISODES` pending turns: when this one goes over
     it, the oldest pending turns are deleted (a normal delete, with `secure_delete` on, and
@@ -203,7 +213,7 @@ def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | 
                 None if session is None else _clean(session, SESSION_MAX),
                 redact(clean_user[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
                 redact(clean_assistant[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
-                timeutil.iso(timeutil.now()),
+                created_at or timeutil.iso(timeutil.now()),
                 signal,
             ),
         )
@@ -212,6 +222,17 @@ def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | 
         _checkpoint_once(ctx)
     assert cursor.lastrowid is not None
     return cursor.lastrowid
+
+
+def find_turn(ctx: Context, session: str, user_text: str, *, since: str) -> tuple[int, str] | None:
+    """`(id, reply)` of the calling agent's episode of this prompt in this session, captured
+    at or after `since`, or None. Both texts are compared as `record` stores them."""
+    row = ctx.business.execute(
+        "SELECT id, assistant_text FROM episodes WHERE agent = ? AND session = ? "
+        "AND user_text = ? AND created_at >= ? ORDER BY id LIMIT 1",
+        (ctx.scope.agent, _clean(session, SESSION_MAX), _clean(user_text), since),
+    ).fetchone()
+    return None if row is None else (int(row["id"]), str(row["assistant_text"]))
 
 
 def receipts_sql(conn: sqlite3.Connection) -> str:

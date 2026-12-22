@@ -19,6 +19,7 @@ from ingatan.integrations._shared import (
 from ingatan.integrations._shared import (
     shell_command as _shell_command,
 )
+from ingatan.scope import resolve_hook_opt_in
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -45,6 +46,10 @@ HOOK_EVENTS: dict[str, tuple[str, str]] = {
     "PreCompact": ("pre-compact", ""),
     "SubagentStart": ("subagent-start", ""),
 }
+
+
+# `[hooks] file_recall` only: Codex reports file edits as `apply_patch`.
+_EDIT_EVENT = ("pre-tool-use", "apply_patch|Edit|Write")
 
 
 def codex_home(home_dir: Path | None = None, env: Mapping[str, str] | None = None) -> Path:
@@ -129,7 +134,12 @@ def hooks_json_change(
     path = codex_home(home_dir, env) / "hooks.json"
     cmd = resolve_ingatan_command()
     desired: dict[str, dict[str, Any]] = {}
-    for event, (name, matcher) in HOOK_EVENTS.items():
+    events = dict(HOOK_EVENTS)
+    if resolve_hook_opt_in("usage_reminder", env):  # sees Ingatan's own tools too
+        events["PostToolUse"] = ("post-tool-use", "Bash|mcp__ingatan__.*")
+    if resolve_hook_opt_in("file_recall", env):
+        events["PreToolUse"] = _EDIT_EVENT
+    for event, (name, matcher) in events.items():
         handler = {
             "type": "command",
             "command": _shell_command(cmd, "hook", "--harness", "codex", "--agent", "codex", name),
@@ -154,6 +164,17 @@ def hooks_json_change(
             else:
                 # Older installs wrote the handler flat in the event array; Codex documents
                 # `[{"matcher"?, "hooks": [handler]}]`, so wrap only Ingatan's own flat ones.
+                for item in current:  # pyright: ignore[reportUnknownVariableType]
+                    # The matcher from before the reminder was on, on an entry that is all ours.
+                    if (
+                        event == "PostToolUse"
+                        and entry["matcher"] != "Bash"
+                        and isinstance(item, dict)
+                        and item.get("matcher") == "Bash"  # pyright: ignore[reportUnknownMemberType]
+                        and all(_runs_ingatan_codex_hook(h) for h in item.get("hooks") or [])  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+                    ):
+                        item["matcher"] = entry["matcher"]
+                        changed = True
                 for index, item in enumerate(current):  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
                     if _is_flat_ingatan_hook(item):
                         current[index] = {"hooks": [item]}  # pyright: ignore[reportUnknownMemberType]

@@ -26,6 +26,7 @@ from ingatan.integrations._shared import (
     resolve_ingatan_command,
     write_change,
 )
+from ingatan.scope import resolve_hook_opt_in
 
 __all__ = [
     "HOOK_ENTRIES",
@@ -38,6 +39,8 @@ __all__ = [
     "global_hooks_change",
     "global_install_changes",
     "global_mcp_change",
+    "has_old_matcher",
+    "hook_entries",
     "hooks_change",
     "mcp_entry_change",
     "own_start",
@@ -158,7 +161,7 @@ def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
     cmd = resolve_ingatan_command()
     # Keep bare `ingatan` when resolved via fallback; use resolved path when available so
     # desktop/IDE runs without interactive shell PATH still reach the hook binary.
-    entries: dict[str, dict[str, Any]] = json.loads(json.dumps(HOOK_ENTRIES))
+    entries = hook_entries()
     for entry in entries.values():
         for handler in entry.get("hooks", []):
             handler["command"] = cmd
@@ -167,14 +170,15 @@ def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
                 args.extend(["--harness", "claude-code", "--agent", "claude-code"])
             handler["args"] = args
 
-    migrated = False
+    migrated = widened = False
 
     def mutate(data: dict[str, Any]) -> bool:
-        nonlocal migrated
+        nonlocal migrated, widened
         hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
         changed = False
+        widened = _update_matchers(hooks)  # pyright: ignore[reportUnknownArgumentType]
         for event, entry in entries.items():
             current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
             if current is None:
@@ -194,7 +198,7 @@ def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
                 if _runs_stop_hook(handler) and handler.get("async") is True:  # pyright: ignore[reportUnknownMemberType]
                     del handler["async"]  # pyright: ignore[reportUnknownMemberType]
                     migrated = True
-        return changed or migrated
+        return changed or migrated or widened
 
     raw_change = merge_json_file(settings_path, mutate, by_hand_hint=_HOOKS_BY_HAND)
     if raw_change is None:
@@ -203,7 +207,7 @@ def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
         path=raw_change.path,
         before=raw_change.before,
         after=raw_change.after,
-        note=_MIGRATION_NOTE if migrated else "",
+        note=_note(migrated, widened),
     )
 
 
@@ -222,6 +226,11 @@ SETTINGS_FILE = Path(".claude") / "settings.json"
 # Receipts and failure recall concern shell commands only: no process is started for the
 # other tools.
 _SHELL_MATCHER = "Bash|PowerShell"
+# With `[hooks] usage_reminder` on, successful calls of Ingatan's own tools are seen too.
+_POST_TOOL_MATCHER = f"{_SHELL_MATCHER}|mcp__ingatan__.*|mcp__plugin_.*ingatan.*"
+# The matcher installed without the reminder, and what it becomes once that is turned on.
+_OLD_MATCHERS = {"PostToolUse": (_SHELL_MATCHER, _POST_TOOL_MATCHER)}
+_EDIT_MATCHER = "Edit|Write|MultiEdit|NotebookEdit"
 
 
 def _hook(event: str, timeout: int) -> dict[str, Any]:
@@ -278,6 +287,43 @@ HOOK_ENTRIES: dict[str, dict[str, Any]] = {
     "PreCompact": {"hooks": [_hook("pre-compact", 30)]},
     "SubagentStart": {"hooks": [_hook("subagent-start", 15)]},
 }
+
+
+def hook_entries() -> dict[str, dict[str, Any]]:
+    """`HOOK_ENTRIES`, plus the hooks of the features the user turned on. A hook that is off
+    is not installed: it would start a process before every edit, or after every memory
+    call, for nothing."""
+    entries: dict[str, dict[str, Any]] = json.loads(json.dumps(HOOK_ENTRIES))
+    if resolve_hook_opt_in("usage_reminder"):
+        entries["PostToolUse"]["matcher"] = _POST_TOOL_MATCHER
+    if resolve_hook_opt_in("file_recall"):
+        entries["PreToolUse"] = {"matcher": _EDIT_MATCHER, "hooks": [_hook("pre-tool-use", 10)]}
+    return entries
+
+
+def _update_matchers(hooks: dict[str, Any]) -> bool:
+    """Widen the matcher of an Ingatan-only entry once the usage reminder is on."""
+    changed = False
+    if not resolve_hook_opt_in("usage_reminder"):
+        return False
+    for event, (old, new) in _OLD_MATCHERS.items():
+        current = hooks.get(event)
+        for entry in current if isinstance(current, list) else []:  # pyright: ignore[reportUnknownVariableType]
+            if not isinstance(entry, dict) or entry.get("matcher") != old:  # pyright: ignore[reportUnknownMemberType]
+                continue
+            handlers = entry.get("hooks")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            if isinstance(handlers, list) and all(_runs_ingatan_hook(h) for h in handlers):  # pyright: ignore[reportUnknownVariableType]
+                entry["matcher"] = new
+                changed = True
+    return changed
+
+
+def has_old_matcher(hooks: dict[str, Any]) -> bool:
+    """Whether `_update_matchers` would change something in this `hooks` object."""
+    return _update_matchers(json.loads(json.dumps(hooks)))
+
+
+_MATCHER_NOTE = "The PostToolUse hook now also sees Ingatan's own tools (usage reminder)."
 _MIGRATION_NOTE = (
     "The capture hook (Stop) is no longer run in the background: Claude Code cuts a "
     "background hook off when a headless run ends, so nothing was captured there."
@@ -336,7 +382,7 @@ def _user_level_events(settings_path: Path) -> set[str]:
         return set()
     return {
         event
-        for event in HOOK_ENTRIES
+        for event in hook_entries()
         if _has_ingatan_hook(hooks.get(event))  # pyright: ignore[reportUnknownMemberType]
     }
 
@@ -348,25 +394,27 @@ def hooks_change(settings_path: Path) -> ConfigChange | None:
     everything else in the file. None when nothing is missing. Raises `ConfigError` when
     the file cannot be merged into.
     """
-    migrated = False
+    migrated = widened = False
+    entries = hook_entries()
 
     def mutate(data: dict[str, Any]) -> bool:
-        nonlocal migrated
+        nonlocal migrated, widened
         hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
         changed = False
+        widened = _update_matchers(hooks)  # pyright: ignore[reportUnknownArgumentType]
         # An event the user-level file already runs would fire twice here (the brief injected
         # twice, episodes offered twice), so it is left out of the project file.
         covered = _user_level_events(settings_path)
         if covered:
             print(
                 f"ingatan: {Path.home() / SETTINGS_FILE} already runs the Ingatan hooks "
-                f"({', '.join(e for e in HOOK_ENTRIES if e in covered)}) for every project; "
+                f"({', '.join(e for e in entries if e in covered)}) for every project; "
                 f"adding them to {settings_path} would run them twice, so those were skipped.",
                 file=sys.stderr,
             )
-        for event, entry in HOOK_ENTRIES.items():
+        for event, entry in entries.items():
             if event in covered:
                 continue
             current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
@@ -389,7 +437,7 @@ def hooks_change(settings_path: Path) -> ConfigChange | None:
                 if _runs_stop_hook(handler) and handler.get("async") is True:  # pyright: ignore[reportUnknownMemberType]
                     del handler["async"]  # pyright: ignore[reportUnknownMemberType]
                     migrated = True
-        return changed or migrated
+        return changed or migrated or widened
 
     raw_change = merge_json_file(settings_path, mutate, by_hand_hint=_HOOKS_BY_HAND)
     if raw_change is None:
@@ -398,5 +446,10 @@ def hooks_change(settings_path: Path) -> ConfigChange | None:
         path=raw_change.path,
         before=raw_change.before,
         after=raw_change.after,
-        note=_MIGRATION_NOTE if migrated else "",
+        note=_note(migrated, widened),
     )
+
+
+def _note(migrated: bool, widened: bool) -> str:
+    notes = ((migrated, _MIGRATION_NOTE), (widened, _MATCHER_NOTE))
+    return " ".join(note for done, note in notes if done)
