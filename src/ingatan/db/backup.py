@@ -29,6 +29,7 @@ __all__ = [
     "BackupManifest",
     "backup_database",
     "check_database",
+    "newest_clean_backup",
     "preserve_database",
     "read_manifest",
     "remove_database_files",
@@ -180,6 +181,21 @@ def check_database(path: Path) -> None:
         raise ValidationError(
             f"{path} is not an Ingatan database (no {', '.join(sorted(missing))} table)."
         )
+
+
+def newest_clean_backup(backups: Path, name: str) -> Path | None:
+    """The most recent backup folder under `backups` whose copy of `name` checks clean."""
+    copies = sorted(backups.glob(f"*/{name}"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for copy in copies:
+        if copy.parent.name.startswith("pre-repair-"):
+            continue
+        try:
+            read_manifest(copy.parent)
+            check_database(copy)
+        except (OSError, ValidationError):
+            continue
+        return copy.parent
+    return None
 
 
 def restore_database(source: Path, target: Path) -> None:

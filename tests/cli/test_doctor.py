@@ -127,8 +127,8 @@ def test_a_database_newer_than_the_code_fails_its_check(invoke: Invoke, healthy:
 def test_a_missing_database_file_fails_with_a_hint_to_run_init(
     invoke: Invoke, healthy: Path
 ) -> None:
-    for leftover in healthy.glob("global.db*"):
-        leftover.unlink()
+    for leftover in [*healthy.glob("global.db*"), healthy / ".global.db.init"]:
+        leftover.unlink()  # never initialised: no marker says it held a memory
     result = invoke("doctor")
     found = statuses(result.stdout)
     assert result.exit_code == 1 and found["database global"] == "FAIL"

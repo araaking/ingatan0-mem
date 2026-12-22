@@ -155,8 +155,8 @@ Ingatan stores private memory, so these are treated as security problems:
   files are owner-readable only (`0600`, directories `0700`) on POSIX. Windows
   relies on the profile ACL. Read-write WAL connections use
   `PRAGMA synchronous = NORMAL` (safe against process crashes and preserving DB
-  integrity; OS power loss may roll back the last uncheckpointed WAL commit, while
-  `forget` explicitly runs `PRAGMA wal_checkpoint(TRUNCATE)` for byte-level
+  integrity; a power cut or OS crash can roll back every commit since the last WAL
+  sync, not only the newest one, while `forget` explicitly runs `PRAGMA wal_checkpoint(TRUNCATE)` for byte-level
   scrubbing). The token lock is `<INGATAN_HOME>/.tokens.lock`,
   not a file in the shared temp folder. Backups, sync folders and snapshots are
   not touched by `forget` and remain readable until they are also removed.

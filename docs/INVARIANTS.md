@@ -61,7 +61,10 @@ secure_delete = ON`, FTS5 `secure-delete`, `optimize`, `PRAGMA wal_checkpoint(TR
 including `fact_dates`, `fact_feedback`, `fact_embeddings`, `embed_queue`, audit payloads,
 same-text proposals, and episodes. Consolidation passes (`passes`) keep only hashes, fact ids,
 counts and seq numbers, so no entity or slot name remains there; the log entry of a pin-cap
-note holds only numbers, never the text of other facts.
+note holds only numbers, never the text of other facts. The guarantee holds once `forget`
+reports success. While another process still reads an older snapshot the write-ahead log
+cannot be emptied: after a few seconds `forget` says the scrub is pending, and the next
+forget, server start or `ingatan` command completes it.
 
 **Guarded by.**
 - `tests/facts/test_forget.py`
@@ -78,6 +81,7 @@ note holds only numbers, never the text of other facts.
 - `tests/facts/test_delete_fence.py`
 - `tests/ingest/test_ingest.py`
 - `tests/benchmarks/test_epistemic_suite.py`
+- `tests/db/test_health.py::test_forget_with_a_reader_returns_soon_and_scrubs_later`
 
 **Known gaps.**
 - Physical SSD wear-leveling / filesystem journaling beneath SQLite is outside application
@@ -232,6 +236,29 @@ preserving pinned, `rule`, and `procedure` priority and the brief character budg
   content words are stored when `[stats] record_misses = true`).
 - `STATIC_PROFILE` in `src/ingatan/search/static_vec.py` is uncalibrated
   (`conflict_strict = None`) until measured with `scripts/calibrate_embeddings.py`.
-- Read-write WAL connections use `PRAGMA synchronous = NORMAL` (process-crash safe, while OS
-  power loss may roll back the last uncheckpointed WAL commit; `forget` runs
-  `PRAGMA wal_checkpoint(TRUNCATE)` explicitly).
+- Read-write WAL connections use `PRAGMA synchronous = NORMAL` (process-crash safe, while a
+  power cut or OS crash can roll back every commit since the last WAL sync, not only the newest
+  one; `forget` runs `PRAGMA wal_checkpoint(TRUNCATE)` explicitly).
+
+## 10. A Damaged or Lost Memory Is Never Hidden or Replaced
+
+**Invariant.** A database that was initialised once and is now missing or empty raises
+`StoreDamagedError`; it is not recreated as an empty memory. Damage is recorded in
+`<INGATAN_HOME>/damaged.json`, the MCP server stays up and says that nothing is being saved,
+and `ingatan repair` copies only live rows, so deleted facts do not come back. `repair` and
+`restore` hold `store.lock` exclusively and refuse while another process uses the store.
+Database files are never opened or read by other means in a process that may hold a connection
+to them.
+
+**Guarded by.**
+- `tests/cli/test_repair.py::test_a_lost_database_is_not_replaced_by_an_empty_one`
+- `tests/cli/test_repair.py::test_table_damage_is_salvaged_and_deleted_rows_stay_deleted`
+- `tests/cli/test_repair.py::test_repair_and_restore_refuse_while_another_process_uses_the_store`
+- `tests/mcp/test_damaged_server.py::test_serve_on_a_damaged_store_answers_and_recovers`
+- `tests/concurrency/test_reopen_keeps_locks.py`
+
+**Known gaps.**
+- The Windows form of the store lock (one byte per process) has no test run on Windows. On a
+  file system without advisory locks the store is not locked at all.
+- A server started by an Ingatan older than the store lock is noticed only on Linux (through
+  `/proc`).

@@ -17,6 +17,8 @@ from pathlib import Path
 from ingatan import db, timeutil, tokens
 from ingatan.cli._shared import _import
 from ingatan.cli.render import safe
+from ingatan.db import backup as db_backup
+from ingatan.db import health, salvage
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.scope import (
     GLOBAL_NAME,
@@ -400,8 +402,39 @@ def _integrity_problem(conn: sqlite3.Connection, *, deep: bool) -> str | None:
     return None
 
 
+def _backup_advice(path: Path) -> str:
+    newest = db_backup.newest_clean_backup(path.parent / "backups", path.name)
+    if newest is None:
+        return "No clean backup was found. Restore a backup with `ingatan restore` if you have one."
+    return f"Restore a backup with `ingatan restore {newest}` (the newest one that checks clean)."
+
+
+def _damaged_check(name: str, path: Path, what: str, exc: Exception | None) -> Check:
+    """A FAIL that names the damaged objects, what `repair` can do, and a backup."""
+    if exc is not None and health.is_busy(exc):
+        return Check(name, "FAIL", f"{path} is busy and could not be checked: {exc}")
+    health.record(path, what)
+    objects, in_place = [], False
+    with contextlib.suppress(OSError):  # no room or no permission for the working copy
+        objects, in_place = salvage.diagnose(path)
+    where = f" Damaged: {', '.join(objects)}." if objects else ""
+    fix = (
+        "`ingatan repair` can rebuild it in place without losing rows."
+        if in_place
+        else "`ingatan repair` shows which rows it can copy into a fresh file."
+    )
+    return Check(name, "FAIL", f"{path} {what}.{where} {fix} {_backup_advice(path)}")
+
+
 def _check_database(label: str, path: Path, *, deep: bool = False) -> Check:
     name = f"database {label}"
+    lost = health.lost_reason(path)
+    if lost is not None:
+        return Check(
+            name,
+            "FAIL",
+            f"{path} was not replaced by an empty memory, but it is {lost}. {_backup_advice(path)}",
+        )
     if not path.is_file():
         init = "ingatan init" if label == GLOBAL_NAME else f"ingatan init --business {label}"
         return Check(name, "FAIL", f"{path} does not exist. Run `{init}`.")
@@ -416,19 +449,13 @@ def _check_database(label: str, path: Path, *, deep: bool = False) -> Check:
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
         problem = _integrity_problem(conn, deep=deep)
     except sqlite3.Error as exc:
-        return Check(
-            name,
-            "FAIL",
-            f"{path} is not a usable database: {exc}. Restore a backup with `ingatan restore`.",
-        )
+        return _damaged_check(name, path, f"is not a usable database: {exc}", exc)
     finally:
         conn.close()
     if problem is not None:
-        return Check(
-            name,
-            "FAIL",
-            f"{path} is damaged ({problem}). Restore a backup with `ingatan restore`.",
-        )
+        return _damaged_check(name, path, f"is damaged ({problem})", None)
+    if path.name in health.read(path.parent):
+        health.recheck(path.parent)  # a full check: quick_check alone misses index damage
     latest = db.LATEST_VERSION
     if version == latest:
         return Check(name, "pass", f"{path} at schema version {version}")

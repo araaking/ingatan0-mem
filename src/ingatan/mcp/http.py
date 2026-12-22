@@ -28,9 +28,10 @@ from typing import Any
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 
+from ingatan.db import health
 from ingatan.errors import ConfigError, IngatanError
 from ingatan.facts import backfill
-from ingatan.mcp.server import build_server
+from ingatan.mcp.server import build_server, damaged_context
 from ingatan.scope import (
     Context,
     Scope,
@@ -378,14 +379,22 @@ class HTTPApp:
     async def _start(self, scope: Scope) -> _ScopeServer:
         # `check_same_thread=False` + `context.lock` allow tool execution off the event loop.
         # Opening runs the migrations and may wait on a busy file: off the event loop too.
-        context = await asyncio.to_thread(
-            open_context_with_retry,
-            scope,
-            attempts=self.OPEN_ATTEMPTS,
-            delay=self.OPEN_DELAY_SECONDS,
-            opener=open_context,
-        )
-        if not scope.read_only and embed_store.is_enabled(scope.embeddings):
+        damaged = False
+        try:
+            context = await asyncio.to_thread(
+                open_context_with_retry,
+                scope,
+                attempts=self.OPEN_ATTEMPTS,
+                delay=self.OPEN_DELAY_SECONDS,
+                opener=open_context,
+            )
+        except (IngatanError, sqlite3.DatabaseError) as exc:
+            if not health.is_damage(exc):
+                raise
+            # Serve all the same, so that the tools can say what is wrong.
+            print(f"ingatan: {exc}", file=sys.stderr)
+            context, damaged = damaged_context(scope), True
+        if not damaged and not scope.read_only and embed_store.is_enabled(scope.embeddings):
             backfill.notify(scope)  # catch up on what an earlier run left queued
         stop = asyncio.Event()
         try:
@@ -398,6 +407,7 @@ class HTTPApp:
                 context,
                 remote=True,
                 ledger_provider=_http_ledger,
+                damaged=damaged,
             )
             # Stateless: every request stands alone, which fits per-request token auth and
             # needs no session table. JSON responses: no server-initiated messages exist.
