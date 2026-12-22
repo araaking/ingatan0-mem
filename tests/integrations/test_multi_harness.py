@@ -174,7 +174,12 @@ def test_antigravity_codex_opencode_pi_claude_global_installs(tmp_path: Path) ->
     plugin_dir = home / ".gemini" / "config" / "plugins" / "ingatan"
     assert (plugin_dir / "plugin.json").is_file()
     hooks_data = json.loads((plugin_dir / "hooks.json").read_text(encoding="utf-8"))
-    assert set(hooks_data["ingatan-memory"]) == {"SessionStart", "PreInvocation", "Stop"}
+    assert set(hooks_data["ingatan-memory"]) == {
+        "SessionStart",
+        "PreInvocation",
+        "PostToolUse",
+        "Stop",
+    }
     assert (home / ".agents" / "skills" / "ingatan-memory" / "SKILL.md").is_file()
     assert agy_install.install_changes(home) == []
 
@@ -185,7 +190,7 @@ def test_antigravity_codex_opencode_pi_claude_global_installs(tmp_path: Path) ->
     assert codex_cfg["features"]["hooks"] is True
     assert codex_cfg["mcp_servers"]["ingatan"]["env"]["INGATAN_AGENT"] == "codex"
     codex_hooks = json.loads((home / ".codex" / "hooks.json").read_text(encoding="utf-8"))
-    assert set(codex_hooks["hooks"]) == {"SessionStart", "UserPromptSubmit", "Stop"}
+    assert set(codex_hooks["hooks"]) == set(codex_install.HOOK_EVENTS)
     assert codex_install.install_changes(home, env={}) == []
 
     # OpenCode

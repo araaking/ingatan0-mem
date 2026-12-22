@@ -234,7 +234,8 @@ def test_pre_compact_saves_pending_prompt_and_transcript_delta_as_checkpoint(
         {"session_id": SESSION, "cwd": str(project), "transcript_path": str(transcript)},
     )
     assert (code, out, err) == (0, "", "")
-    assert not pending_file.exists()
+    # The prompt stays for Stop, which completes the same episode.
+    assert pending_file.exists()
 
     rows = ctx.business.execute(
         "SELECT user_text, assistant_text, signal, status FROM episodes ORDER BY id"

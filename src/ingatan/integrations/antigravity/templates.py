@@ -125,6 +125,26 @@ def hooks_json(cmd: str) -> str:
                     "timeout": 10,
                 }
             ],
+            "PostToolUse": [
+                {
+                    "matcher": "run_command",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": _shell_command(
+                                cmd,
+                                "hook",
+                                "--harness",
+                                "antigravity",
+                                "--agent",
+                                "antigravity",
+                                "post-tool-use",
+                            ),
+                            "timeout": 10,
+                        }
+                    ],
+                }
+            ],
             "Stop": [
                 {
                     "type": "command",
