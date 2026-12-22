@@ -47,6 +47,7 @@ _TRAILING_CHARS = ".!?,;: "
 _CACHE_SIZE_KIB = -16384  # 16 MiB per-connection page cache
 _MMAP_SIZE_BYTES = 67_108_864  # 64 MiB read mmap cap (optional per platform)
 _CREATE_LOCK = threading.Lock()  # see `_ensure_private_file`
+_WINDOWS_IO_PATIENCE = 2.0  # see `_enable_wal`
 
 
 @dataclass(frozen=True)
@@ -226,6 +227,10 @@ def _enable_wal(conn: sqlite3.Connection, patience: float = 10.0) -> None:
     On a brand-new file this pragma fails at once with "database is locked" when several
     processes open it together: SQLite does not honour `busy_timeout` for it. Once one of
     them has switched the file to WAL the others succeed.
+
+    On Windows it can also fail with "disk I/O error" for a moment, while the `-wal` and
+    `-shm` of a process that just ended are being deleted. That is retried too, but briefly:
+    a disk that really fails must be reported.
     """
     deadline = time.monotonic() + patience
     delay = 0.01
@@ -235,7 +240,10 @@ def _enable_wal(conn: sqlite3.Connection, patience: float = 10.0) -> None:
             return
         except sqlite3.OperationalError as exc:
             text = str(exc).lower()
-            if ("locked" not in text and "busy" not in text) or time.monotonic() >= deadline:
+            passing = "locked" in text or "busy" in text
+            if os.name == "nt" and "disk i/o error" in text:
+                passing = time.monotonic() < deadline - patience + _WINDOWS_IO_PATIENCE
+            if not passing or time.monotonic() >= deadline:
                 raise
             time.sleep(delay)
             delay = min(delay * 2, 0.2)

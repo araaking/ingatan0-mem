@@ -58,8 +58,11 @@ def process_alive(pid: int) -> bool:
                 SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid
             )
             if handle:
+                # An ended process can still be opened while anything holds a handle to it
+                # (its parent, usually). A process object is signalled once it has ended.
+                ended = ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 0  # type: ignore[attr-defined]
                 ctypes.windll.kernel32.CloseHandle(handle)  # type: ignore[attr-defined]
-                return True
+                return not ended
             return False
         os.kill(pid, 0)
         return True

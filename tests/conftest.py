@@ -28,6 +28,9 @@ def ingatan_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("INGATAN_AGENT", raising=False)
     # Keep tests fast, offline, and deterministic unless a test explicitly enables embeddings.
     monkeypatch.setenv("INGATAN_EMBED_PROVIDER", "none")
+    # A hook run in this process that passes its deadline ends the process, test worker
+    # included. On a slow machine that must not happen by chance.
+    monkeypatch.setenv("INGATAN_HOOK_DEADLINE_MS", "10000")
     # Belt and braces: even a bug that falls back to `~` stays inside tmp_path.
     fake_user = tmp_path / "user-home"
     fake_user.mkdir()

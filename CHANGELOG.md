@@ -46,6 +46,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Reranker path & output-shape guards (`search/rerank.py`)**: `reranker_model` rejects traversal (`..`), path separators, drive prefixes, NUL bytes, and symlinks escaping `reranker_model_dir`; `search/core.py` passes `reranker_model_dir` (never `model_dir`). `_extract_cross_encoder_score` accepts only `(1,)`, `(1, 1)`, or `(1, 2)` logits, rejecting embedding-shaped tensors and failing open to retrieval order.
 
 ### Fixed
+- **Windows: ended processes and closing databases (`db/lock.py`, `db/__init__.py`)**: a process that has ended no longer counts as running while its parent holds a handle to it, which kept leftover copies of the store and sleep leases alive. Opening a database at the moment another process ends is retried briefly instead of failing with "disk I/O error".
 - **A process killed during `forget`** no longer leaves quoting turns, unscrubbed bytes or a rendered rules file that nothing would clean up. `forget` also removes prompts waiting in `pending/` that quote the fact.
 - **Copies of the store left by a killed migration or `repair`** are removed on the next open: they hold facts that `forget` could not reach.
 - **A killed `undo` of a global change** can be run again, and a killed day-note fold or failure distillation is finished instead of duplicated.
