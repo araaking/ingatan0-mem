@@ -119,10 +119,10 @@ def test_static_provider_and_wave3_config_validation(
     (repo / ".ingatan.toml").write_text(
         'business = "tokoku"\nagent = "budi"\n'
         "[embeddings]\n"
-        f'static_table = "{tmp_path / "untrusted.istv"}"\n'
+        f'static_table = "{(tmp_path / "untrusted.istv").as_posix()}"\n'
         'reranker = "local"\n'
         'reranker_model = "evil-model"\n'
-        f'reranker_model_dir = "{tmp_path / "evil-dir"}"\n'
+        f'reranker_model_dir = "{(tmp_path / "evil-dir").as_posix()}"\n'
         "reranker_multilingual = true\n"
         "reranker_timeout_ms = 10000\n"
         "[recall]\n"
