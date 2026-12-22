@@ -95,6 +95,7 @@ __all__ = [
     "resolve_allowed_businesses",
     "resolve_episode_share",
     "resolve_episodes_config",
+    "resolve_hook_opt_in",
     "resolve_max_pinned",
     "resolve_read_only",
     "resolve_recall_token_budget",
@@ -244,6 +245,8 @@ class Scope:
     tool_receipts: bool = True
     subagent_brief: bool = True
     failure_recall: bool = True
+    usage_reminder: bool = False
+    file_recall: bool = False
     fusion: str = DEFAULT_RECALL_FUSION
     lexical_prf: bool = False
     touch_throttle_seconds: float = 0.0
@@ -476,6 +479,53 @@ def _parse_hook_switch(
         ):
             return False
     return True
+
+
+def _parse_hook_opt_in(
+    key: str,
+    env_name: str,
+    source: Mapping[str, str],
+    project_cfg: Mapping[str, Any],
+    project_origin: str,
+    home_cfg: Mapping[str, Any],
+    home_origin: str,
+) -> bool:
+    """An off-by-default `[hooks]` switch, resolved like `inject_recall`: the env variable,
+    else the trusted home config; a project `.ingatan.toml` can only turn it off."""
+    raw_env = (source.get(env_name) or "").strip()
+    if raw_env:
+        return parse_bool(raw_env, label=env_name)
+    home_sec = home_cfg.get("hooks")
+    if not (
+        isinstance(home_sec, dict)
+        and key in home_sec
+        and parse_bool(home_sec[key], label=f"[hooks] {key} in {home_origin}")
+    ):
+        return False
+    proj_sec = project_cfg.get("hooks")
+    if isinstance(proj_sec, dict) and key in proj_sec:
+        return parse_bool(proj_sec[key], label=f"[hooks] {key} in {project_origin}")
+    return True
+
+
+def resolve_hook_opt_in(key: str, env: Mapping[str, str] | None = None) -> bool:
+    """Whether the user turned the off-by-default `[hooks] <key>` on (`INGATAN_<KEY>` or the
+    home config). For installers, which run for no particular project. A configuration that
+    cannot be read leaves it off (`ingatan doctor` reports the file itself)."""
+    source = os.environ if env is None else env
+    try:
+        home = data_home(source)
+        return _parse_hook_opt_in(
+            key,
+            f"INGATAN_{key.upper()}",
+            source,
+            {},
+            CONFIG_NAME,
+            load_home_config(home),
+            str(home / HOME_CONFIG_NAME),
+        )
+    except (ConfigError, OSError):
+        return False
 
 
 def parse_hook_deadline_ms(value: object, default: int = DEFAULT_HOOK_DEADLINE_MS) -> int:
@@ -1776,6 +1826,24 @@ def resolve_scope(
         failure_recall=_parse_hook_switch(
             "failure_recall",
             "INGATAN_FAILURE_RECALL",
+            source,
+            config,
+            project_origin,
+            home_cfg,
+            home_origin,
+        ),
+        usage_reminder=_parse_hook_opt_in(
+            "usage_reminder",
+            "INGATAN_USAGE_REMINDER",
+            source,
+            config,
+            project_origin,
+            home_cfg,
+            home_origin,
+        ),
+        file_recall=_parse_hook_opt_in(
+            "file_recall",
+            "INGATAN_FILE_RECALL",
             source,
             config,
             project_origin,
