@@ -135,6 +135,14 @@ def cli_command(func: F) -> F:
             raise typer.Exit(1) from exc
         except sqlite3.Error as exc:
             typer.echo(f"ingatan: database error: {safe(str(exc))}", err=True)
+            from ingatan.db import health
+
+            if health.is_damage(exc):
+                typer.echo(
+                    "ingatan: a memory file is damaged. Run `ingatan doctor`, then "
+                    "`ingatan repair`.",
+                    err=True,
+                )
             raise typer.Exit(1) from exc
         except OSError as exc:
             # A file the user pointed at (an existing file as a backup folder, no permission).

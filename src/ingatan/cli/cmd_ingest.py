@@ -4,6 +4,7 @@ import dataclasses
 import json
 import math
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,7 @@ from ingatan.cli._shared import (
 )
 from ingatan.cli.render import one_line, shorten
 from ingatan.errors import IngatanError, NotFoundError, ValidationError
+from ingatan.scope import data_home
 
 if TYPE_CHECKING:
     from ingatan.scope import Context
@@ -714,6 +716,23 @@ def _restore_retracted_fact(ctx: Context, rec: _ImportRecord) -> tuple[bool, str
         return True, fact_id
 
 
+def _refuse_database_target(path: Path) -> None:
+    """Refuse an export path that is one of the store's own database files."""
+    home = Path(os.path.realpath(data_home()))
+    target = Path(os.path.realpath(path))
+    database = re.compile(r"\.db(-wal|-shm|-journal)?$", re.IGNORECASE)
+    inside = target.is_relative_to(home) and database.search(target.name) is not None
+    if not inside and path.exists():  # a hard link to one of them
+        inside = any(
+            database.search(own.name) is not None and os.path.samefile(path, own)
+            for own in home.glob("*.db*")
+        )
+    if inside:
+        raise ValidationError(
+            f"{path} is a database of Ingatan's data folder. Export to another file."
+        )
+
+
 @app.command()
 @cli_command
 def export(
@@ -771,6 +790,8 @@ def export(
     if format not in ("jsonl", "json"):
         raise ValidationError(f"Unknown format '{format}'. Use jsonl or json.")
     to_stdout = str(path) == "-"
+    if not to_stdout:
+        _refuse_database_target(path)
     if not to_stdout and path.exists() and not force:
         raise ValidationError(f"{path} already exists. Pass --force to replace it.")
     with open_ctx(business=business, agent=agent, must_exist=True) as ctx:

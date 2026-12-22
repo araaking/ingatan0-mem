@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -27,6 +28,7 @@ from ingatan.scope import GLOBAL_NAME, HOME_CONFIG_NAME, data_home, db_path, val
 
 if TYPE_CHECKING:
     from ingatan.db import backup as db_backup
+    from ingatan.db import salvage
 
 __all__ = ["BACKUPS_DIR"]
 
@@ -36,7 +38,7 @@ _OTHER_FILES = ("tokens.json", HOME_CONFIG_NAME)
 
 
 _DAMAGED_NOTE = (
-    "A raw copy of a damaged file cannot be restored as it is: open it with the sqlite3 "
+    "A copy of a damaged file cannot be restored as it is: open it with the sqlite3 "
     "tool to salvage what you can."
 )
 
@@ -88,21 +90,35 @@ def _business_names(home: Path) -> list[str]:
     return names
 
 
-def _write_backup(home: Path, names: list[str], folder: Path) -> list[str]:
-    """Copy the databases of `names` plus `global.db` and the other files into `folder`."""
+def _write_backup(home: Path, names: list[str], folder: Path) -> tuple[list[str], list[str]]:
+    """Copy the databases of `names` plus `global.db` and the other files into `folder`.
+
+    Returns the good copies and the names of the databases found damaged: their copies are
+    kept but listed as `unreadable`, so a restore leaves them out.
+    """
     from ingatan import timeutil
     from ingatan.db import backup as db_backup
+    from ingatan.db import health
 
     if folder.exists() and any(folder.iterdir()):
         raise ValidationError(f"{folder} is not empty. Choose a new folder.")
     _private_folder(folder)
     databases: list[str] = []
+    damaged: list[str] = []
     for name in [*names, GLOBAL_NAME]:
         source = db_path(home, name)
+        reason = health.lost_reason(source)
         if source.is_file():
-            db_backup.backup_database(source, folder / source.name)
-            databases.append(source.name)
-    if not databases:
+            raw = db_backup.preserve_database(source, folder / source.name)
+            if raw or reason is not None or health.problem(folder / source.name) is not None:
+                damaged.append(source.name)
+                health.record(source, reason or health.problem(source) or "the copy is damaged")
+            else:
+                databases.append(source.name)
+        elif reason is not None:
+            damaged.append(source.name)
+            health.record(source, f"the file is {reason}")
+    if not databases and not damaged:
         raise NotFoundError(f"No database to back up in {home}.")
     others: list[str] = []
     for name in _OTHER_FILES:
@@ -119,9 +135,11 @@ def _write_backup(home: Path, names: list[str], folder: Path) -> list[str]:
             version=__version__,
             databases=databases,
             other_files=others,
+            unreadable=[name for name in damaged if (folder / name).is_file()],
+            note=_DAMAGED_NOTE if damaged else "",
         ),
     )
-    return [*databases, *others]
+    return [*databases, *others], damaged
 
 
 @app.command()
@@ -148,11 +166,16 @@ def backup(
         # instead of backing up `global.db` alone and reporting success.
         require_database(home, names[0])
     folder = destination if destination is not None else home / BACKUPS_DIR / _stamp()
-    written = _write_backup(home, names, folder)
-    typer.echo(f"Backed up {', '.join(written)} to {folder}")
+    written, damaged = _write_backup(home, names, folder)
+    typer.echo(f"Backed up {', '.join(written) or 'nothing usable'} to {folder}")
     typer.echo(
         "A backup keeps the text of facts you forget later: delete old backups you no longer need."
     )
+    if damaged:
+        raise ValidationError(
+            f"{', '.join(damaged)} is damaged: there is no good backup of it in {folder} (any "
+            "copy there is marked unreadable). Run `ingatan doctor`, then `ingatan repair`."
+        )
 
 
 @app.command()
@@ -169,7 +192,6 @@ def restore(
 
     What is replaced is backed up first, to backups/pre-restore-<time> in the data folder.
     """
-    from ingatan import timeutil
     from ingatan.db import backup as db_backup
 
     manifest = db_backup.read_manifest(source)
@@ -206,6 +228,25 @@ def restore(
         if not typer.confirm("Stop every Ingatan server first. Restore now?", default=False):
             typer.echo("Nothing was restored.")
             raise typer.Exit(1)
+    from ingatan.db import health, lock
+
+    with lock.exclusive(home, [home / name for name in manifest.databases]):
+        _replace_files(source, home, manifest, others)
+        for name in manifest.databases:
+            health.clear(home / name)
+            (home / f".{name}.scrub").unlink(missing_ok=True)
+            health.mark_initialised(home / name)
+    typer.echo(f"Restored {', '.join([*manifest.databases, *others])}. Run `ingatan doctor`.")
+
+
+def _replace_files(
+    source: Path, home: Path, manifest: db_backup.BackupManifest, others: list[str]
+) -> None:
+    """The writing half of `restore`, run while no other process uses the store."""
+    from ingatan import timeutil
+    from ingatan.db import backup as db_backup
+    from ingatan.db import health
+
     existing = [name for name in [*manifest.databases, *others] if (home / name).is_file()]
     damaged: list[str] = []
     safety: Path | None = None
@@ -224,7 +265,11 @@ def restore(
                 if os.name != "nt":
                     (safety / name).chmod(0o600)
                 kept_others.append(name)
-            elif db_backup.preserve_database(home / name, safety / name):
+            elif (
+                db_backup.preserve_database(home / name, safety / name)
+                or health.lost_reason(home / name) is not None
+                or health.problem(safety / name) is not None
+            ):
                 damaged.append(name)
             else:
                 kept_databases.append(name)
@@ -243,11 +288,12 @@ def restore(
         typer.echo(f"The files it replaces are kept in {safety}")
         if damaged:
             typer.echo(
-                f"SQLite cannot read {', '.join(damaged)}: they were kept as raw copies "
-                f"(with their -wal and -shm). {_DAMAGED_NOTE}"
+                f"{', '.join(damaged)} is damaged: kept in that folder as found (as raw copies, "
+                f"with their -wal and -shm, where SQLite cannot read the file). {_DAMAGED_NOTE}"
             )
     _private_folder(home)
-    for name in damaged:
+    lost = [n for n in manifest.databases if health.lost_reason(home / n) is not None]
+    for name in [*damaged, *lost]:
         # Nothing of a damaged file can be written into; the backup goes into a fresh one.
         db_backup.remove_database_files(home / name)
     done: list[str] = []
@@ -270,7 +316,158 @@ def restore(
             f"Already restored: {', '.join(done) or 'nothing'}. Not restored: {', '.join(left)}."
             f"{kept} Run `ingatan restore` again, or put the kept files back."
         ) from exc
-    typer.echo(f"Restored {', '.join([*manifest.databases, *others])}. Run `ingatan doctor`.")
+
+
+@app.command()
+@cli_command
+def repair(
+    apply: Annotated[
+        bool, typer.Option("--apply", help="Repair. Without it, only report what would happen.")
+    ] = False,
+) -> None:
+    """Repair damaged memory files. Stop every Ingatan server and client first.
+
+    Damaged indexes are rebuilt in place. Otherwise the readable rows are copied into a
+    fresh file. The damaged files are copied to backups/pre-repair-<time> before any change.
+
+    Exit code 0: healthy, or repaired (or repairable) completely. 3: repaired (or
+    repairable) with rows lost, or with a loss that cannot be counted. 1: not repaired.
+    """
+    from ingatan.db import health, lock, salvage
+
+    home = data_home()
+    found = {p.name for p in home.glob("*.db")}
+    found |= {p.name[1 : -len(".init")] for p in home.glob(".*.db.init")}
+    names = sorted(
+        n for n in found if n == f"{GLOBAL_NAME}.db" or n[: -len(".db")] in _business_stems(found)
+    )
+    if not names:
+        raise NotFoundError(f"No database to repair in {home}.")
+    paths = [home / name for name in names]
+    with lock.exclusive(home, paths):
+        work = Path(tempfile.mkdtemp(prefix=".repair-", dir=home))
+        try:
+            plans = [salvage.plan(path, work / path.stem) for path in paths]
+            for item in plans:
+                _report(home, item)
+            broken = [p for p in plans if p.action in ("rebuild", "salvage")]
+            for item in plans:
+                if item.action == "healthy":
+                    health.clear(home / item.name)
+                else:
+                    health.record(home / item.name, item.found)
+            if apply and broken:
+                _apply_repairs(home, broken)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    if broken and not apply:
+        typer.echo("Dry run: nothing was changed. Run `ingatan repair --apply` to repair.")
+    lost = [p.name for p in plans if p.action == "restore"]
+    if lost:
+        raise ValidationError(
+            f"{', '.join(lost)} cannot be repaired: restore a backup with `ingatan restore`."
+        )
+    if any(
+        table.lost != 0 and table.table not in salvage.REBUILDABLE
+        for item in plans
+        for table in item.tables
+    ):
+        typer.echo("Rows are lost, or may be: see above (exit code 3).")
+        raise typer.Exit(3)
+
+
+def _business_stems(files: set[str]) -> set[str]:
+    stems: set[str] = set()
+    for name in files:
+        try:
+            stems.add(validate_business(name[: -len(".db")]))
+        except ConfigError:
+            continue  # not a file Ingatan made
+    return stems
+
+
+def _report(home: Path, item: salvage.Plan) -> None:
+    from ingatan.db import backup as db_backup
+
+    if item.action == "healthy":
+        typer.echo(f"{item.name}: healthy")
+        return
+    where = f" in {', '.join(item.objects)}" if item.objects else ""
+    typer.echo(safe(f"{item.name}: damaged{where} ({item.found})"))
+    if item.action == "rebuild":
+        typer.echo("  repair: rebuild the indexes in place; no rows are lost")
+    elif item.action == "salvage":
+        typer.echo("  repair: copy the readable rows into a fresh file")
+        for table in item.tables:
+            if table.kept or table.lost != 0 or table.restored or table.issued:
+                _report_table(table)
+    else:
+        typer.echo("  repair: not possible")
+    backup_folder = db_backup.newest_clean_backup(home / BACKUPS_DIR, item.name)
+    if backup_folder is not None:
+        typer.echo(
+            safe(
+                f"  newest clean backup: {backup_folder} (`ingatan restore`; facts forgotten "
+                "since it was made would come back)"
+            )
+        )
+
+
+def _report_table(table: salvage.TableReport) -> None:
+    from ingatan.db import salvage
+
+    restored = f"{table.restored} restored from the audit log, " if table.restored else ""
+    lost = "an unknown number" if table.lost is None else str(table.lost)
+    note = " (derived: computed again)" if table.table in salvage.REBUILDABLE else ""
+    typer.echo(f"    {table.table}: {table.kept} kept, {restored}{lost} lost{note}")
+    if table.restored_ids:
+        typer.echo(safe(f"      restored: {', '.join(table.restored_ids)}"))
+    if table.lost_ids:
+        typer.echo(safe(f"      lost: {', '.join(table.lost_ids)}"))
+    if table.issued is not None and table.table in ("facts", "notes", "log"):
+        typer.echo(
+            f"      ids up to {table.issued} were issued, the highest found is {table.highest} "
+            "(deleted rows, or lost ones)"
+        )
+
+
+def _apply_repairs(home: Path, plans: list[salvage.Plan]) -> None:
+    from ingatan import timeutil
+    from ingatan.db import backup as db_backup
+    from ingatan.db import health, salvage
+
+    kept = home / BACKUPS_DIR / f"pre-repair-{_stamp()}-{os.getpid()}"
+    _private_folder(kept)
+    for item in plans:
+        salvage.copy_raw(home / item.name, kept)
+    db_backup.write_manifest(
+        kept,
+        db_backup.BackupManifest(
+            created_at=timeutil.iso(timeutil.now()),
+            version=__version__,
+            databases=[],
+            other_files=[],
+            unreadable=[item.name for item in plans],
+            note=_DAMAGED_NOTE,
+        ),
+    )
+    typer.echo(
+        f"The damaged files are kept in {kept} (they still hold the text of forgotten facts: "
+        "delete the folder once you no longer need it)."
+    )
+    for item in plans:
+        live = home / item.name
+        if item.candidate is None:
+            if not salvage.rebuild_in_place(live):
+                raise ConfigError(f"Rebuilding {item.name} failed. Its copy is in {kept}.")
+        else:
+            salvage.swap(item.candidate, live)
+        left = health.problem(live, full=True)
+        if left is not None:
+            raise ConfigError(f"{item.name} still does not check clean: {left}")
+        health.clear(live)
+        health.mark_initialised(live)
+        typer.echo(f"{item.name}: repaired")
 
 
 @hooks_app.command("install")

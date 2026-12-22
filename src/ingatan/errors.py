@@ -29,3 +29,16 @@ class ScopeError(IngatanError):
 
 class SchemaError(IngatanError):
     """The database schema or the SQLite build cannot be used."""
+
+
+class StoreDamagedError(IngatanError):
+    """A memory file is missing or empty although it held a memory."""
+
+    def __init__(self, message: str, *, file: str, lost: bool = False) -> None:
+        super().__init__(message)
+        self.file = file
+        self.lost = lost
+
+
+class ScrubPendingError(IngatanError):
+    """Rows were deleted, but their bytes could not be erased from the WAL yet."""
