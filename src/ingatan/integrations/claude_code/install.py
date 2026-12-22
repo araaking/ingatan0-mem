@@ -226,9 +226,9 @@ SETTINGS_FILE = Path(".claude") / "settings.json"
 # Receipts and failure recall concern shell commands only: no process is started for the
 # other tools.
 _SHELL_MATCHER = "Bash|PowerShell"
-# After a successful call, Ingatan's own tools are seen too (`[hooks] usage_reminder`).
+# With `[hooks] usage_reminder` on, successful calls of Ingatan's own tools are seen too.
 _POST_TOOL_MATCHER = f"{_SHELL_MATCHER}|mcp__ingatan__.*|mcp__plugin_.*ingatan.*"
-# Matchers an earlier version installed, and what each one becomes.
+# The matcher installed without the reminder, and what it becomes once that is turned on.
 _OLD_MATCHERS = {"PostToolUse": (_SHELL_MATCHER, _POST_TOOL_MATCHER)}
 _EDIT_MATCHER = "Edit|Write|MultiEdit|NotebookEdit"
 
@@ -276,7 +276,7 @@ HOOK_ENTRIES: dict[str, dict[str, Any]] = {
     # `async`: a successful call never gets context back, so it need not wait for the hook.
     # (The receipt of the very last call of a headless run can be lost; see Stop above.)
     "PostToolUse": {
-        "matcher": _POST_TOOL_MATCHER,
+        "matcher": _SHELL_MATCHER,
         "hooks": [{**_hook("post-tool-use", 15), "async": True}],
     },
     # Failed calls arrive here; not async, so that recalled facts reach the agent at once.
@@ -291,16 +291,21 @@ HOOK_ENTRIES: dict[str, dict[str, Any]] = {
 
 def hook_entries() -> dict[str, dict[str, Any]]:
     """`HOOK_ENTRIES`, plus the hooks of the features the user turned on. A hook that is off
-    is not installed: it would start a process before every edit for nothing."""
+    is not installed: it would start a process before every edit, or after every memory
+    call, for nothing."""
     entries: dict[str, dict[str, Any]] = json.loads(json.dumps(HOOK_ENTRIES))
+    if resolve_hook_opt_in("usage_reminder"):
+        entries["PostToolUse"]["matcher"] = _POST_TOOL_MATCHER
     if resolve_hook_opt_in("file_recall"):
         entries["PreToolUse"] = {"matcher": _EDIT_MATCHER, "hooks": [_hook("pre-tool-use", 10)]}
     return entries
 
 
 def _update_matchers(hooks: dict[str, Any]) -> bool:
-    """Widen the matcher of an Ingatan-only entry that still has an earlier version's."""
+    """Widen the matcher of an Ingatan-only entry once the usage reminder is on."""
     changed = False
+    if not resolve_hook_opt_in("usage_reminder"):
+        return False
     for event, (old, new) in _OLD_MATCHERS.items():
         current = hooks.get(event)
         for entry in current if isinstance(current, list) else []:  # pyright: ignore[reportUnknownVariableType]

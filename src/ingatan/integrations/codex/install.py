@@ -42,7 +42,7 @@ HOOK_EVENTS: dict[str, tuple[str, str]] = {
     "SessionStart": ("session-start", ""),
     "UserPromptSubmit": ("user-prompt", ""),
     "Stop": ("stop", ""),
-    "PostToolUse": ("post-tool-use", "Bash|mcp__ingatan__.*"),
+    "PostToolUse": ("post-tool-use", "Bash"),
     "PreCompact": ("pre-compact", ""),
     "SubagentStart": ("subagent-start", ""),
 }
@@ -135,6 +135,8 @@ def hooks_json_change(
     cmd = resolve_ingatan_command()
     desired: dict[str, dict[str, Any]] = {}
     events = dict(HOOK_EVENTS)
+    if resolve_hook_opt_in("usage_reminder", env):  # sees Ingatan's own tools too
+        events["PostToolUse"] = ("post-tool-use", "Bash|mcp__ingatan__.*")
     if resolve_hook_opt_in("file_recall", env):
         events["PreToolUse"] = _EDIT_EVENT
     for event, (name, matcher) in events.items():
@@ -163,9 +165,10 @@ def hooks_json_change(
                 # Older installs wrote the handler flat in the event array; Codex documents
                 # `[{"matcher"?, "hooks": [handler]}]`, so wrap only Ingatan's own flat ones.
                 for item in current:  # pyright: ignore[reportUnknownVariableType]
-                    # An earlier version's PostToolUse matcher, on an entry that is all ours.
+                    # The matcher from before the reminder was on, on an entry that is all ours.
                     if (
                         event == "PostToolUse"
+                        and entry["matcher"] != "Bash"
                         and isinstance(item, dict)
                         and item.get("matcher") == "Bash"  # pyright: ignore[reportUnknownMemberType]
                         and all(_runs_ingatan_codex_hook(h) for h in item.get("hooks") or [])  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]

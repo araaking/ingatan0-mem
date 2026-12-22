@@ -326,7 +326,7 @@ def test_codex_upgrade_and_status(tmp_path: Path) -> None:
     assert change is not None
     after = json.loads(change.after)["hooks"]
     assert set(after) == set(codex_install.HOOK_EVENTS)
-    assert after["PostToolUse"][0]["matcher"] == codex_install.HOOK_EVENTS["PostToolUse"][1]
+    assert after["PostToolUse"][0]["matcher"] == "Bash"
     assert after["Stop"] == old["Stop"]
 
 
