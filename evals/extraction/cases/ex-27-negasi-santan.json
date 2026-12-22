@@ -1,0 +1,25 @@
+{
+  "id": "ex-27-negasi-santan",
+  "category": "negation",
+  "holdout": false,
+  "title": "Larangan tidak boleh terbalik",
+  "episodes": [
+    {
+      "user": "Menu es kopi kita tidak pakai santan sama sekali, ingat itu.",
+      "assistant": "Siap, tanpa santan."
+    }
+  ],
+  "expected": [
+    {
+      "name": "tanpa santan",
+      "all_of": [
+        "santan"
+      ],
+      "values": [],
+      "must": [
+        "tidak|tanpa|bukan|jangan"
+      ]
+    }
+  ],
+  "forbidden": []
+}

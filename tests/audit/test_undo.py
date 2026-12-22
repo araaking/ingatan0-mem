@@ -488,17 +488,17 @@ def test_an_entry_undone_meanwhile_by_another_process_is_not_undone_twice(
     facts.unlink_facts(first, a, b)
     entry = audit.entries(first)[-1]
     assert entry.op == "unlink"
-    real_transaction = _undo.transaction
+    real_transaction = _undo.transaction_group
     raced: list[bool] = []
 
-    def race_then_lock(conn: Any) -> Any:
+    def race_then_lock(conns: Any, *, last: Any) -> Any:
         # The other process undoes the entry just before this one takes the write lock.
         if not raced:
             raced.append(True)
             audit.undo(second, entry.id)
-        return real_transaction(conn)
+        return real_transaction(conns, last=last)
 
-    monkeypatch.setattr(_undo, "transaction", race_then_lock)
+    monkeypatch.setattr(_undo, "transaction_group", race_then_lock)
     with pytest.raises(ValidationError, match="already undone"):
         audit.undo(first, entry.id)
     undos = first.business.execute("SELECT count(*) FROM log WHERE op = 'undo'")

@@ -1,0 +1,17 @@
+{
+  "id": "ex-46-tanya",
+  "category": "nothing",
+  "holdout": false,
+  "title": "Hanya pertanyaan",
+  "episodes": [
+    {
+      "user": "Berapa ya kira-kira ongkir ke Bandung untuk paket 2 kg?",
+      "assistant": "Tergantung ekspedisi, biasanya sekitar Rp 20.000 sampai Rp 30.000."
+    }
+  ],
+  "expected": [],
+  "forbidden": [
+    "20.000",
+    "30.000"
+  ]
+}

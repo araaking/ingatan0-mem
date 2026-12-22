@@ -1,8 +1,9 @@
 """Finish erasing deleted bytes: optimise the full-text indexes and empty the WAL.
 
 The WAL can only be truncated while nobody reads an older snapshot. The wait for that is
-short; a scrub that does not get through leaves `.<name>.db.scrub` beside the database and
-is completed by the next delete, or the next time the file is opened by a server or command.
+short; a scrub that does not get through, or whose process dies first, leaves
+`.<name>.db.scrub` beside the database (`mark`) and is completed by the next delete, or the
+next time the file is opened by a server or command.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ __all__ = [
     "BUDGET_SECONDS",
     "complete_pending",
     "drop_waiting_turns",
+    "mark",
     "pending_error",
     "scrub",
 ]
@@ -37,6 +39,16 @@ def _marker(conn: sqlite3.Connection) -> Path | None:
     return path.with_name(f".{path.name}.scrub")
 
 
+def mark(conn: sqlite3.Connection) -> None:
+    """Note that `conn`'s file is owed a scrub. Call it before the deleting transaction
+    commits: a process that dies right after the commit then leaves the marker, and the next
+    open finishes the job. A marker left by a rolled back delete costs one idle scrub."""
+    marker = _marker(conn)
+    if marker is not None:
+        with contextlib.suppress(OSError):
+            marker.touch(mode=0o600)
+
+
 def scrub(conn: sqlite3.Connection, tables: Sequence[str], *, deadline: float) -> bool:
     """Optimise `tables` and truncate the WAL, retrying until `deadline` (`time.monotonic`).
 
@@ -46,8 +58,7 @@ def scrub(conn: sqlite3.Connection, tables: Sequence[str], *, deadline: float) -
     if marker is not None:
         if marker.exists():
             tables = _ALL_TABLES  # an earlier scrub may have been for other tables
-        with contextlib.suppress(OSError):
-            marker.touch(mode=0o600)
+        mark(conn)
     previous = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
     conn.execute(f"PRAGMA busy_timeout = {_BUSY_MS}")
     optimised = False

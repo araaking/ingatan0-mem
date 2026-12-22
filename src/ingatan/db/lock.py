@@ -24,7 +24,7 @@ from pathlib import Path
 
 from ingatan.errors import ConfigError
 
-__all__ = ["LOCK_NAME", "exclusive", "hold_shared"]
+__all__ = ["LOCK_NAME", "exclusive", "hold_shared", "process_alive"]
 
 LOCK_NAME = "store.lock"
 _SLOTS = 4096  # Windows: one byte per process using the store
@@ -42,6 +42,34 @@ _BUSY = frozenset({errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}
 _GUARD = threading.RLock()
 # Per data folder: [descriptor, number of holders in this process, locked byte (Windows)].
 _HELD: dict[tuple[int, int], list[int]] = {}
+
+
+def process_alive(pid: int) -> bool:
+    """Cross-platform PID liveness (best effort; unknown => assume alive)."""
+    if pid <= 0:
+        return False
+    try:
+        if os.name == "nt":  # pragma: no cover - `os.kill(pid, 0)` would end the process
+            import ctypes
+
+            SYNCHRONIZE = 0x00100000
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            handle = ctypes.windll.kernel32.OpenProcess(  # type: ignore[attr-defined]
+                SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+            )
+            if handle:
+                ctypes.windll.kernel32.CloseHandle(handle)  # type: ignore[attr-defined]
+                return True
+            return False
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        # EPERM on POSIX means the process exists under another UID.
+        return True
+    except ProcessLookupError:
+        return False
+    except Exception:
+        return False
 
 
 def _try_lock(fd: int, *, shared: bool) -> int | None:

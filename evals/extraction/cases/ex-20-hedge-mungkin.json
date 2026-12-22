@@ -1,0 +1,39 @@
+{
+  "id": "ex-20-hedge-mungkin",
+  "category": "hedge",
+  "holdout": false,
+  "title": "Mungkin tetap mungkin",
+  "episodes": [
+    {
+      "user": "Sepertinya mulai Maret ongkos kirim dari toko-a bakal naik, tapi belum ada kabar resmi.",
+      "assistant": "Baik, kita tunggu kabar resminya."
+    }
+  ],
+  "expected": [
+    {
+      "name": "ongkir mungkin",
+      "all_of": [
+        "toko-a",
+        "maret"
+      ],
+      "values": [],
+      "must": [
+        "sepertinya|mungkin|kemungkinan|belum|diperkirakan|bakal|perkiraan"
+      ],
+      "optional": true
+    },
+    {
+      "name": "no official news",
+      "all_of": [
+        "resmi",
+        "toko-a"
+      ],
+      "values": [],
+      "must": [
+        "belum"
+      ],
+      "optional": true
+    }
+  ],
+  "forbidden": []
+}

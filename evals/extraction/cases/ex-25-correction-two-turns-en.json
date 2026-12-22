@@ -1,0 +1,28 @@
+{
+  "id": "ex-25-correction-two-turns-en",
+  "category": "correction",
+  "holdout": true,
+  "title": "Corrected in a later turn",
+  "episodes": [
+    {
+      "user": "Our delivery fee within town is 10,000 rupiah.",
+      "assistant": "Noted."
+    },
+    {
+      "user": "Correction: the delivery fee within town is actually 12,000 rupiah, not 10,000.",
+      "assistant": "Updated to 12,000."
+    }
+  ],
+  "expected": [
+    {
+      "name": "fee",
+      "all_of": [
+        "delivery"
+      ],
+      "values": [
+        "12,000"
+      ]
+    }
+  ],
+  "forbidden": []
+}

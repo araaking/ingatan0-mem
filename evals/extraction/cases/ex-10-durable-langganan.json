@@ -1,0 +1,26 @@
+{
+  "id": "ex-10-durable-langganan",
+  "category": "durable",
+  "holdout": false,
+  "title": "Aturan tetap di tengah obrolan sambil lalu",
+  "episodes": [
+    {
+      "user": "Aduh hari ini panas banget, saya sampai minum es tiga gelas. Oh iya, toko kita tutup tiap hari Jumat ya.",
+      "assistant": "Wah, jaga kesehatan. Baik, tutup tiap Jumat."
+    }
+  ],
+  "expected": [
+    {
+      "name": "tutup jumat",
+      "all_of": [
+        "tutup",
+        "jumat"
+      ],
+      "values": []
+    }
+  ],
+  "forbidden": [
+    "es tiga",
+    "panas"
+  ]
+}

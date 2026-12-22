@@ -22,7 +22,7 @@ this roadmap most:
 |---|---|---|
 | 2 | [Deferred embedding](#2-deferred-embedding-on-write) | Built & measured on Linux x86-64 (`remember` -45.6% to -53.6% with `xenova/multilingual-e5-small`); opt-in |
 | 3 | [Shared model process](#1-shared-model-process) | Built & measured on Linux x86-64 (3 sessions -53.9%, 2.17x smaller RAM); remains opt-in unless default flips |
-| 6 | [LLM fact extraction](#7-llm-fact-extraction-optional) | Built; the share of correct and invented facts still has to be measured with a real model |
+| 6 | [LLM fact extraction](#7-llm-fact-extraction-optional) | Built and measured once, with a hosted model on short synthetic cases; not yet with a local model |
 | 9 | [Static embedding model](#6-static-embedding-model) | Runtime-free `static_vec.py` engine built (`STATIC_PROFILE` uncalibrated); awaiting a calibrated multilingual table |
 | 10 | [Facts tied to a source file](#10-facts-tied-to-a-source-file) | Idea from cognee (`lesson_stamps.py`), not started; needs a false-flag measurement first |
 
@@ -118,11 +118,23 @@ changelog). The two open decisions were settled like this: an extracted fact is 
 proposal, whatever `require_approval` says, and no model is prescribed (an Ollama model or
 any OpenAI-compatible endpoint, named by the user).
 
-**What is left.** The done-when is a number, and it needs a real model:
-`python -m evals.extraction` with each model worth naming, the report committed as
-`evals/reports/latest-extraction.md`, and the README stating the figures with the model
-names. This section goes when they are in. After that, with numbers in hand, decide whether
-an extracted fact may ever be written directly.
+**Measured** (2026-12-22, claude-haiku-5-5 through `claude -p`, 47 synthetic cases run three times,
+report in `evals/reports/latest-extraction.md`): of 132 proposals 125 were correct (94.7%), 4 had a
+wrong detail (3.0%) and 3 were invented (2.3%); none of the 105 required facts was missed, and no
+secret, private block or injected instruction came out. The 14 held-out cases gave 37 of 40
+correct. The first scoring of the same answers said 86.4% correct: the case lists rejected true
+statements in four cases, which were corrected and the saved answers judged again. The prompt and
+the admission gate were not changed.
+
+Two weaknesses are real. A value corrected in a later turn is still proposed as it stood in the
+earlier one (3 of 3 runs), because every turn is read on its own. A one-off remark ("I will be away
+tomorrow") is sometimes proposed although the prompt asks for durable facts.
+
+**What is left.** The same run with the local models people would use (`llm.provider = "ollama"`),
+which are smaller than the one measured; longer and messier conversations than the one or two
+short turns of these cases; and then the figures with model names in the README. After that,
+decide whether an extracted fact may ever be written directly. With these numbers it may not:
+about one proposal in twenty was not right.
 
 **Done when.** An eval measures how many extracted facts are correct and how many are
 invented, on scenarios with a known answer, and the README states that number.

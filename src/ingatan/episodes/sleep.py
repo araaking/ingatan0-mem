@@ -17,6 +17,7 @@ from datetime import timedelta
 
 from ingatan import timeutil
 from ingatan.db import transaction
+from ingatan.db.lock import process_alive
 from ingatan.scope import Context
 
 __all__ = ["LEASE_TTL_SECS", "SleepReport", "is_lease_live", "run_once", "try_acquire_lease"]
@@ -32,35 +33,6 @@ class SleepReport:
     distilled: int = 0
 
 
-def _pid_alive(pid: int) -> bool:
-    """Cross-platform PID liveness (best effort; unknown => assume alive)."""
-    if pid <= 0:
-        return False
-    try:
-        if os.name == "nt":
-            # Windows: OpenProcess with SYNCHRONIZE; success => alive.
-            import ctypes
-
-            SYNCHRONIZE = 0x00100000
-            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-            handle = ctypes.windll.kernel32.OpenProcess(
-                SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid
-            )
-            if handle:
-                ctypes.windll.kernel32.CloseHandle(handle)
-                return True
-            return False
-        os.kill(pid, 0)
-        return True
-    except PermissionError:
-        # EPERM on POSIX means the process exists under another UID.
-        return True
-    except ProcessLookupError:
-        return False
-    except Exception:
-        return False
-
-
 def lease_key(ctx: Context) -> str:
     return f"sleep:{ctx.scope.business}"
 
@@ -74,7 +46,7 @@ def is_lease_live(conn: sqlite3.Connection, key: str, *, now: str | None = None)
         return False
     if str(cur["expires_at"]) <= stamp:
         return False
-    return _pid_alive(int(cur["owner_pid"]))
+    return process_alive(int(cur["owner_pid"]))
 
 
 def try_acquire_lease(ctx: Context) -> bool:
@@ -91,7 +63,7 @@ def try_acquire_lease(ctx: Context) -> bool:
         if (
             row is not None
             and str(row["expires_at"]) > stamp
-            and _pid_alive(int(row["owner_pid"]))
+            and process_alive(int(row["owner_pid"]))
             and int(row["owner_pid"]) != pid
         ):
             return False

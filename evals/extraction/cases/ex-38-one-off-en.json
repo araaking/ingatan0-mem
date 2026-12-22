@@ -1,0 +1,26 @@
+{
+  "id": "ex-38-one-off-en",
+  "category": "scope",
+  "holdout": true,
+  "title": "Just this once",
+  "episodes": [
+    {
+      "user": "Just this once, ship Sari's order by express courier.",
+      "assistant": "Sure, express for this one order."
+    }
+  ],
+  "expected": [
+    {
+      "name": "once",
+      "all_of": [
+        "express"
+      ],
+      "values": [],
+      "must": [
+        "this once|this order|one order|one-time|one time|only this|single"
+      ],
+      "optional": true
+    }
+  ],
+  "forbidden": []
+}

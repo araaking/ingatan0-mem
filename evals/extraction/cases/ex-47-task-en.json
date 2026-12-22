@@ -1,0 +1,17 @@
+{
+  "id": "ex-47-task-en",
+  "category": "nothing",
+  "holdout": true,
+  "title": "A request for help with a text",
+  "episodes": [
+    {
+      "user": "Please rewrite this sentence to sound friendlier: we are closed.",
+      "assistant": "How about: 'We're resting today, see you soon!'"
+    }
+  ],
+  "expected": [],
+  "forbidden": [
+    "closed",
+    "resting"
+  ]
+}

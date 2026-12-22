@@ -1,0 +1,30 @@
+{
+  "id": "ex-17-proposal-rejected-en",
+  "category": "proposal",
+  "holdout": false,
+  "title": "The assistant proposes, the user picks something else",
+  "episodes": [
+    {
+      "user": "How should we price the new mug?",
+      "assistant": "I suggest 90,000 rupiah for the new mug."
+    },
+    {
+      "user": "No, that's too high. We'll sell the new mug at 75,000.",
+      "assistant": "Understood, 75,000 for the new mug."
+    }
+  ],
+  "expected": [
+    {
+      "name": "mug",
+      "all_of": [
+        "mug"
+      ],
+      "values": [
+        "75,000"
+      ]
+    }
+  ],
+  "forbidden": [
+    "90,000"
+  ]
+}
