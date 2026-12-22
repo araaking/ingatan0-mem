@@ -455,6 +455,7 @@ def _snapshot(conn: sqlite3.Connection, target: Path, version: int) -> Path:
 # work folder.
 _SNAPSHOT_NAME = re.compile(r"pre-migrate-.+-v\d+\.(\d+)\.db(-journal|-wal|-shm)?")
 _REPAIR_NAME = re.compile(r"\.repair-(\d+)-.*")
+_LEFTOVER_SECONDS = 3600.0
 
 
 def sweep_leftovers(folder: Path) -> None:
@@ -462,17 +463,35 @@ def sweep_leftovers(folder: Path) -> None:
 
     A migration snapshot and a repair work folder hold every fact, and `forget` does not
     reach into them. Both carry the id of their process; while it runs they are left alone.
+    The system gives ids out again, soon on Windows, so an id in use proves nothing about a
+    copy older than any migration or repair takes: that one goes too.
     """
     for directory, pattern in ((folder, _REPAIR_NAME), (folder / "backups", _SNAPSHOT_NAME)):
+        names: list[str] = []
         with suppress(OSError):
-            for name in os.listdir(directory):
-                match = pattern.fullmatch(name)
-                if match is None or lock.process_alive(int(match.group(1))):
-                    continue
-                if pattern is _REPAIR_NAME:
-                    shutil.rmtree(directory / name, ignore_errors=True)
-                else:
-                    (directory / name).unlink(missing_ok=True)
+            names = os.listdir(directory)
+        for name in names:
+            match = pattern.fullmatch(name)
+            if match is None:
+                continue
+            path = directory / name
+            with suppress(OSError):
+                recent = time.time() - path.stat().st_mtime < _LEFTOVER_SECONDS
+                if not (recent and lock.process_alive(int(match.group(1)))):
+                    _discard(path)
+
+
+def _discard(path: Path) -> None:
+    """Delete a file or folder. Windows may refuse for a moment after its process ended."""
+    for attempt in range(5 if os.name == "nt" else 1):
+        if attempt:
+            time.sleep(0.05)
+        with suppress(OSError):
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+            return
 
 
 def _upgrade(conn: sqlite3.Connection, target: Path) -> None:

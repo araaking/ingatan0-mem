@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -171,11 +173,28 @@ def assert_sound(home: Path, *, business: str = "tokoku") -> None:
         saved = facts.remember(ctx, "stok galon air tinggal tiga", kind="stable")
         assert saved.fact_id
     assert not list(home.glob(".*.scrub")), "a scrub marker is left"
-    assert not list(home.glob(".repair-*")), "a repair work folder is left"
-    stale = [p.name for p in home.glob("backups/pre-migrate-*") if p.name.count(".") > 1]
-    assert not stale, f"migration snapshots are left: {stale}"
+    left = _copies(home)
+    if left and all(lock.process_alive(pid) for pid in left.values()):
+        # The system gave the id of the killed process to another one (soon on Windows): the
+        # copy then goes once it is older than any migration or repair takes.
+        long_ago = time.time() - 7200
+        for path in left:
+            os.utime(path, (long_ago, long_ago))
+        open_context(Scope(business=business, agent="claude-code", home=home)).close()
+        left = _copies(home)
+    assert not left, f"copies of the store are left: {sorted(p.name for p in left)}"
     with lock.exclusive(home, sorted(home.glob("*.db")), wait=0.2):
         pass
+
+
+def _copies(home: Path) -> dict[Path, int]:
+    """Copies of the store that carry the id of the process that made them, with that id."""
+    found: dict[Path, int] = {}
+    for path in (*home.glob(".repair-*"), *home.glob("backups/pre-migrate-*")):
+        match = re.search(r"\.repair-(\d+)-|\.(\d+)\.db", path.name)
+        if match is not None:
+            found[path] = int(match.group(1) or match.group(2))
+    return found
 
 
 def state(home: Path) -> dict[str, list[tuple[Any, ...]]]:

@@ -6,6 +6,8 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -21,6 +23,23 @@ def test_an_ended_process_is_not_alive_while_its_handle_is_held() -> None:
     # `child` still holds the Windows process handle here.
     assert not lock.process_alive(child.pid)
     assert lock.process_alive(os.getpid())
+
+
+def test_a_leftover_copy_goes_even_if_its_process_id_is_in_use_again(tmp_path: Path) -> None:
+    (tmp_path / "backups").mkdir()
+    snapshot = tmp_path / "backups" / f"pre-migrate-tokoku-v3.{os.getpid()}.db"
+    work = tmp_path / f".repair-{os.getpid()}-abc"
+    kept = tmp_path / "backups" / "pre-migrate-tokoku-v3.db"  # of an upgrade that failed
+    work.mkdir()
+    for path in (snapshot, work / "tokoku.db", kept):
+        path.write_text("salinan", encoding="utf-8")
+    db.sweep_leftovers(tmp_path)
+    assert snapshot.exists() and work.exists()  # may be this process at work
+    long_ago = time.time() - 7200
+    for path in (snapshot, work, kept):
+        os.utime(path, (long_ago, long_ago))
+    db.sweep_leftovers(tmp_path)
+    assert not snapshot.exists() and not work.exists() and kept.exists()
 
 
 class _Flaky:
