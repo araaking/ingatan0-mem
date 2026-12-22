@@ -71,7 +71,8 @@ def loads_dict(raw: str) -> dict[str, Any]:
 
 # Columns that never leave the row. `text_key` is derived from the text: copying it into
 # the log or a proposal would leave a trace of a fact that is later forgotten.
-_INTERNAL_COLUMNS = frozenset({"seq", "text_key"})
+# `file_stamps` means something only in the folder it was taken in.
+_INTERNAL_COLUMNS = frozenset({"seq", "text_key", "file_stamps"})
 
 
 def fact_dict(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any]:

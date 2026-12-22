@@ -579,6 +579,10 @@ def _undo_confirm(
             "UPDATE facts SET sources_changed_at = ? WHERE id = ?",
             (before["sources_changed_at"], row["id"]),
         )
+    if "file_stamps" in before and "file_stamps" in set(row.keys()):
+        conn.execute(
+            "UPDATE facts SET file_stamps = ? WHERE id = ?", (before["file_stamps"], row["id"])
+        )
     if "last_accessed_at" in before:
         conn.execute(
             "UPDATE facts SET last_accessed_at = ? WHERE id = ?",
@@ -592,6 +596,9 @@ def _undo_confirm(
         "review_after": before.get("review_after"),
         "pending_proposal": pending_mark,
     }
+    if "file_stamps" in before and "file_stamps" in set(row.keys()):
+        undo_before["file_stamps"] = row["file_stamps"]
+        undo_after["file_stamps"] = before["file_stamps"]
     if "last_accessed_at" in before:
         undo_before["last_accessed_at"] = (
             row["last_accessed_at"] if "last_accessed_at" in set(row.keys()) else None

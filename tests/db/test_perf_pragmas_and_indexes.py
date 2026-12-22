@@ -77,8 +77,7 @@ def test_migration_0026_creates_indexes_and_is_idempotent(tmp_path: Path) -> Non
     path = tmp_path / "tokoku.db"
     conn = db.connect(path)
     try:
-        assert db.LATEST_VERSION == 26
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.LATEST_VERSION
         indexes = {
             r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
         }
@@ -87,7 +86,7 @@ def test_migration_0026_creates_indexes_and_is_idempotent(tmp_path: Path) -> Non
             "fact_embeddings_model_dims",
             "note_embeddings_model_dims",
         } <= indexes
-        step = db.load_migrations()[-1]
+        step = db.load_migrations()[25]
         assert step.name == "0026_perf_indexes.sql"
         conn.executescript(step.sql)
     finally:

@@ -13,6 +13,7 @@ from typing import Any
 from ingatan import timeutil
 from ingatan.db import transaction
 from ingatan.errors import ValidationError
+from ingatan.filerefs import stale_reason
 from ingatan.redact import MARKER, redact
 from ingatan.scope import Context
 from ingatan.search import (
@@ -295,6 +296,7 @@ class FactHit:
     derived_from: tuple[str, ...] = ()
     sources_changed: bool = False
     slot: str | None = None
+    file_note: str = ""
     replaces: str | None = None
     abstract: str = ""
     relation: str | None = None
@@ -337,6 +339,18 @@ class RecallResult:
     query_date_window: tuple[str, str] | None = None
 
 
+def file_reason(
+    ctx: Context, row: Mapping[str, Any] | sqlite3.Row, keys: AbstractSet[str] | None = None
+) -> str:
+    """Why a file the fact names puts it in doubt, or "" (also for a closed fact)."""
+    record: Any = row
+    if "file_stamps" not in (record.keys() if keys is None else keys):
+        return ""
+    if record["superseded_by"] is not None or record["valid_to"] is not None:
+        return ""
+    return stale_reason(ctx.scope.project_dir, record["file_stamps"])
+
+
 def status_of(
     ctx: Context,
     fact_row: Mapping[str, Any] | sqlite3.Row,
@@ -344,6 +358,7 @@ def status_of(
     open_conflicts: set[str] | None = None,
     misleading_ids: set[str] | None = None,
     row_keys: AbstractSet[str] | None = None,
+    file_note: str | None = None,
 ) -> str:
     """`valid`, `check first`, `possible conflict` (both joined with a comma),
     or for a closed fact `retracted` / `superseded` / `expired`."""
@@ -380,6 +395,7 @@ def status_of(
         or sources_changed
         or flagged_misleading
         or low_confidence
+        or (file_reason(ctx, row, keys) if file_note is None else file_note)
     ):
         parts.append("check first")
     in_conflict = (
@@ -428,12 +444,14 @@ def _hit(
         )
     else:
         derived_from = ()
+    file_note = "" if as_of is not None else file_reason(ctx, row, keys)
     status = (
         "valid (as of)"
         if as_of is not None
         else status_of(
             ctx,
             row,
+            file_note=file_note,
             open_conflicts=open_conflicts,
             misleading_ids=misleading_ids,
             row_keys=keys,
@@ -454,6 +472,7 @@ def _hit(
         basis=basis,
         derived_from=derived_from,
         sources_changed=sources_changed,
+        file_note=file_note,
         slot=slot,
         replaces=replaces,
         abstract=abstract,

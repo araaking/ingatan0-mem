@@ -31,6 +31,7 @@ from ingatan.facts._util import (
 from ingatan.facts._util import clean_text as _clean_text
 from ingatan.facts.entities_auto import auto_extract_entities
 from ingatan.facts.links import link_facts, pin_cap_message, pinned_in_tier
+from ingatan.filerefs import make_stamp
 from ingatan.redact import MARKER, is_poisoning
 from ingatan.redact.tags import strip_private
 from ingatan.scope import Context, find_fact
@@ -214,6 +215,11 @@ def create_fact(
                 "INSERT OR IGNORE INTO fact_entities (fact_seq, entity_norm) VALUES (?, ?)",
                 [(fact_seq, ent.casefold().strip()) for ent in auto_entities if ent.strip()],
             )
+    stamp = make_stamp(ctx.scope.project_dir, safe_text, safe_entities)
+    if stamp is not None:
+        # An older file without the column (a hook before migration) keeps no stamp.
+        with contextlib.suppress(sqlite3.OperationalError):
+            conn.execute("UPDATE facts SET file_stamps = ? WHERE seq = ?", (stamp, fact_seq))
     after = fact_dict(stored)
     after["conflicts_with"] = record_conflicts(ctx, fact_id, fields.get("similar") or [])
     inline_links: Sequence[tuple[str, str]] = fields.get("_inline_links") or ()
