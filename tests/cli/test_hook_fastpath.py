@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import click
 import pytest
 import typer
 
@@ -170,13 +171,15 @@ def test_hook_help_and_missing_arg_fall_back_to_typer(ingatan_home: Path) -> Non
         [sys.executable, "-m", "ingatan.cli", "hook", "--help"],
         env=_src_env(ingatan_home),
         capture_output=True,
-        text=True,
+        encoding="utf-8",  # not the Windows code page: the help has box-drawing characters
+        errors="replace",
         check=False,
     )
     assert help_proc.returncode == 0, help_proc.stderr
-    assert "Hook event name." in help_proc.stdout
-    assert "--harness" in help_proc.stdout
-    assert "--agent" in help_proc.stdout
+    shown = click.unstyle(help_proc.stdout)  # CI makes typer colour its help
+    assert "Hook event name." in shown
+    assert "--harness" in shown
+    assert "--agent" in shown
 
     missing_proc = subprocess.run(
         [sys.executable, "-m", "ingatan.cli", "hook"],

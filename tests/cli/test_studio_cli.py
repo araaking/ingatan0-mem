@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import click
 import pytest
 from typer.testing import Result
 
@@ -61,9 +62,10 @@ def test_studio_refuses_non_loopback_without_flag(
 def test_studio_help_lists_expected_options(invoke: Invoke) -> None:
     res = invoke("studio", "--help")
     assert res.exit_code == 0, res.output
-    assert "--port" in res.output
-    assert "--host" in res.output
-    assert "--allow-non-loopback" in res.output
+    shown = click.unstyle(res.output)  # CI makes typer colour its help
+    assert "--port" in shown
+    assert "--host" in shown
+    assert "--allow-non-loopback" in shown
 
 
 def test_studio_live_loopback_search_filter_csp_and_zero_writes(ingatan_home: Path) -> None:

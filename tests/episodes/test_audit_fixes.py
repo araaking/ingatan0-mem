@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 from typing import Any
 
 from ingatan import episodes
@@ -78,8 +79,9 @@ def test_sleep_pid_alive_treats_eperm_as_alive_and_guards_release_lease(
     def raise_eperm(pid: int, sig: int) -> None:
         raise PermissionError("Operation not permitted")
 
-    monkeypatch.setattr(sleep.os, "kill", raise_eperm)
-    assert sleep._pid_alive(12345) is True
+    if os.name != "nt":  # Windows asks the kernel for a handle instead
+        monkeypatch.setattr(sleep.os, "kill", raise_eperm)
+        assert sleep._pid_alive(12345) is True
 
     # release_lease failure in finally must not propagate out of run_once.
     monkeypatch.setattr(
