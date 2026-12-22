@@ -40,17 +40,52 @@ ingatan doctor
   backup is restored into a fresh file. The pre-restore folder gets its own
   `ingatan-backup.json`, so it can be restored with `ingatan restore` too; a raw copy of a
   damaged file is listed there as `unreadable` and is not restored (open it with the
-  `sqlite3` tool to salvage what you can). `tokens.json` and `config.toml` are put back only with `--with-config`. Stop every
-  Ingatan server and client before restoring: a running server would go on with what it
-  had read before.
+  `sqlite3` tool to salvage what you can). `tokens.json` and `config.toml` are put back only
+  with `--with-config`. Stop every Ingatan server and client before restoring: `restore`
+  refuses while another process uses the store.
+- `ingatan backup` runs `quick_check` on each copy. A damaged database makes it exit with
+  an error; its copy is kept, listed as `unreadable`, and never restored.
 - `ingatan doctor` runs SQLite's `quick_check` on each database and fails on damage,
-  pointing at `ingatan restore`. `ingatan doctor --deep` adds `integrity_check` and the
+  naming the damaged tables or indexes, saying what `ingatan repair` can do, and naming the
+  newest backup that checks clean (`ingatan restore`). `ingatan doctor --deep` adds `integrity_check` and the
   FTS5 integrity check (on an in-memory copy: the files are not written to).
 - **A backup keeps what `forget` removes later.** `forget` erases a fact's bytes from the
   live files only. Delete backups you no longer need, or forget the fact in a restored
   copy again.
 
 The manual steps below do the same with the `sqlite3` shell.
+
+## Repair a damaged store
+
+When a memory file is damaged, the MCP server stays up and every tool answers that nothing
+is being saved, and Claude Code shows one warning line at session start. Then:
+
+```
+ingatan doctor          # what is damaged, and the newest clean backup
+ingatan repair          # dry run: what would be done, rows kept and lost per table
+ingatan repair --apply  # do it
+```
+
+- Quit the MCP clients and every other Ingatan process first. `repair` refuses while another
+  process uses the store (it takes `store.lock` in the data folder exclusively).
+- Before anything changes, the damaged `.db`, `-wal` and `-shm` files are copied byte for
+  byte to `backups/pre-repair-<time>`.
+- Damage limited to indexes or the search index is rebuilt in place; no rows are lost.
+- Otherwise the readable rows are copied into a fresh file, which is checked before it
+  replaces the damaged one. Only live rows are copied: facts you forgot do not come back.
+  The report says how many rows of each table were kept and lost.
+- When the file cannot be read at all (for example its header is destroyed), restore a
+  backup. A restore brings back facts forgotten after that backup was made.
+- A database that existed before and is now missing or empty is not replaced by an empty
+  one. Restore it, or, to start over on purpose, delete the file and `.<name>.db.init`
+  beside it.
+- Before a schema upgrade of a database that holds data, a snapshot is written to
+  `backups/`. It is deleted when the upgrade succeeds, and kept and named in the error when
+  it fails.
+
+On Linux and macOS the lock is `flock`. On Windows each process locks one byte of
+`store.lock`. A file system without advisory locks leaves the store unlocked: stop the
+servers yourself before `repair` or `restore`.
 
 ## Backup by hand: stop servers first, or copy with SQLite
 
@@ -110,6 +145,6 @@ the HTTP server is one process). Schema changes ship as numbered migrations
 in `src/ingatan/db/migrations/` (currently `0001`–`0026`, including forward-only
 lookup indexes in `0026_perf_indexes.sql`) and run automatically on open — a
 backup before upgrading is still the cheapest rollback. Read-write WAL connections
-use `PRAGMA synchronous = NORMAL` (process-crash safe; OS power loss may roll
-back the last uncheckpointed WAL commit), so prefer `ingatan backup` (SQLite's
+use `PRAGMA synchronous = NORMAL` (process-crash safe; a power cut or OS crash can
+roll back every commit since the last WAL sync, not only the newest one), so prefer `ingatan backup` (SQLite's
 online backup API) or stop servers cleanly before copying files by hand.
