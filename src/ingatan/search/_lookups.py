@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from ingatan.db import conversation_session
 from ingatan.scope import Context
 from ingatan.search.dates import DateWindow
 from ingatan.search.feedback import feedback_for_facts
@@ -372,7 +373,7 @@ def _neighbor_turn_rows(
         if "source_session" not in keys or "source_seq" not in keys:
             continue
         raw_sess = cand.row["source_session"]
-        sess = str(raw_sess).strip() if raw_sess is not None else ""
+        sess = conversation_session(raw_sess)
         seq_val = cand.row["source_seq"]
         if not sess or seq_val is None:
             continue
