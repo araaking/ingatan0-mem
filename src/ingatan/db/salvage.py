@@ -81,6 +81,9 @@ class TableReport:
     # a hint: deleted rows leave the same gap.
     issued: int | None = None
     highest: int = 0
+    # The table reads without an error but lacks rows its indexes list: it is an earlier
+    # version of itself, so a row that was kept may miss its latest changes too.
+    stale: bool = False
 
 
 def _quoted(name: str) -> str:
@@ -349,11 +352,12 @@ def _copy_table(src: sqlite3.Connection, dst: sqlite3.Connection, table: str) ->
     key = [str(row[1]) for row in sorted(info, key=lambda r: r[5]) if row[5]]
     keyed = _without_rowid(dst, table)
     by_rowid: dict[int, tuple[object, ...]] = {}
+    damaged = False
     if keyed:
         rows, _ = _read_keyed_table(src, table, names, key)
         columns = names
     else:
-        by_rowid, _ = _read_rowid_table(src, table, names)
+        by_rowid, damaged = _read_rowid_table(src, table, names)
         aliased = len(key) == 1 and any(
             str(row[1]) == key[0] and str(row[2]).upper() == "INTEGER" for row in info
         )
@@ -383,8 +387,14 @@ def _copy_table(src: sqlite3.Connection, dst: sqlite3.Connection, table: str) ->
             table, kept, None if listed is None else max(listed - len(rows), 0) + refused
         )
     every, complete = _listed_rowids(src, dst, table)
-    lost = len(every - by_rowid.keys()) + refused if complete else None
-    return TableReport(table, kept, lost, highest=max(every | by_rowid.keys(), default=0))
+    missing = every - by_rowid.keys()
+    return TableReport(
+        table,
+        kept,
+        len(missing) + refused if complete else None,
+        highest=max(every | by_rowid.keys(), default=0),
+        stale=bool(missing) and not damaged,
+    )
 
 
 def _is_nested(value: object) -> bool:

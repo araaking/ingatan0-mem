@@ -133,6 +133,7 @@ def test_rows_an_old_table_root_lost_are_found_named_and_restored(
     assert dry.exit_code == done.exit_code == (3 if scrubbed else 0), done.output + done.stderr
     assert _tables(dry.stdout) == _tables(done.stdout)
     assert f"facts: 7 kept, {9 - lost} restored from the audit log, {lost} lost" in done.stdout
+    assert "rows that were kept may miss later changes" in done.stdout
     if scrubbed:
         assert f"      lost: {ids[1]}\n" in done.stdout
     assert forgotten not in done.stdout

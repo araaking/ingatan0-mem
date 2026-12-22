@@ -424,7 +424,12 @@ def _report_table(table: salvage.TableReport) -> None:
         typer.echo(safe(f"      restored: {', '.join(table.restored_ids)}"))
     if table.lost_ids:
         typer.echo(safe(f"      lost: {', '.join(table.lost_ids)}"))
-    if table.issued is not None and table.table in ("facts", "notes", "log"):
+    if table.stale:
+        typer.echo(
+            "      this table is an earlier version of itself: rows that were kept may miss "
+            "later changes"
+        )
+    if table.issued is not None:
         typer.echo(
             f"      ids up to {table.issued} were issued, the highest found is {table.highest} "
             "(deleted rows, or lost ones)"
