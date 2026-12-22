@@ -28,6 +28,9 @@ __all__ = ["LOCK_NAME", "exclusive", "hold_shared"]
 
 LOCK_NAME = "store.lock"
 _SLOTS = 4096  # Windows: one byte per process using the store
+# Windows locks are mandatory: a locked byte cannot be read. These lie far past the end of the
+# file, so a backup tool or a scan of the folder can still read it.
+_BASE = 1 << 30
 _SHARED_WAIT = 10.0
 _IN_USE = (
     "Another process is using the store in this data folder. Stop every `ingatan serve` "
@@ -51,7 +54,7 @@ def _try_lock(fd: int, *, shared: bool) -> int | None:
             import msvcrt
 
             slot = random.randrange(_SLOTS) if shared else 0
-            os.lseek(fd, slot, os.SEEK_SET)
+            os.lseek(fd, _BASE + slot, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1 if shared else _SLOTS)  # type: ignore[attr-defined]
             return slot
         import fcntl
@@ -67,7 +70,7 @@ def _unlock_windows(fd: int, slot: int, length: int) -> None:  # pragma: no cove
     import msvcrt
 
     with contextlib.suppress(OSError):
-        os.lseek(fd, slot, os.SEEK_SET)
+        os.lseek(fd, _BASE + slot, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_UNLCK, length)  # type: ignore[attr-defined]
 
 
