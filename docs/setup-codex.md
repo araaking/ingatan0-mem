@@ -35,10 +35,17 @@ Running `ingatan setup --client codex --yes` atomically merges the following int
 
 1. `[mcp_servers.ingatan]` (`command = "ingatan"`, `args = ["serve"]`, `env = { INGATAN_AGENT = "codex" }`).
 2. `[features] hooks = true` (Codex enables hooks by default; the key is written so they stay on).
-3. `~/.codex/hooks.json` entries for `SessionStart`, `UserPromptSubmit`, and `Stop`, in the nested shape
+3. `~/.codex/hooks.json` entries for `SessionStart`, `UserPromptSubmit`, `Stop`, `PostToolUse`
+   (matcher `Bash`), `PreCompact`, and `SubagentStart`, in the nested shape
    Codex documents (`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "..."}]}]}}`),
    each running `ingatan hook --harness codex --agent codex <event>`. Hooks written flat by an older
    version are wrapped into that shape. Approve new hooks once with `/hooks` in Codex.
+   Running `ingatan setup` again adds the events an older install does not have.
+
+   Codex has no `PostToolUseFailure`; failed commands arrive on `PostToolUse`. **Not verified:**
+   Codex does not document the shape of a shell command's `tool_response`, so a receipt (and
+   failure recall) is made only when the payload says how the command ended (an exit code,
+   `success` or an error flag). Otherwise the hook does nothing.
 
 The installer does not touch `notify` or `developer_instructions`.
 

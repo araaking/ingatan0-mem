@@ -108,24 +108,63 @@ this in `~/.claude/settings.json` (all projects) or `.claude/settings.json` (one
           { "type": "command", "command": "ingatan", "args": ["hook", "stop"], "timeout": 30 }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "ingatan", "args": ["hook", "post-tool-use"], "timeout": 15, "async": true }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "ingatan", "args": ["hook", "post-tool-use-failure"], "timeout": 15 }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          { "type": "command", "command": "ingatan", "args": ["hook", "pre-compact"], "timeout": 30 }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "ingatan", "args": ["hook", "subagent-start"], "timeout": 15 }
+        ]
+      }
     ]
   }
 }
 ```
 
+An install made by an earlier version has only the first three: run `ingatan hooks install`
+(or `ingatan setup`) again to add the rest. `ingatan hooks status` and `ingatan doctor` name
+the events that are missing.
+
 What each one does:
 
 | Event | Command | Effect |
 |---|---|---|
-| SessionStart | `ingatan hook session-start` | Prints `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<ingatan-context>...</ingatan-context>"}}`. On `startup`, `clear` and `fork` the brief ends with up to three episodes to digest. On `compact` and `resume` the brief is injected again without the episodes. The brief is built once, with its budget capped so that the output fits `HOOK_OUTPUT_MAX_CHARS` (9,000 chars); episodes are offered only when they are shown. The ids of facts already shown go to `<data home>/pending/<session_id>.served` (pruned after seven days, like pending prompts). |
+| SessionStart | `ingatan hook session-start` | Prints `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<ingatan-context>...</ingatan-context>"}}`. On `startup`, `clear` and `fork` the brief ends with up to three episodes to digest. On `compact` and `resume` the brief is injected again without the episodes. On `compact` and `clear` the list of facts already shown restarts from the new brief, since earlier ones may have left the context. The brief is built once, with its budget capped so that the output fits `HOOK_OUTPUT_MAX_CHARS` (9,000 chars); episodes are offered only when they are shown. The ids of facts already shown go to `<data home>/pending/<session_id>.served` (pruned after seven days, like pending prompts). |
 | UserPromptSubmit | `ingatan hook user-prompt` | Strips balanced `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks first, then stores the redacted prompt in `<data home>/pending/<session_id>.json` (or `<session_id>.<prompt_id>.json` when `prompt_id` is present). If `[hooks] inject_recall = true` (opt-in), also returns up to 3 word-index recall hits wrapped in `<ingatan-context>`. Otherwise prints nothing. A prompt that is an explicit memory instruction ("remember: ...", "from now on ...", "ingat bahwa ...") is also saved as a business fact (a proposal under `require_approval`) and the reply names its id and the undo command; `[hooks] directives = false` turns this off. |
 | Stop | `ingatan hook stop` | Pairs the stored prompt (the file of its own `prompt_id` when the payload has one, else the session's file) with `last_assistant_message` (stripped of `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks) and records one episode; per-prompt files of interrupted turns that are more than ten minutes older than the one claimed are removed. Prints nothing. Skipped when `stop_hook_active` is true, no prompt is stored, or the user text is empty after stripping. |
+| PostToolUse | `ingatan hook post-tool-use` | Shell commands only. Keeps a receipt of a successful test, lint, build or check command (command, exit code; no output). Runs in the background, so a successful call does not wait for it; the receipt of the very last command of a headless run can be lost. |
+| PostToolUseFailure | `ingatan hook post-tool-use-failure` | Shell commands only. Keeps a receipt of the failed command with the redacted end of its error (160 characters). After 3 failures of the same command within 5 shell calls of a session, adds up to 2 matching rules, procedures or other facts as `additionalContext`. |
+| PreCompact | `ingatan hook pre-compact` | Saves the turn in progress as an episode, which Stop then completes. Prints nothing (PreCompact output would become compaction instructions). |
+| SubagentStart | `ingatan hook subagent-start` | Gives a new subagent the pinned facts, rules and procedures (at most 2,000 characters; no episodes, nothing counted as used). Forks are skipped. |
 
 Stored text: only the user prompt and Claude's final reply, stripped of `<private>...</private>`,
 `<ingatan-context>...</ingatan-context>`, and `<system-reminder>...</system-reminder>` blocks,
 redacted, and cut at 2000 characters each. Turns whose user text is empty after stripping
-`<private>` blocks are silently skipped (and never written to `pending/`). Tool calls, tool
-results, thinking and file contents are never read. If `last_assistant_message` is missing,
+`<private>` blocks are silently skipped (and never written to `pending/`). Thinking and file
+contents are never read, and of tool calls only the shell commands described under tool
+receipts below. If `last_assistant_message` is missing,
 the hook falls back to the last text block of the last assistant line of `transcript_path`.
 
 Stop is not installed as a background hook (no `"async": true`). Claude Code ends a headless
@@ -148,8 +187,30 @@ without the env variables is skipped silently.
 Check capture health any time with `ingatan hooks status` (or `ingatan doctor`, which runs the
 same read-only `capture` check): it inspects hook installation in `.claude/settings.json` and
 `~/.claude/settings.json` (including warning if an old `"async": true` Stop hook remains),
-pending-turn backlog, last captured episode, `ingatan` on `PATH`, and recent errors in
+pending-turn backlog, missing hook events, last captured episode, `ingatan` on `PATH`, and recent errors in
 `capture-errors.log`.
+
+### Tool receipts, subagents and failure recall
+
+All three are on by default. Turn one off in `<data home>/config.toml` (a project
+`.ingatan.toml` can turn it off for that project, not back on), or with the variable:
+
+```toml
+[hooks]
+tool_receipts = false    # INGATAN_TOOL_RECEIPTS=0
+subagent_brief = false   # INGATAN_SUBAGENT_BRIEF=0
+failure_recall = false   # INGATAN_FAILURE_RECALL=0
+```
+
+Receipts feed `ingatan consolidate`, which turns repeated failures into `procedure` facts.
+They are not offered as episodes to digest, are capped apart from conversation turns (200
+pending), are purged like episodes, and `forget` deletes those that quote the fact. Failure
+recall uses the word index only, and shows a fact only when it shares at least three telling
+words with the command and its error. `pending/<session_id>.failures` holds call numbers and
+hashes, never a command or an error.
+
+Each of these hooks starts one `ingatan` process per shell command or subagent. PostToolUse
+runs in the background; the others are waited for.
 
 ### Opt-in per-prompt recall (`[hooks] inject_recall = true`)
 
@@ -184,6 +245,10 @@ heading.
 
 ### Verified
 
+- PostToolUse (successful calls only; no exit code in a Bash `tool_response`),
+  PostToolUseFailure (top-level `error` starting `Exit code N`, `is_interrupt`), PreCompact,
+  SubagentStart and its `additionalContext`, and tool-name matchers: checked against the hook
+  docs, not yet in a real session.
 - Events, stdin fields (`session_id`, `cwd`, `source`, `prompt`, `last_assistant_message`,
   `stop_hook_active`, `transcript_path`), and that SessionStart cannot block.
 - SessionStart accepts plain stdout or the JSON `hookSpecificOutput.additionalContext` form
