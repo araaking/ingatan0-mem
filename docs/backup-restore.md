@@ -73,7 +73,12 @@ ingatan repair --apply  # do it
 - Damage limited to indexes or the search index is rebuilt in place; no rows are lost.
 - Otherwise the readable rows are copied into a fresh file, which is checked before it
   replaces the damaged one. Only live rows are copied: facts you forgot do not come back.
-  The report says how many rows of each table were kept and lost.
+  The report says how many rows of each table were kept and lost, comparing what was read
+  with what the indexes list; "an unknown number" means nothing in the file can tell.
+- A fact the indexes still list but the table lost is rebuilt from the audit log, and
+  reported separately with its id; one the log no longer holds whole is named as lost.
+- Exit code 0: healthy or repaired completely; 3: repaired with loss (or a loss that cannot
+  be counted); 1: not repaired. A dry run uses the same codes.
 - When the file cannot be read at all (for example its header is destroyed), restore a
   backup. A restore brings back facts forgotten after that backup was made.
 - A database that existed before and is now missing or empty is not replaced by an empty
