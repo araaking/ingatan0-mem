@@ -58,7 +58,7 @@ Server MCP lokal di atas berkas SQLite biasa. Pencarian teks penuh langsung jala
 | *MemPalace*\* | Raw mode | *96.6%* (`all@5` 85.7%) | — | Self-published orientation figure\* |
 | *agentmemory*\* | BM25 only | *96.2%* (`all@5` 84.7%) | — | Self-published orientation figure\* |
 
-<sub>*Orientation only (not rerun by us; read from the Uteke comparison tables — harnesses, units, and settings may differ). Offline suites (zero API keys): <b><code>Ingatan-Epistemic-v1</code> 60/60 (100%, 0 leaks, 48.9% L0 token savings)</b> · <b><code>evals.tasks</code> v2 20/20 (100%)</b> · <b>bilingual offline evals: 101 scenarios (98 pass, 2 xfail, 1 skipped, 0 fail)</b>, <code>recall@5</code> <b>98.1%</b>, <code>hit@1</code> <b>92.5%</b>, <code>stale</code> <b>0.0%</b>, <code>leak</code> <b>0.0%</b>, <code>p50</code> <b>3.1 ms</b>.</sub>
+<sub>*Orientation only (not rerun by us; read from the Uteke comparison tables — harnesses, units, and settings may differ). Offline suites (zero API keys): <b><code>Ingatan-Epistemic-v1</code> 60/60 (100%, 0 leaks, 48.9% L0 token savings)</b> · <b><code>evals.tasks</code> v2 20/20 (100%)</b> · <b>bilingual offline evals: 101 scenarios (98 pass, 2 xfail, 1 skipped, 0 fail)</b>, <code>recall@5</code> <b>98.1%</b>, <code>hit@1</code> <b>92.5%</b>, <code>stale</code> <b>0.0%</b>, <code>leak</code> <b>0.0%</b>, <code>p50</code> <b>3.0 ms</b>.</sub>
 
 ## Architecture · Arsitektur
 
@@ -466,7 +466,7 @@ Eval terkini berisi 101 skenario dwibahasa Indonesia & Inggris (94 berbasis pola
 | Leak rate | 0,0% (0 dari 227 hasil) | 0,0% (0 dari 246 hasil) | 0 |
 | Token per brief | rata-rata 84, maksimum 256 dari 24 brief | rata-rata 84, maksimum 256 dari 24 brief | sekitar 1.000 |
 | Token per recall | rata-rata 43 dari 136 recall | rata-rata 46 dari 138 recall | dilaporkan |
-| Waktu recall | p50 3,1 ms, p95 5,4 ms | p50 8,2 ms, p95 12,3 ms | dilaporkan (bergantung mesin) |
+| Waktu recall | p50 3,0 ms, p95 5,1 ms | p50 8,2 ms, p95 12,3 ms | dilaporkan (bergantung mesin) |
 
 Pemeriksaan kode, dijalankan 2026-12-17 di Linux dengan Python 3.13 (perintahnya ada di [Pengembangan](#id-pengembangan)):
 
@@ -1043,7 +1043,7 @@ The current eval contains 101 bilingual scenarios in Indonesian and English (94 
 | Leak rate | 0.0% (0 of 227 results) | 0.0% (0 of 246 results) | 0 |
 | Tokens per brief | mean 84, max 256 over 24 briefs | mean 84, max 256 over 24 briefs | about 1,000 |
 | Tokens per recall | mean 43 over 136 recalls | mean 46 over 138 recalls | reported |
-| Recall time | p50 3.1 ms, p95 5.4 ms | p50 8.2 ms, p95 12.3 ms | reported (machine-dependent) |
+| Recall time | p50 3.0 ms, p95 5.1 ms | p50 8.2 ms, p95 12.3 ms | reported (machine-dependent) |
 
 Code checks, run on 2026-12-17 on Linux with Python 3.13 (the commands are under [Development](#en-development)):
 
