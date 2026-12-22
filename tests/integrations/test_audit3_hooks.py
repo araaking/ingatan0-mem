@@ -125,7 +125,7 @@ def test_stop_does_not_delete_a_prompt_written_while_it_runs(
     assert list(pending.iterdir()) == []
 
 
-def test_stop_removes_its_claimed_file_even_when_capture_fails(
+def test_stop_keeps_its_claimed_file_when_capture_fails(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     confirmed: Path,
@@ -139,7 +139,8 @@ def test_stop_removes_its_claimed_file_even_when_capture_fails(
 
     monkeypatch.setattr(episodes, "capture", boom)
     call(monkeypatch, capsys, "stop", {**payload, "last_assistant_message": "hai"})
-    assert list((ingatan_home / "pending").iterdir()) == []
+    [kept] = list((ingatan_home / "pending").iterdir())
+    assert kept.name.endswith(".claimed")
 
 
 def test_prune_removes_stale_claimed_files(
@@ -154,7 +155,7 @@ def test_prune_removes_stale_claimed_files(
     fresh = pending / "new-session.123456.claimed"
     stale.write_text("{}", encoding="utf-8")
     fresh.write_text("{}", encoding="utf-8")
-    long_ago = time.time() - 2 * 3600
+    long_ago = time.time() - 8 * 24 * 3600
     os.utime(stale, (long_ago, long_ago))
     payload = {"session_id": SESSION, "cwd": str(confirmed), "prompt": "halo"}
     call(monkeypatch, capsys, "user-prompt", payload)

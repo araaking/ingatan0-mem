@@ -94,6 +94,10 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
         ctx.business.execute("DELETE FROM edges WHERE src_id = ? OR dst_id = ?", (fact_id, fact_id))
         _delete_episodes(ctx, row, by_user)
         _delete_episodes_by_text(ctx, row, by_user)
+        if len(str(row["text"]).strip()) >= 12:  # the same floor as for quoting episodes
+            scrub.drop_waiting_turns(
+                ctx.scope.home, str(row["text"]), agent=None if by_user else ctx.scope.agent
+            )
         _scrub_proposals(conn, fact_id, normalized, twin_agent)
         audit.scrub(conn, fact_id)
         conn.execute("DELETE FROM fact_dates WHERE fact_seq = ?", (int(row["seq"]),))
