@@ -20,6 +20,7 @@ if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover
     import tomli as tomllib
+from ingatan.scope import resolve_hook_opt_in
 
 __all__ = ["CodexStatus", "inspect_status"]
 
@@ -64,6 +65,8 @@ def inspect_status(
                 )
 
     required = tuple(HOOK_EVENTS)
+    if resolve_hook_opt_in("file_recall", env):
+        required += ("PreToolUse",)
     core = ("SessionStart", "UserPromptSubmit", "Stop")
     missing: list[str] = []
     if not hooks_path.is_file():

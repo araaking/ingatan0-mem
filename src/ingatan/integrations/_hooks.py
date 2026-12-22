@@ -215,6 +215,7 @@ def format_hook_output(harness: str, event: str, text: str | None) -> str | None
     event_names = {
         "session-start": "SessionStart",
         "user-prompt": "UserPromptSubmit",
+        "pre-tool-use": "PreToolUse",
         "post-tool-use": "PostToolUse",
         "post-tool-use-failure": "PostToolUseFailure",
         "subagent-start": "SubagentStart",
