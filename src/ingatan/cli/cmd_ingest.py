@@ -558,7 +558,9 @@ def _same_fact_id(ctx: Context, rec: _ImportRecord, *, dated: bool) -> str | Non
         **ctx.params,
     }
     for existing in conn.execute(
-        f"SELECT id, text, entities FROM facts WHERE {where} ORDER BY seq DESC", params
+        "SELECT id, text, entities FROM facts INDEXED BY facts_text_key "
+        f"WHERE {where} ORDER BY seq DESC",
+        params,
     ):
         existing_ents = {e.casefold() for e in loads_list(str(existing["entities"]))}
         if normalize_fact_text(str(existing["text"])) == norm and existing_ents == ent_set:

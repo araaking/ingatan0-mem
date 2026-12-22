@@ -466,15 +466,14 @@ def extract_content_tokens(
     min_length: int = 3,
 ) -> set[str]:
     """Meaningful lowercase tokens for semantic-free overlap comparison."""
-    blocked = STOPWORDS | exclude if include_noise else STOPWORDS | CONFLICT_NOISE_WORDS | exclude
-    out: set[str] = set()
+    found: set[str] = set()
     for text in texts:
-        for word in _WORD.findall(text):
-            low = word.casefold()
-            if len(low) < min_length or low.isdigit() or low in blocked:
-                continue
-            out.add(low)
-    return out
+        found.update(map(str.casefold, _WORD.findall(text)))
+    # Subtracted one set at a time: a union of the lists would be rebuilt on every call.
+    found.difference_update(STOPWORDS, exclude)
+    if not include_noise:
+        found.difference_update(CONFLICT_NOISE_WORDS)
+    return {low for low in found if len(low) >= min_length and not low.isdigit()}
 
 
 def extract_figures(text: str) -> set[str]:

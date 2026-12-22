@@ -12,6 +12,7 @@ import re
 import sqlite3
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 from ingatan import episodes, proposals, timeutil
 from ingatan.brief.actr import select_by_actr
@@ -90,7 +91,20 @@ class _Item:
 
 
 def _flat(text: str) -> str:
-    return _WHITESPACE.sub(" ", text).strip()
+    # Same result as collapsing `\s+` and stripping: both use Unicode whitespace.
+    return " ".join(text.split())
+
+
+@lru_cache(maxsize=1024)
+def _source_agent(raw: str) -> str:
+    """The "agent" of a fact's `source` JSON; fail open to unknown."""
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError, KeyError):
+        return ""
+    if isinstance(parsed, dict) and parsed.get("agent"):
+        return str(parsed["agent"])
+    return ""
 
 
 def _item(row: sqlite3.Row, tags: list[str]) -> _Item:
@@ -100,15 +114,8 @@ def _item(row: sqlite3.Row, tags: list[str]) -> _Item:
     all_tags = list(tags)
     # Per-fact provenance: who wrote it. The brief needs no JSON parse for it
     # (source is a JSON blob with "agent"; fail open to unknown).
-    source_agent = ""
-    try:
-        raw_source = row["source"] if "source" in keys else ""
-        if isinstance(raw_source, str) and raw_source:
-            parsed = json.loads(raw_source)
-            if isinstance(parsed, dict) and parsed.get("agent"):
-                source_agent = str(parsed["agent"])
-    except (ValueError, TypeError, KeyError):
-        source_agent = ""
+    raw_source = row["source"] if "source" in keys else ""
+    source_agent = _source_agent(raw_source) if isinstance(raw_source, str) and raw_source else ""
     if source_agent and not any(source_agent in tag for tag in all_tags):
         all_tags.append(f"by {source_agent}")
     if is_pinned:
@@ -119,6 +126,7 @@ def _item(row: sqlite3.Row, tags: list[str]) -> _Item:
     pinned_boost = 1 if is_pinned else 0
     role_boost = 1 if category in ("rule", "procedure") else 0
     stable_boost = 1 if row["kind"] == "stable" else 0
+    body = _flat(row["text"])
     return _Item(
         rank=(
             pinned_boost,
@@ -130,9 +138,9 @@ def _item(row: sqlite3.Row, tags: list[str]) -> _Item:
             int(row["seq"]) if "seq" in keys else 0,
             row["id"],
         ),
-        line=f"- [{row['id']}] {_flat(row['text'])}{suffix}",
+        line=f"- [{row['id']}] {body}{suffix}",
         prefix=f"- [{row['id']}] ",
-        body=_flat(row["text"]),
+        body=body,
         suffix=suffix,
         created_at=str(row["valid_from"]),
         last_used=str(row["last_used"]) if row["last_used"] else "",

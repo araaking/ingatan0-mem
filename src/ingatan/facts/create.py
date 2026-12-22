@@ -446,7 +446,9 @@ def same_text_rows(
         where += " AND agent = :agent"
     # One lookup in the `text_key` index, whatever the size of the table. The comparison
     # below is the real test; the key only narrows it to the rows that can pass.
-    rows = conn.execute(f"SELECT * FROM facts WHERE {where} ORDER BY seq DESC", params)
+    rows = conn.execute(
+        f"SELECT * FROM facts INDEXED BY facts_text_key WHERE {where} ORDER BY seq DESC", params
+    )
     return [r for r in rows.fetchall() if normalize_fact_text(str(r["text"])) == norm_new]
 
 
