@@ -177,7 +177,7 @@ Panduan per agen (server MCP, skill, dan hook/plugin penangkap percakapan):
 
 | Agen | Panduan | Isi |
 |---|---|---|
-| Antigravity | [docs/setup-antigravity.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-antigravity.md) | Server MCP global, plugin `SessionStart`/`PreInvocation`/`Stop` + pembacaan transkrip bertahap, skill, dan `GEMINI.md` opsional |
+| Antigravity | [docs/setup-antigravity.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-antigravity.md) | Server MCP global, plugin `SessionStart`/`PreInvocation`/`PostToolUse`/`Stop` + pembacaan transkrip bertahap, skill, dan `GEMINI.md` opsional |
 | Claude Code | [docs/setup-claude-code.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-claude-code.md) | Server MCP (proyek/user), plus hook untuk menyuntikkan brief dan menangkap percakapan |
 | Codex CLI | [docs/setup-codex.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-codex.md) | Server MCP di `~/.codex/config.toml`, `notify` / `Stop` hook, dan `developer_instructions` |
 | OpenCode | [docs/setup-opencode.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-opencode.md) | Server MCP dan plugin TypeScript bawaan (`~/.config/opencode/plugins/ingatan.ts`) |
@@ -253,6 +253,8 @@ token_budget = 1000
 # [hooks]
 # inject_recall = true      # suntikkan hingga 3 hasil recall per prompt pada Claude Code (bawaan: mati)
 # directives = false        # jangan simpan prompt "ingat bahwa ..." sebagai fakta (bawaan: nyala; .ingatan.toml proyek boleh mematikannya)
+# subagent_brief = false    # jangan beri subagent baru ringkasan aturan (bawaan: nyala)
+# failure_recall = false    # jangan cari fakta terkait saat satu perintah gagal berulang (bawaan: nyala)
 
 # Pencarian semantik opsional (bawaan: mati). Lihat docs/EMBEDDINGS.md.
 # [embeddings]
@@ -295,6 +297,7 @@ Bisnis atau agent yang dipilih `.ingatan.toml` proyek baru dipakai setelah dikon
 | `INGATAN_RECORD_MISSES` | Menimpa `[stats].record_misses` (`1`/`0`) |
 | `INGATAN_INJECT_RECALL` | Menimpa `[hooks].inject_recall` (`1`/`0`) |
 | `INGATAN_HOOK_DIRECTIVES` | Menimpa `[hooks].directives` (`1`/`0`; bawaan nyala): prompt yang berupa instruksi ingatan eksplisit ("ingat bahwa ...", "mulai sekarang ...", "remember: ...") disimpan hook sebagai fakta business, atau usulan bila `require_approval` aktif, dan bisa dibatalkan dengan `ingatan undo` |
+| `INGATAN_SUBAGENT_BRIEF`, `INGATAN_FAILURE_RECALL` | Menimpa `[hooks].subagent_brief` dan `[hooks].failure_recall` (`1`/`0`; bawaan nyala) |
 | `INGATAN_EMBED_PROVIDER` | Menimpa `[embeddings].provider` (`none`, `local`, `static`, `ollama`, `openai`, `gemini`; bawaan `none`) |
 | `INGATAN_STATIC_TABLE` | Path absolut tabel vektor statis `ISTV` v1 (hanya config home/env; `STATIC_PROFILE` belum terkalibrasi) |
 | `INGATAN_RERANKER`, `INGATAN_RERANKER_MODEL`, `INGATAN_RERANKER_MODEL_DIR`, `INGATAN_RERANKER_MULTILINGUAL`, `INGATAN_RERANKER_TIMEOUT_MS` | Pengaturan cross-encoder reranker opsional (hanya config home/env; bawaan mati, gagal-terbuka) |
@@ -364,7 +367,7 @@ ingatan proposals reject p_0123456789ab --business tokoku
 <summary><strong>Batasan yang perlu kamu tahu</strong></summary>
 
 - **Cadangan dan salinan lama tidak tersentuh.** Backup, folder sinkronisasi, atau snapshot disk yang dibuat sebelum forget masih memuat fakta itu.
-- **Catatan WAL.** Pembersihan butuh database bebas sesaat. Kalau proses Ingatan lain sedang menyibukkannya, `forget` tetap menghapus fakta tetapi melaporkan bahwa byte lama mungkin masih ada di WAL sampai proses itu selesai.
+- **Catatan WAL.** Pembersihan butuh database bebas sesaat. Kalau proses Ingatan lain sedang menyibukkannya, `forget` tetap menghapus fakta, lalu dalam beberapa detik melaporkan bahwa pembersihan byte tertunda. Pembersihan itu diselesaikan otomatis oleh `forget` berikutnya, server berikutnya yang dimulai, atau perintah `ingatan` berikutnya.
 - Tidak ada janji tentang cara perangkat penyimpanan atau sistem berkas menangani blok yang dibebaskan.
 - Forget tidak bisa dibatalkan. Fakta yang ditutup demi fakta yang dilupakan tetap tertutup.
 - Agen hanya bisa melupakan fakta tier agen miliknya sendiri. Fakta bisnis atau global butuh kamu: `ingatan forget <fact_id>`.
@@ -400,8 +403,9 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan review [--list] [--limit N] [--cold] [--business NAMA]` | Menelusuri fakta yang lewat tanggal tinjau (atau `--cold` untuk fakta yang belum dipanggil dan berumur lebih dari 60 hari, atau yang terakhir dipanggil lebih dari 60 hari lalu): konfirmasi, perbarui (ketik teks baru), tarik, atau lewati. Tanpa terminal hanya menampilkan daftarnya |
 | `ingatan gaps [--clear] [--limit N] [--business NAMA]` | Melihat atau mengosongkan query recall tanpa hasil yang dicatat saat `[stats] record_misses = true` |
 | `ingatan lessons [--half-life-days D] [--min-corroboration N] [--max-dead-ends N] [--format markdown\|json] [--business NAMA]` | Laporan baca-saja (*Preferred*, *Tentative*, *Contested*, *Known dead ends* dari `recall_misses` lintas-agen dalam satu bisnis, *Corrections*) tanpa menulis ke DB |
-| `ingatan backup [FOLDER] [--all] [--business NAMA]` | Salinan konsisten database (serta `tokens.json`, `config.toml`) lewat online backup SQLite, aman meski server berjalan. Folder bawaan: `backups/<waktu>` di folder data |
+| `ingatan backup [FOLDER] [--all] [--business NAMA]` | Salinan konsisten database (serta `tokens.json`, `config.toml`) lewat online backup SQLite, aman meski server berjalan. Folder bawaan: `backups/<waktu>` di folder data. Database yang rusak tetap disalin, ditandai, dan perintah berakhir dengan kode bukan nol |
 | `ingatan restore FOLDER [--with-config] [--yes]` | Mengembalikan cadangan setelah cek integritas (cadangan dari skema yang lebih baru ditolak); berkas yang diganti disimpan dulu di `backups/pre-restore-<waktu>` bersama manifesnya, juga database yang rusak (salinan mentah). Hentikan semua server dulu |
+| `ingatan repair [--apply]` | Memperbaiki database yang rusak. Tanpa `--apply` hanya melaporkan. Indeks yang rusak dibangun ulang di tempat; selain itu baris yang masih terbaca disalin ke berkas baru, dan fakta yang hilang dari tabel dipulihkan dari log audit bila bisa. Berkas lama disimpan di `backups/pre-repair-<waktu>`. Kode keluar: `0` utuh, `3` ada baris yang hilang atau tak bisa dihitung, `1` gagal. Hentikan semua server dulu |
 | `ingatan hooks install [--user] [--yes]`, `hooks status` | Memasang tiga hook Claude Code ke `.claude/settings.json` (atau `~/.claude/settings.json`) atau memeriksa status pemasangan dan backlog capture |
 | `ingatan log [--limit N] [--fact ID] [--pass N] [--business NAMA] [--agent NAMA]` | Daftar entri log, terbaru dulu (`--pass N` menyaring satu pass konsolidasi) |
 | `ingatan diff <log_id> [--business NAMA]` | Sebelum dan sesudah satu entri log |
@@ -430,6 +434,8 @@ Perintah bertindak sebagai kamu untuk bisnis dan agen yang dikonfigurasi. Gunaka
 | `ingatan hook <event>` | Titik masuk hook Claude Code (`session-start`, `user-prompt`, `stop`, atau nama event Claude Code sendiri); selalu keluar dengan kode 0 |
 
 **Optimasi performa (Gelombang 1–3, diukur di Linux x86-64, Python 3.13.5, SQLite 3.46.1 vs `v0.5.0`):** *cold start* `import ingatan.cli` `223,8 → 20,7 ms` (**10,81x**) dan `hook` `369,8 → 166,8 ms` (**2,22x**) lewat lazy loading & jalur cepat; `scripts/bench_scale.py` FTS5-saja (`remember` / `recall` median) turun di 1.300 fakta (`14,6 → 12,3` / `14,0 → 10,7 ms`), 4.300 fakta (`41,7 → 31,8` / `27,9 → 17,8 ms`), dan 16.300 fakta (`120,7 → 98,2` / `68,4 → 41,4 ms`); `_open_conflict_ids` **17,7x**, `_has_superseded` **159x** (`0026_perf_indexes.sql`), cache matriks vektor **9,54x** (`5,61 → 0,59 ms`, 1.000×384d), dan kuantisasi 4-bit `rotsq` **5,73x / 5,86x** (384d / 768d mentah). Untuk model lokal opsional: 3 sesi `--shared` `728,7 → 336,1 MB` (**-392,6 MB**, **-53,9%**, **2,17x** lebih hemat), dan `--defer` (`237262f`) memangkas `remember` `23,3 → 10,8 ms` (800 fakta) serta `26,1 → 14,2 ms` (1.300 fakta). Semua fitur opsional baru mati secara bawaan; `[embeddings] provider = "static"`, `static_table`, dan `reranker*` hanya tepercaya dari `~/.ingatan/config.toml` atau variabel lingkungan, sedangkan `[recall] touch_throttle_seconds` hanya dari `~/.ingatan/config.toml`.
+
+**Pengerasan setelah audit (2026-12-22, median lama → baru, dijalankan bergantian di VM Linux x86-64 yang sama saat ada beban lain):** proses hook `user-prompt` `250 → 164 ms`, `stop` `243 → 155 ms`, `post-tool-use` `246 → 164 ms`, `session-start` `297 → 258 ms` (300 fakta); `remember` di `scripts/bench_scale.py` sekitar `17 → 13 ms` (1.300 fakta) dan `53 → 35 ms` (4.300 fakta) karena pencarian teks persis kini memakai indeks `facts_text_key`; `brief` `16 → 9 ms` (300 fakta) dan `54 → 39 ms` (1.300 fakta); `recall` tidak berubah.
 
 <a id="id-data"></a>
 
@@ -649,8 +655,8 @@ Setelah MVP, menurut [docs/DESIGN.md](https://github.com/araaking/ingatan0-mem/b
 | `ingatan doctor` gagal di FTS5, trigram, atau secure-delete | Pakai build Python dengan SQLite 3.42 atau lebih baru. |
 | Server berhenti dengan pesan konfigurasi | Jalankan `ingatan init`, atau atur `INGATAN_BUSINESS` dan `INGATAN_AGENT`. |
 | Hook tidak menangkap apa pun | Lihat `capture-errors.log` di folder data. Hook sengaja diam saat gagal. |
-| `ingatan doctor` melaporkan database rusak | Pulihkan dari cadangan: `ingatan restore FOLDER`. File yang rusak disalin mentah ke `backups/pre-restore-<waktu>` sebelum diganti. |
-| `forget` melaporkan WAL masih sibuk | Tutup proses Ingatan lain, lalu jalankan forget lagi atau mulai ulang. |
+| `ingatan doctor` atau agent melaporkan database rusak | Hentikan semua server, jalankan `ingatan repair` untuk melihat apa yang bisa diselamatkan, lalu `ingatan repair --apply`. Atau pulihkan dari cadangan: `ingatan restore FOLDER`. Kedua perintah menyimpan salinan mentah berkas yang rusak lebih dulu. |
+| `forget` melaporkan pembersihan tertunda | Faktanya sudah terhapus. Tutup proses Ingatan lain, lalu jalankan `ingatan gc` untuk menyelesaikan pembersihan byte. |
 | Perintah `ingatan` tidak ditemukan setelah `uv tool install` | Folder tool uv belum ada di `PATH`: jalankan `uv tool update-shell`, lalu buka terminal baru. |
 | `ingatan doctor` gagal di embeddings | Ikuti perintah yang disebutkannya: `pip install numpy onnxruntime sentencepiece` di environment tempat Ingatan berjalan (untuk `uv tool`: pasang ulang dengan `--with numpy --with onnxruntime --with sentencepiece`), atau `ingatan embeddings pull`. Sampai itu beres, recall tetap berjalan dengan FTS5 saja. |
 | Setelah upgrade, pencarian semantik tidak menemukan fakta lama | Vektor dari model lain diabaikan. Jalankan `ingatan reindex`. |
@@ -748,7 +754,7 @@ The guide for each agent (MCP server, skill, and capture hooks/plugins):
 
 | Agent | Guide | Covers |
 |---|---|---|
-| Antigravity | [docs/setup-antigravity.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-antigravity.md) | Global MCP server, `SessionStart`/`PreInvocation`/`Stop` plugin + incremental transcript reader, skill, and optional `GEMINI.md` block |
+| Antigravity | [docs/setup-antigravity.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-antigravity.md) | Global MCP server, `SessionStart`/`PreInvocation`/`PostToolUse`/`Stop` plugin + incremental transcript reader, skill, and optional `GEMINI.md` block |
 | Claude Code | [docs/setup-claude-code.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-claude-code.md) | The MCP server (project/user), plus hooks that inject the brief and capture turns |
 | Codex CLI | [docs/setup-codex.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-codex.md) | MCP server in `~/.codex/config.toml`, `notify` / `Stop` capture hooks, and `developer_instructions` |
 | OpenCode | [docs/setup-opencode.md](https://github.com/araaking/ingatan0-mem/blob/main/docs/setup-opencode.md) | MCP server and native TypeScript plugin (`~/.config/opencode/plugins/ingatan.ts`) |
@@ -824,6 +830,8 @@ token_budget = 1000
 # [hooks]
 # inject_recall = true      # inject up to 3 recall hits per prompt in Claude Code (default: off)
 # directives = false        # do not save "remember: ..." prompts as facts (default: on; a project .ingatan.toml may turn it off)
+# subagent_brief = false    # do not give a new subagent the pinned rules (default: on)
+# failure_recall = false    # do not look up related facts when one command keeps failing (default: on)
 
 # Optional semantic search (off by default). See docs/EMBEDDINGS.md.
 # [embeddings]
@@ -866,6 +874,7 @@ The business or agent a project `.ingatan.toml` chooses is used only after it is
 | `INGATAN_RECORD_MISSES` | Overrides `[stats].record_misses` (`1`/`0`) |
 | `INGATAN_INJECT_RECALL` | Overrides `[hooks].inject_recall` (`1`/`0`) |
 | `INGATAN_HOOK_DIRECTIVES` | Overrides `[hooks].directives` (`1`/`0`; default on): a prompt that is an explicit memory instruction ("remember: ...", "from now on ...", "ingat bahwa ...") is saved by the hook as a business fact, or a proposal under `require_approval`, and can be undone with `ingatan undo` |
+| `INGATAN_SUBAGENT_BRIEF`, `INGATAN_FAILURE_RECALL` | Override `[hooks].subagent_brief` and `[hooks].failure_recall` (`1`/`0`; default on) |
 | `INGATAN_EMBED_PROVIDER` | Overrides `[embeddings].provider` (`none`, `local`, `static`, `ollama`, `openai`, `gemini`; default `none`) |
 | `INGATAN_STATIC_TABLE` | Absolute path to an `ISTV` v1 static vector table (home/env only; `STATIC_PROFILE` is uncalibrated) |
 | `INGATAN_RERANKER`, `INGATAN_RERANKER_MODEL`, `INGATAN_RERANKER_MODEL_DIR`, `INGATAN_RERANKER_MULTILINGUAL`, `INGATAN_RERANKER_TIMEOUT_MS` | Opt-in cross-encoder reranker settings (home/env only; default off, fail-open) |
@@ -935,7 +944,7 @@ ingatan proposals reject p_0123456789ab --business tokoku
 <summary><strong>Limits you should know</strong></summary>
 
 - **Earlier backups and copies are not touched.** A backup, sync folder or disk snapshot made before the forget still contains the fact.
-- **The WAL note.** The purge needs the database to be free for a moment. If another Ingatan process keeps it busy, `forget` still deletes the fact but reports that old bytes may remain in the WAL until that process finishes.
+- **The WAL note.** The purge needs the database to be free for a moment. If another Ingatan process keeps it busy, `forget` still deletes the fact and reports within a few seconds that the byte scrub is pending. The next `forget`, server start or `ingatan` command completes it.
 - Nothing is promised about how the storage hardware or file system handles freed blocks.
 - A forget cannot be undone. Facts that were closed in favour of the forgotten one stay closed.
 - An agent can forget only its own agent-tier facts. A business or global fact needs you: `ingatan forget <fact_id>`.
@@ -971,8 +980,9 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan review [--list] [--limit N] [--cold] [--business NAME]` | Walk through the facts past their review date (or `--cold` for facts never recalled and older than 60 days, or last recalled more than 60 days ago): confirm, update (type the new text), retract or skip. Without a terminal it only lists them |
 | `ingatan gaps [--clear] [--limit N] [--business NAME]` | List or clear zero-hit recall queries logged when `[stats] record_misses = true` |
 | `ingatan lessons [--half-life-days D] [--min-corroboration N] [--max-dead-ends N] [--format markdown\|json] [--business NAME]` | Read-only lessons report (*Preferred*, *Tentative*, *Contested*, *Known dead ends* from business-shared `recall_misses`, *Corrections*) with zero DB writes |
-| `ingatan backup [FOLDER] [--all] [--business NAME]` | Consistent copy of the databases (and `tokens.json`, `config.toml`) through SQLite's online backup, safe while a server runs. Default folder: `backups/<time>` in the data folder |
+| `ingatan backup [FOLDER] [--all] [--business NAME]` | Consistent copy of the databases (and `tokens.json`, `config.toml`) through SQLite's online backup, safe while a server runs. Default folder: `backups/<time>` in the data folder. A damaged database is still copied, marked as such, and the command exits non-zero |
 | `ingatan restore FOLDER [--with-config] [--yes]` | Put a backup back after an integrity check (a backup from a newer schema is refused); the files it replaces are kept in `backups/pre-restore-<time>` first, with a manifest, a damaged database as a raw copy. Stop every server first |
+| `ingatan repair [--apply]` | Repair a damaged database. Without `--apply` it only reports. Damaged indexes are rebuilt in place; otherwise the readable rows are copied into a fresh file, and facts missing from the table are restored from the audit log where possible. The old files are kept in `backups/pre-repair-<time>`. Exit code: `0` complete, `3` rows were lost or cannot be counted, `1` failed. Stop every server first |
 | `ingatan hooks install [--user] [--yes]`, `hooks status` | Add the three Claude Code hooks to `.claude/settings.json` (or `~/.claude/settings.json`), or inspect hook installation and capture backlog |
 | `ingatan log [--limit N] [--fact ID] [--pass N] [--business NAME] [--agent NAME]` | List log entries, newest first (`--pass N` filters to one consolidation pass) |
 | `ingatan diff <log_id> [--business NAME]` | Before and after of one log entry |
@@ -1001,6 +1011,8 @@ Commands act as you for the configured business and agent. Pass `--business NAME
 | `ingatan hook <event>` | Claude Code hook entry point (`session-start`, `user-prompt`, `stop`, or Claude Code's own event names); always exits 0 |
 
 **Performance (Waves 1–3, measured on Linux x86-64, Python 3.13.5, SQLite 3.46.1 vs `v0.5.0`):** cold start `import ingatan.cli` `223.8 → 20.7 ms` (**10.81x**) and `hook` `369.8 → 166.8 ms` (**2.22x**) via lazy loading and direct dispatch; FTS5-only `scripts/bench_scale.py` (`remember` / `recall` median) improved at 1,300 facts (`14.6 → 12.3` / `14.0 → 10.7 ms`), 4,300 facts (`41.7 → 31.8` / `27.9 → 17.8 ms`), and 16,300 facts (`120.7 → 98.2` / `68.4 → 41.4 ms`); `_open_conflict_ids` **17.7x**, `_has_superseded` **159x** (`0026_perf_indexes.sql`), vector matrix cache **9.54x** (`5.61 → 0.59 ms`, 1,000×384d), and 4-bit `rotsq` **5.73x / 5.86x** (384d / 768d raw). Optional local model: 3-session `--shared` `728.7 → 336.1 MB` (**-392.6 MB**, **-53.9%**, **2.17x** smaller), and `--defer` (`237262f`) cuts `remember` `23.3 → 10.8 ms` (800 facts) and `26.1 → 14.2 ms` (1,300 facts). All new optional modes default off; `[embeddings] provider = "static"`, `static_table`, and `reranker*` are trusted-only from `~/.ingatan/config.toml` or environment variables, and `[recall] touch_throttle_seconds` is trusted-only from `~/.ingatan/config.toml`.
+
+**Hardening after the audit (2026-12-22, old → new medians, alternating runs on the same Linux x86-64 VM under other load):** hook process `user-prompt` `250 → 164 ms`, `stop` `243 → 155 ms`, `post-tool-use` `246 → 164 ms`, `session-start` `297 → 258 ms` (300 facts); `remember` in `scripts/bench_scale.py` about `17 → 13 ms` (1,300 facts) and `53 → 35 ms` (4,300 facts), because exact-text lookups now use the `facts_text_key` index; `brief` `16 → 9 ms` (300 facts) and `54 → 39 ms` (1,300 facts); `recall` is unchanged.
 
 <a id="en-data"></a>
 
@@ -1220,8 +1232,8 @@ After the MVP, per [docs/DESIGN.md](https://github.com/araaking/ingatan0-mem/blo
 | `ingatan doctor` fails on FTS5, trigram or secure-delete | Use a Python build with SQLite 3.42 or newer. |
 | The server exits with a config message | Run `ingatan init`, or set `INGATAN_BUSINESS` and `INGATAN_AGENT`. |
 | Hooks capture nothing | Look at `capture-errors.log` in the data folder. Hooks stay silent on failure by design. |
-| `ingatan doctor` reports a damaged database | Restore a backup: `ingatan restore FOLDER`. The damaged file is copied byte for byte to `backups/pre-restore-<time>` before it is replaced. |
-| `forget` reports the WAL is still busy | Close other Ingatan processes, then forget again or restart. |
+| `ingatan doctor` or an agent reports a damaged database | Stop every server, run `ingatan repair` to see what can be saved, then `ingatan repair --apply`. Or restore a backup: `ingatan restore FOLDER`. Both keep a raw copy of the damaged files first. |
+| `forget` reports a pending scrub | The fact is already deleted. Close other Ingatan processes, then run `ingatan gc` to finish the byte scrub. |
 | The `ingatan` command is not found after `uv tool install` | uv's tool folder is not on `PATH`: run `uv tool update-shell` and open a new terminal. |
 | `ingatan doctor` fails on embeddings | Run the command it names: `pip install numpy onnxruntime sentencepiece` in the environment Ingatan runs in (for `uv tool`: reinstall with `--with numpy --with onnxruntime --with sentencepiece`), or `ingatan embeddings pull`. Until then recall keeps working on FTS5 alone. |
 | After an upgrade, semantic search no longer finds older facts | Vectors made by another model are ignored. Run `ingatan reindex`. |
