@@ -237,6 +237,31 @@ def _enable_wal(conn: sqlite3.Connection, patience: float = 10.0) -> None:
             delay = min(delay * 2, 0.2)
 
 
+# Session values that name a way of writing, not one conversation: every CLI write carries
+# "cli", and "pi-session" is what the pi extension sends when the harness gives no id.
+CONSTANT_SESSIONS = frozenset({"cli", "pi-session"})
+# The tag an MCP server records as the session of a fact (`mcp.server.new_session_tag`).
+_SERVER_SESSION = re.compile(r"mcp-[0-9a-f]{10}")
+
+
+def is_server_session(session: object) -> bool:
+    """Whether `session` is a tag an MCP server made up, which tells a reader nothing."""
+    return isinstance(session, str) and _SERVER_SESSION.fullmatch(session) is not None
+
+
+def conversation_session(session: object) -> str:
+    """`session` when its facts are turns of one conversation, else "".
+
+    Ranking and related facts treat facts of one session as neighbouring turns. Neither a
+    constant label nor a server tag (everything one agent process saved, whatever the
+    subject) says that.
+    """
+    text = "" if session is None else str(session).strip()
+    if text in CONSTANT_SESSIONS or is_server_session(text):
+        return ""
+    return text
+
+
 def normalize_fact_text(text: str) -> str:
     """`text` without the differences that do not make it another statement: case, runs of
     whitespace, and trailing punctuation. Nothing else: "<" and ">" or "5" and "-5" still

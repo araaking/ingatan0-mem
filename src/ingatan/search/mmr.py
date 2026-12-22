@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from typing import Any
 
+from ingatan.db import conversation_session
 from ingatan.search._cache import _json_dict
 from ingatan.search.lexical import _WORD, _Candidate
 from ingatan.search.stopwords import CONFLICT_NOISE_WORDS, STOPWORDS, extract_content_tokens
@@ -152,13 +153,14 @@ def _session_of(
     keys: AbstractSet[str] | None = None,
     cand: _Candidate | None = None,
 ) -> str:
+    """The conversation the fact is a turn of, or "" (`db.conversation_session`)."""
     row_keys = keys if keys is not None else frozenset(row.keys())
     if "source_session" in row_keys:
         raw = row["source_session"]
         if raw is not None:
             cleaned = str(raw).strip()
             if cleaned:
-                return cleaned
+                return conversation_session(cleaned)
     if "source" in row_keys and row["source"]:
         if cand is not None:
             src: Any = cand.source
@@ -168,9 +170,7 @@ def _session_of(
         if isinstance(src, Mapping):
             sess = src.get("session")
             if sess is not None:
-                cleaned = str(sess).strip()
-                if cleaned:
-                    return cleaned
+                return conversation_session(sess)
     return ""
 
 

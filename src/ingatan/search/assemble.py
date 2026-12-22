@@ -14,6 +14,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from ingatan.db import is_server_session
 from ingatan.search.core import FactHit, NoteHit, RecallResult
 
 __all__ = [
@@ -49,6 +50,13 @@ def _dedupe_tokens(text: str) -> set[str]:
 
 def _norm_text(text: str) -> str:
     return " ".join((text or "").split()).strip().rstrip(".,;:!?").casefold()
+
+
+def _stated_session(hit: FactHit) -> object:
+    """The session the fact's writer named. A server's own tag does not count as one: the
+    same statement saved again by a later server process still collapses."""
+    session = hit.source.get("session") if isinstance(hit.source, dict) else None
+    return None if is_server_session(session) else session
 
 
 def dedupe_hits(hits: tuple[FactHit, ...]) -> tuple[tuple[FactHit, ...], tuple[str, ...]]:
@@ -90,8 +98,8 @@ def dedupe_hits(hits: tuple[FactHit, ...]) -> tuple[tuple[FactHit, ...], tuple[s
             if entities and prior_ents and not (entities & prior_ents):
                 continue
             # Same session guard (eling): facts from different sessions stay distinct.
-            sess = hit.source.get("session") if isinstance(hit.source, dict) else None
-            prior_sess = prior.source.get("session") if isinstance(prior.source, dict) else None
+            sess = _stated_session(hit)
+            prior_sess = _stated_session(prior)
             if sess is not None and prior_sess is not None and sess != prior_sess:
                 continue
             is_dup = True
