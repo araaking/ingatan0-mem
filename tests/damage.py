@@ -86,9 +86,25 @@ def search_index(path: Path) -> None:
         conn.close()
 
 
+def old_table_root(new: Path, old: Path) -> None:
+    """Put the pages the `facts` table had in the earlier copy `old` back into `new`: the
+    table is an older, well-formed version while its indexes are current."""
+    conn = sqlite3.connect(old)
+    try:
+        size = conn.execute("PRAGMA page_size").fetchone()[0]
+        pages = [r[0] for r in conn.execute("SELECT pageno FROM dbstat WHERE name = 'facts'")]
+    finally:
+        conn.close()
+    before = old.read_bytes()
+    with new.open("r+b") as handle:
+        for page in pages:
+            handle.seek((page - 1) * size)
+            handle.write(before[(page - 1) * size : page * size])
+
+
 def count(path: Path, table: str = "facts") -> int:
     conn = sqlite3.connect(path)
     try:
-        return int(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
+        return int(conn.execute(f"SELECT count(*) FROM {table} NOT INDEXED").fetchone()[0])
     finally:
         conn.close()

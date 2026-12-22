@@ -4,22 +4,29 @@ Everything here works on copies, except `rebuild_in_place` and `swap`, which the
 runs holding the store exclusively (`db.lock`) after keeping a raw copy. Damage to indexes
 only is rebuilt in the file. Anything else is copied row by row into a fresh file: only
 rows a `SELECT` returns, so nothing that was deleted comes back from a free page.
+
+A damaged table can also lose rows without any error (an older version of its root page is
+still a well-formed tree), so what was read is always compared with what the indexes list.
+A fact that every index still lists but the table lost is rebuilt from the audit log.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
 import struct
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
-from ingatan import db
+from ingatan import db, timeutil
 from ingatan.db import health
 
 __all__ = [
+    "REBUILDABLE",
     "Plan",
     "SalvageError",
     "TableReport",
@@ -38,6 +45,18 @@ _MAX_ROWID = 2**63 - 1
 _MAX_BAD_REGIONS = 5000
 _TABLES_FIRST = ("facts", "notes")  # parents of the foreign keys
 _DERIVED = frozenset({"fact_entities"})  # filled again by the triggers on `facts`
+# Losing these loses no memory: the vectors are computed from the text again.
+REBUILDABLE = frozenset({"fact_embeddings", "note_embeddings", "embed_queue"})
+# The search indexes keep one row per indexed row: more evidence of which rows there were.
+_SHADOWS = {
+    "facts": ("facts_fts_docsize", "facts_tri_docsize"),
+    "notes": ("notes_fts_docsize", "notes_tri_docsize"),
+}
+_JSON_COLUMNS = frozenset({"entities", "keywords", "source"})
+_FACT_REQUIRED = frozenset(
+    {"id", "text", "entities", "keywords", "tier", "agent", "kind", "valid_from", "source"}
+    | {"created_at"}
+)
 _ORPHANS = (
     ("fact_dates", "fact_seq NOT IN (SELECT seq FROM facts)"),
     ("fact_embeddings", "fact_id NOT IN (SELECT id FROM facts)"),
@@ -54,7 +73,14 @@ class SalvageError(Exception):
 class TableReport:
     table: str
     kept: int
-    lost: int | None  # None: rows are missing and their number cannot be told
+    lost: int | None  # None: nothing left in the file can tell how many rows there were
+    restored: int = 0  # facts rebuilt from the audit log, not counted in `kept`
+    lost_ids: tuple[str, ...] = ()
+    restored_ids: tuple[str, ...] = ()
+    # The highest id `sqlite_sequence` says was issued, when nothing found reaches it. Only
+    # a hint: deleted rows leave the same gap.
+    issued: int | None = None
+    highest: int = 0
 
 
 def _quoted(name: str) -> str:
@@ -115,6 +141,10 @@ def rebuild_in_place(path: Path) -> bool:
         try:
             conn.execute("PRAGMA busy_timeout = 10000")
             conn.execute("PRAGMA secure_delete = ON")
+            # REINDEX would drop the entries of rows a table has lost, and with them the
+            # only trace of the loss.
+            if _rows_missing(conn):
+                return False
             for table in _fts_tables(conn):
                 quoted = _quoted(table)
                 conn.execute(f"INSERT INTO {quoted} ({quoted}) VALUES ('rebuild')")
@@ -159,21 +189,69 @@ def _columns(conn: sqlite3.Connection, table: str) -> list[sqlite3.Row]:
     return conn.execute(f"PRAGMA table_info({_quoted(table)})").fetchall()
 
 
-def _expected_rows(src: sqlite3.Connection, dst: sqlite3.Connection, table: str) -> int | None:
-    """The row count an intact index of `table` still tells, if any."""
-    counts: list[int] = []
-    for row in dst.execute(f"PRAGMA index_list({_quoted(table)})").fetchall():
-        if row[4]:  # a partial index counts only some rows
-            continue
+def _indexes(conn: sqlite3.Connection, table: str) -> list[str]:
+    """The indexes of `table` that list all of its rows (a partial one does not, and the
+    primary key of a `WITHOUT ROWID` table is the table itself)."""
+    info = conn.execute(f"PRAGMA index_list({_quoted(table)})").fetchall()
+    keyed = _without_rowid(conn, table)
+    return [str(r[1]) for r in info if not r[4] and not (keyed and r[3] == "pk")]
+
+
+def _without_rowid(conn: sqlite3.Connection, table: str) -> bool:
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()
+    return row is not None and "WITHOUT ROWID" in str(row[0]).upper()
+
+
+def _listed_rowids(
+    src: sqlite3.Connection, schema: sqlite3.Connection, table: str
+) -> tuple[set[int], list[set[int]]]:
+    """(every rowid an index or search index of `table` lists, what each complete one lists)."""
+    queries = [
+        f"SELECT rowid FROM {_quoted(table)} INDEXED BY {_quoted(name)}"
+        for name in _indexes(schema, table)
+    ]
+    queries += [f"SELECT id FROM {shadow}" for shadow in _SHADOWS.get(table, ())]
+    every: set[int] = set()
+    complete: list[set[int]] = []
+    for query in queries:
+        found: set[int] = set()
         try:
-            counts.append(
-                src.execute(
-                    f"SELECT count(*) FROM {_quoted(table)} INDEXED BY {_quoted(str(row[1]))}"
-                ).fetchone()[0]
-            )
+            for row in src.execute(query):
+                found.add(int(row[0]))
+        except (sqlite3.DatabaseError, TypeError, ValueError):
+            every |= found
+            continue
+        every |= found
+        complete.append(found)
+    return every, complete
+
+
+def _listed_count(src: sqlite3.Connection, schema: sqlite3.Connection, table: str) -> int | None:
+    """For a `WITHOUT ROWID` table: the row count its secondary indexes tell, if any."""
+    counts: list[int] = []
+    for name in _indexes(schema, table):
+        try:
+            query = f"SELECT count(*) FROM {_quoted(table)} INDEXED BY {_quoted(name)}"
+            counts.append(int(src.execute(query).fetchone()[0]))
         except sqlite3.DatabaseError:
             continue
     return max(counts, default=None)
+
+
+def _rows_missing(conn: sqlite3.Connection) -> bool:
+    """Whether any index lists rows its table no longer returns."""
+    for table in _tables_to_copy(conn):
+        if _without_rowid(conn, table):
+            listed = _listed_count(conn, conn, table)
+            query = f"SELECT count(*) FROM {_quoted(table)} NOT INDEXED"
+            if listed is not None and listed > conn.execute(query).fetchone()[0]:
+                return True
+            continue
+        listed_ids, _ = _listed_rowids(conn, conn, table)
+        rows = conn.execute(f"SELECT rowid FROM {_quoted(table)} NOT INDEXED")
+        if listed_ids - {int(r[0]) for r in rows}:
+            return True
+    return False
 
 
 def _next_readable(src: sqlite3.Connection, table: str, bad: int) -> int | None:
@@ -269,14 +347,13 @@ def _copy_table(src: sqlite3.Connection, dst: sqlite3.Connection, table: str) ->
         return TableReport(table, 0, None)
     names = [str(row[1]) for row in info if str(row[1]) in there]
     key = [str(row[1]) for row in sorted(info, key=lambda r: r[5]) if row[5]]
-    sql = str(
-        dst.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]
-    ).upper()
-    if "WITHOUT ROWID" in sql:
-        rows, damaged = _read_keyed_table(src, table, names, key)
+    keyed = _without_rowid(dst, table)
+    by_rowid: dict[int, tuple[object, ...]] = {}
+    if keyed:
+        rows, _ = _read_keyed_table(src, table, names, key)
         columns = names
     else:
-        by_rowid, damaged = _read_rowid_table(src, table, names)
+        by_rowid, _ = _read_rowid_table(src, table, names)
         aliased = len(key) == 1 and any(
             str(row[1]) == key[0] and str(row[2]).upper() == "INTEGER" for row in info
         )
@@ -298,10 +375,133 @@ def _copy_table(src: sqlite3.Connection, dst: sqlite3.Connection, table: str) ->
         kept += added
         refused += not added
     dst.execute("COMMIT")
-    if not damaged:
-        return TableReport(table, kept, refused)
-    expected = _expected_rows(src, dst, table)
-    return TableReport(table, kept, None if expected is None else max(expected - kept, refused))
+    # The file is damaged, so a read without an error proves nothing: only an index that
+    # can be read in full says how many rows there should be.
+    if keyed:
+        listed = _listed_count(src, dst, table)
+        return TableReport(
+            table, kept, None if listed is None else max(listed - len(rows), 0) + refused
+        )
+    every, complete = _listed_rowids(src, dst, table)
+    lost = len(every - by_rowid.keys()) + refused if complete else None
+    return TableReport(table, kept, lost, highest=max(every | by_rowid.keys(), default=0))
+
+
+def _is_nested(value: object) -> bool:
+    return isinstance(value, (dict, list))
+
+
+def _column_values(
+    src: sqlite3.Connection, schema: sqlite3.Connection
+) -> dict[int, dict[str, Any]]:
+    """What the indexes of `facts` still hold about each row, by rowid. They are at least
+    as new as the unique index that names the missing facts."""
+    values: dict[int, dict[str, Any]] = {}
+    for name in _indexes(schema, "facts"):
+        info = schema.execute(f"PRAGMA index_info({_quoted(name)})").fetchall()
+        columns = [str(r[2]) for r in info]
+        query = (
+            f"SELECT rowid, {', '.join(map(_quoted, columns))} FROM facts "
+            f"INDEXED BY {_quoted(name)}"
+        )
+        try:
+            for row in src.execute(query):
+                found = dict(zip(columns, list(row)[1:], strict=True))
+                values.setdefault(int(row[0]), {}).update(found)
+        except sqlite3.DatabaseError:
+            continue
+    return values
+
+
+def _logged_state(entries: list[tuple[str, object]], columns: set[str]) -> dict[str, Any] | None:
+    """The fact as its log entries `(op, change)` leave it, or None without a whole row."""
+    state: dict[str, Any] = {}
+    for op, change in entries:
+        if op == "forget":
+            return None
+        try:
+            after: Any = json.loads(str(change))["after"]
+            fields: dict[str, Any] = {k: v for k, v in after.items() if k in columns}
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue  # a scrubbed entry, or one without a new state
+        if fields.keys() >= _FACT_REQUIRED:
+            state = fields
+        elif state:  # a later change names only what it changed
+            state.update(
+                (k, v) for k, v in fields.items() if k in _JSON_COLUMNS or not _is_nested(v)
+            )
+    return state or None
+
+
+def _restore_facts(
+    src: sqlite3.Connection, dst: sqlite3.Connection, report: TableReport
+) -> TableReport:
+    """Name the facts the unique index lists and the table lost, and rebuild those the
+    audit log holds whole. An id the index does not list is never brought back."""
+    named: dict[int, str] = {}
+    try:
+        for row in src.execute("SELECT rowid, id FROM facts INDEXED BY sqlite_autoindex_facts_1"):
+            named[int(row[0])] = str(row[1])
+    except sqlite3.DatabaseError:
+        pass
+    present = {int(r[0]) for r in dst.execute("SELECT seq FROM facts")}
+    missing = {rowid: fact for rowid, fact in named.items() if rowid not in present}
+    if not missing:
+        return report
+    _, complete = _listed_rowids(src, dst, "facts")
+    indexed = _column_values(src, dst)
+    log, _ = _read_rowid_table(src, "log", ["op", "fact_id", "change"])
+    entries: dict[str, list[tuple[str, object]]] = {}
+    read: dict[str, set[int]] = {}
+    for number in sorted(log):
+        op, fact_id, change = log[number]
+        entries.setdefault(str(fact_id), []).append((str(op), change))
+        read.setdefault(str(fact_id), set()).add(number)
+    listed: dict[str, set[int]] | None = {}
+    try:
+        for row in src.execute("SELECT rowid, fact_id FROM log INDEXED BY log_fact_id"):
+            listed.setdefault(str(row[1]), set()).add(int(row[0]))
+    except sqlite3.DatabaseError:
+        listed = None
+    columns = {str(r[1]) for r in _columns(dst, "facts")}
+    restored: list[str] = []
+    lost: list[str] = []
+    for rowid, fact_id in sorted(missing.items()):
+        state = _logged_state(entries.get(fact_id, []), columns)
+        unread = listed is None or bool(listed.get(fact_id, set()) - read.get(fact_id, set()))
+        # Every index must still list it: one that does not may know it was deleted.
+        if state is None or state["id"] != fact_id or any(rowid not in r for r in complete):
+            lost.append(fact_id)
+            continue
+        current = indexed.get(rowid, {})
+        state.update(current)  # closed, superseded and so on: as of the newest write
+        key = db.fact_text_key(str(state["text"]))
+        # The text key tells an outdated text; without it, no entry may be unread.
+        if current["text_key"] != key if current.get("text_key") else unread:
+            lost.append(fact_id)
+            continue
+        if unread and state.get("valid_to") is None and state.get("superseded_by") is None:
+            state["review_after"] = timeutil.iso(timeutil.now())  # doubt it: check first
+        state["seq"] = rowid
+        state["text_key"] = key
+        values = [json.dumps(v, ensure_ascii=False) if _is_nested(v) else v for v in state.values()]
+        try:
+            dst.execute(
+                f"INSERT INTO facts ({', '.join(map(_quoted, state))}) "
+                f"VALUES ({', '.join('?' * len(state))})",
+                values,
+            )
+        except (sqlite3.Error, UnicodeError, OverflowError):
+            lost.append(fact_id)
+            continue
+        restored.append(fact_id)
+    return replace(
+        report,
+        lost=None if report.lost is None else max(report.lost - len(restored), len(lost)),
+        restored=len(restored),
+        lost_ids=tuple(lost),
+        restored_ids=tuple(restored),
+    )
 
 
 def _tables_to_copy(dst: sqlite3.Connection) -> list[str]:
@@ -317,18 +517,19 @@ def _tables_to_copy(dst: sqlite3.Connection) -> list[str]:
     return sorted(names, key=lambda n: (n not in _TABLES_FIRST, n))
 
 
-def _restore_sequences(src: sqlite3.Connection, dst: sqlite3.Connection) -> None:
-    """Keep ids of deleted or lost rows from being handed out again."""
+def _restore_sequences(src: sqlite3.Connection, dst: sqlite3.Connection) -> dict[str, int]:
+    """Keep ids of deleted or lost rows from being handed out again. Returns the old ones."""
     try:
         old = {str(n): int(s) for n, s in src.execute("SELECT name, seq FROM sqlite_sequence")}
     except (sqlite3.DatabaseError, TypeError, ValueError):
-        return
+        return {}
     for name, seq in old.items():
         current = dst.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (name,)).fetchone()
         if current is None:
             dst.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (name, seq))
         elif int(current[0]) < seq:
             dst.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (seq, name))
+    return old
 
 
 def salvage(source: Path, target: Path) -> list[TableReport]:
@@ -359,22 +560,28 @@ def salvage(source: Path, target: Path) -> list[TableReport]:
             # Built at the version of the source, so later migrations transform the rows.
             db.migrate(dst, [m for m in db.load_migrations() if m.version <= version])
             reports = [_copy_table(src, dst, table) for table in _tables_to_copy(dst)]
-            _restore_sequences(src, dst)
+            # Before the orphans go: the rows of a restored fact are not orphans.
+            reports = [_restore_facts(src, dst, r) if r.table == "facts" else r for r in reports]
+            issued = _restore_sequences(src, dst)
+            reports = [
+                replace(r, issued=issued[r.table]) if issued.get(r.table, 0) > r.highest else r
+                for r in reports
+            ]
             present = {str(r[0]) for r in dst.execute("SELECT name FROM sqlite_master")}
             for table, orphan in _ORPHANS:
                 if table in present:
                     gone = dst.execute(f"DELETE FROM {table} WHERE {orphan}").rowcount
                     reports = [
-                        TableReport(
-                            r.table,
-                            r.kept - gone,
-                            None if r.lost is None else r.lost + gone,
+                        replace(
+                            r,
+                            kept=r.kept - gone,
+                            lost=None if r.lost is None else r.lost + gone,
                         )
                         if r.table == table and gone > 0
                         else r
                         for r in reports
                     ]
-            if any(r.table == "fact_dates" and r.lost != 0 for r in reports):
+            if any((r.table == "fact_dates" and r.lost != 0) or r.restored for r in reports):
                 application = 0  # dates are derived from the text: have them filled again
             dst.execute(f"PRAGMA application_id = {application}")
             db.migrate(dst)

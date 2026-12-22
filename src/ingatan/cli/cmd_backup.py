@@ -329,6 +329,9 @@ def repair(
 
     Damaged indexes are rebuilt in place. Otherwise the readable rows are copied into a
     fresh file. The damaged files are copied to backups/pre-repair-<time> before any change.
+
+    Exit code 0: healthy, or repaired (or repairable) completely. 3: repaired (or
+    repairable) with rows lost, or with a loss that cannot be counted. 1: not repaired.
     """
     from ingatan.db import health, lock, salvage
 
@@ -364,6 +367,13 @@ def repair(
         raise ValidationError(
             f"{', '.join(lost)} cannot be repaired: restore a backup with `ingatan restore`."
         )
+    if any(
+        table.lost != 0 and table.table not in salvage.REBUILDABLE
+        for item in plans
+        for table in item.tables
+    ):
+        typer.echo("Rows are lost, or may be: see above (exit code 3).")
+        raise typer.Exit(3)
 
 
 def _business_stems(files: set[str]) -> set[str]:
@@ -389,9 +399,8 @@ def _report(home: Path, item: salvage.Plan) -> None:
     elif item.action == "salvage":
         typer.echo("  repair: copy the readable rows into a fresh file")
         for table in item.tables:
-            if table.kept or table.lost != 0:
-                lost = "an unknown number" if table.lost is None else str(table.lost)
-                typer.echo(f"    {table.table}: {table.kept} kept, {lost} lost")
+            if table.kept or table.lost != 0 or table.restored or table.issued:
+                _report_table(table)
     else:
         typer.echo("  repair: not possible")
     backup_folder = db_backup.newest_clean_backup(home / BACKUPS_DIR, item.name)
@@ -401,6 +410,24 @@ def _report(home: Path, item: salvage.Plan) -> None:
                 f"  newest clean backup: {backup_folder} (`ingatan restore`; facts forgotten "
                 "since it was made would come back)"
             )
+        )
+
+
+def _report_table(table: salvage.TableReport) -> None:
+    from ingatan.db import salvage
+
+    restored = f"{table.restored} restored from the audit log, " if table.restored else ""
+    lost = "an unknown number" if table.lost is None else str(table.lost)
+    note = " (derived: computed again)" if table.table in salvage.REBUILDABLE else ""
+    typer.echo(f"    {table.table}: {table.kept} kept, {restored}{lost} lost{note}")
+    if table.restored_ids:
+        typer.echo(safe(f"      restored: {', '.join(table.restored_ids)}"))
+    if table.lost_ids:
+        typer.echo(safe(f"      lost: {', '.join(table.lost_ids)}"))
+    if table.issued is not None and table.table in ("facts", "notes", "log"):
+        typer.echo(
+            f"      ids up to {table.issued} were issued, the highest found is {table.highest} "
+            "(deleted rows, or lost ones)"
         )
 
 

@@ -81,11 +81,9 @@ def test_table_damage_is_salvaged_and_deleted_rows_stay_deleted(
 
     done = invoke("repair", "--apply")
     assert done.exit_code == 0, done.output + done.stderr
-    assert "facts: " in done.stdout and " lost" in done.stdout
-    kept = damage.count(path)
-    assert damage.FACTS - 40 < kept < damage.FACTS
-    assert f"facts: {kept} kept, {damage.FACTS - kept} lost" in done.stdout
-    assert damage.count(path, "facts_fts") == kept
+    assert "restored from the audit log, 0 lost" in done.stdout
+    assert damage.count(path) == damage.FACTS
+    assert damage.count(path, "facts_fts") == damage.FACTS
     assert b"SENTINELXYZ" not in path.read_bytes()
     with open_context(damage.scope(ingatan_home)) as ctx:
         assert salvage.problems(ctx.business) == []
@@ -93,6 +91,58 @@ def test_table_damage_is_salvaged_and_deleted_rows_stay_deleted(
         sequence = ctx.business.execute("SELECT seq FROM sqlite_sequence WHERE name = 'facts'")
         assert sequence.fetchone()[0] >= highest
     _works(ingatan_home)
+
+
+def _tables(output: str) -> list[str]:
+    return [line for line in output.splitlines() if line.startswith("    ")]
+
+
+@pytest.mark.parametrize("scrubbed", [False, True])
+def test_rows_an_old_table_root_lost_are_found_named_and_restored(
+    ingatan_home: Path, invoke: Invoke, scrubbed: bool
+) -> None:
+    path = damage.build(ingatan_home, 7)
+    old = ingatan_home / "earlier.copy"
+    old.write_bytes(path.read_bytes())  # closed and checkpointed
+    with open_context(damage.scope(ingatan_home)) as ctx:
+        saved = [
+            facts.remember(
+                ctx,
+                f"jadwal kirim toko ke {i}",
+                tier="agent",
+                kind="stable",
+                check_conflicts=False,
+            ).fact_id
+            for i in range(10)
+        ]
+        ids = [i for i in saved if i is not None]
+        forgotten = ids.pop()
+        facts.forget(ctx, forgotten)  # no index lists it: it must not come back
+        facts.retract(ctx, ids[0], "salah baca")
+        if scrubbed:
+            ctx.business.execute("UPDATE log SET change = NULL WHERE fact_id = ?", (ids[1],))
+        ctx.business.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    damage.old_table_root(path, old)
+    old.unlink()
+    assert damage.count(path) == 7  # a plain scan sees nothing wrong
+
+    dry = invoke("repair")
+    done = invoke("repair", "--apply")
+
+    lost = 1 if scrubbed else 0
+    assert dry.exit_code == done.exit_code == (3 if scrubbed else 0), done.output + done.stderr
+    assert _tables(dry.stdout) == _tables(done.stdout)
+    assert f"facts: 7 kept, {9 - lost} restored from the audit log, {lost} lost" in done.stdout
+    if scrubbed:
+        assert f"      lost: {ids[1]}\n" in done.stdout
+    assert forgotten not in done.stdout
+    assert damage.count(path) == 16 - lost
+    with open_context(damage.scope(ingatan_home)) as ctx:
+        rows = dict(ctx.business.execute("SELECT id, valid_to FROM facts").fetchall())
+        assert forgotten not in rows
+        assert rows[ids[0]] is not None  # still retracted
+        assert rows[ids[2]] is None
+        assert salvage.problems(ctx.business) == []
 
 
 def test_a_cut_off_file_still_gives_the_rows_before_the_cut(
@@ -103,7 +153,7 @@ def test_a_cut_off_file_still_gives_the_rows_before_the_cut(
 
     done = invoke("repair", "--apply")
 
-    assert done.exit_code == 0, done.output + done.stderr
+    assert done.exit_code == 3, done.output + done.stderr  # repaired, with loss
     assert 0 < damage.count(path) < damage.FACTS
     _works(ingatan_home)
 
