@@ -36,17 +36,40 @@ def _smash(path: Path, offset: int, length: int) -> None:
         handle.write(b"\xa5" * length)
 
 
-def _last_leaf(path: Path, name: str) -> tuple[int, int]:
+def _tree(path: Path, name: str) -> tuple[int, list[int], list[int]]:
+    """(page size, interior pages, leaf pages) of the b-tree of a table or index.
+
+    Read from the file itself: not every SQLite build has the `dbstat` table. Rows here are
+    small, so there are no overflow pages.
+    """
     conn = sqlite3.connect(path)
     try:
-        size = conn.execute("PRAGMA page_size").fetchone()[0]
-        page = conn.execute(
-            "SELECT pageno FROM dbstat WHERE name = ? AND pagetype = 'leaf' ORDER BY pageno DESC",
-            (name,),
-        ).fetchone()[0]
+        size = int(conn.execute("PRAGMA page_size").fetchone()[0])
+        query = "SELECT rootpage FROM sqlite_master WHERE name = ?"
+        todo = [int(conn.execute(query, (name,)).fetchone()[0])]
     finally:
         conn.close()
-    return size, page
+    raw = path.read_bytes()
+    interior: list[int] = []
+    leaves: list[int] = []
+    while todo:
+        number = todo.pop()
+        page = raw[(number - 1) * size : number * size]
+        if page[0] in (10, 13):  # leaf of an index, leaf of a table
+            leaves.append(number)
+            continue
+        assert page[0] in (2, 5), page[0]
+        interior.append(number)
+        for cell in range(int.from_bytes(page[3:5], "big")):
+            at = int.from_bytes(page[12 + 2 * cell : 14 + 2 * cell], "big")
+            todo.append(int.from_bytes(page[at : at + 4], "big"))
+        todo.append(int.from_bytes(page[8:12], "big"))
+    return size, interior, leaves
+
+
+def _last_leaf(path: Path, name: str) -> tuple[int, int]:
+    size, _, leaves = _tree(path, name)
+    return size, max(leaves)
 
 
 def header(path: Path) -> None:
@@ -78,9 +101,24 @@ def stale_index(path: Path) -> None:
 
 
 def search_index(path: Path) -> None:
+    """Blank the postings of the word index. Some SQLite versions still accept writes then."""
+    _update(path, "UPDATE facts_fts_data SET block = zeroblob(length(block)) WHERE id > 10")
+
+
+def search_structure(path: Path) -> None:
+    """Break the structure record of the word index, which every SQLite version reads before
+    any use: after the four-byte cookie, more levels and segments than the format allows."""
+    _update(
+        path,
+        "UPDATE facts_fts_data SET block = ? WHERE id = 10",
+        (b"\0" * 4 + b"\xff" * 32,),
+    )
+
+
+def _update(path: Path, sql: str, values: tuple[object, ...] = ()) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.execute("UPDATE facts_fts_data SET block = zeroblob(length(block)) WHERE id > 10")
+        conn.execute(sql, values)
         conn.commit()
     finally:
         conn.close()
@@ -89,15 +127,10 @@ def search_index(path: Path) -> None:
 def old_table_root(new: Path, old: Path) -> None:
     """Put the pages the `facts` table had in the earlier copy `old` back into `new`: the
     table is an older, well-formed version while its indexes are current."""
-    conn = sqlite3.connect(old)
-    try:
-        size = conn.execute("PRAGMA page_size").fetchone()[0]
-        pages = [r[0] for r in conn.execute("SELECT pageno FROM dbstat WHERE name = 'facts'")]
-    finally:
-        conn.close()
+    size, interior, leaves = _tree(old, "facts")
     before = old.read_bytes()
     with new.open("r+b") as handle:
-        for page in pages:
+        for page in (*interior, *leaves):
             handle.seek((page - 1) * size)
             handle.write(before[(page - 1) * size : page * size])
 

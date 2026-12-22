@@ -48,7 +48,7 @@ def text_of(result: Any) -> str:
 
 def test_a_damaged_search_index_is_named_by_the_tool_error(ingatan_home: Path) -> None:
     path = damage.build(ingatan_home)
-    damage.search_index(path)
+    damage.search_structure(path)
 
     async def go() -> Any:
         with open_context(damage.scope(ingatan_home)) as ctx:

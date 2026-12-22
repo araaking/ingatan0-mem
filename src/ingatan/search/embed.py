@@ -871,6 +871,9 @@ def _http_post_json(
     import urllib.error
     import urllib.request
 
+    # Loaded here, before the deadline starts: it is for the request, not for imports.
+    import ingatan.scope._opener  # noqa: F401  # pyright: ignore[reportUnusedImport]
+
     _validate_remote_url(url)
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
