@@ -147,7 +147,7 @@ ingatan doctor
 
 Restart every client afterwards (stdio servers are per-agent processes;
 the HTTP server is one process). Schema changes ship as numbered migrations
-in `src/ingatan/db/migrations/` (currently `0001`–`0026`, including forward-only
+in `src/ingatan/db/migrations/` (currently `0001`–`0027`, including forward-only
 lookup indexes in `0026_perf_indexes.sql`) and run automatically on open — a
 backup before upgrading is still the cheapest rollback. Read-write WAL connections
 use `PRAGMA synchronous = NORMAL` (process-crash safe; a power cut or OS crash can
