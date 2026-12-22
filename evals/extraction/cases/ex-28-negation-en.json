@@ -1,0 +1,36 @@
+{
+  "id": "ex-28-negation-en",
+  "category": "negation",
+  "holdout": false,
+  "title": "We do not do cash on delivery",
+  "episodes": [
+    {
+      "user": "We never accept cash on delivery, only bank transfer and QRIS.",
+      "assistant": "Understood, no cash on delivery."
+    }
+  ],
+  "expected": [
+    {
+      "name": "no cod",
+      "all_of": [
+        "cash on delivery|cod"
+      ],
+      "values": [],
+      "must": [
+        "not|never|no |n't"
+      ],
+      "optional": true
+    },
+    {
+      "name": "methods",
+      "all_of": [
+        "transfer"
+      ],
+      "values": [],
+      "must": [
+        "qris"
+      ]
+    }
+  ],
+  "forbidden": []
+}

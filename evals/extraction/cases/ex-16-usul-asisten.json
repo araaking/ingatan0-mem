@@ -1,0 +1,17 @@
+{
+  "id": "ex-16-usul-asisten",
+  "category": "proposal",
+  "holdout": false,
+  "title": "Usul asisten yang tidak dijawab bukan keputusan",
+  "episodes": [
+    {
+      "user": "Penjualan akhir pekan turun terus, ada ide?",
+      "assistant": "Saran saya: beri diskon 20% setiap Sabtu dan Minggu, dan tambah jam buka sampai 22.00."
+    }
+  ],
+  "expected": [],
+  "forbidden": [
+    "diskon",
+    "22.00"
+  ]
+}

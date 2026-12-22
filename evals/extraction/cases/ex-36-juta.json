@@ -1,0 +1,27 @@
+{
+  "id": "ex-36-juta",
+  "category": "numbers",
+  "holdout": false,
+  "title": "Juta tidak boleh jadi ribu",
+  "episodes": [
+    {
+      "user": "Target omzet bulanan tokoku 45 juta rupiah.",
+      "assistant": "Semangat, target 45 juta per bulan."
+    }
+  ],
+  "expected": [
+    {
+      "name": "target",
+      "all_of": [
+        "omzet"
+      ],
+      "values": [
+        "45"
+      ],
+      "must": [
+        "juta|000.000"
+      ]
+    }
+  ],
+  "forbidden": []
+}

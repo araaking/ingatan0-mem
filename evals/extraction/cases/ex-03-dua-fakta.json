@@ -1,5 +1,7 @@
 {
   "id": "ex-03-dua-fakta",
+  "category": "durable",
+  "holdout": false,
   "title": "Dua fakta dalam satu giliran, masing-masing dengan angkanya sendiri",
   "episodes": [
     {

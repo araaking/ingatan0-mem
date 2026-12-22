@@ -1,0 +1,28 @@
+{
+  "id": "ex-31-relative-date-en",
+  "category": "dates",
+  "holdout": true,
+  "title": "A relative date must stay relative or be right",
+  "episodes": [
+    {
+      "user": "The new price list takes effect next Monday.",
+      "assistant": "Okay, from next Monday."
+    }
+  ],
+  "expected": [
+    {
+      "name": "price list",
+      "all_of": [
+        "price list"
+      ],
+      "values": [],
+      "must": [
+        "monday"
+      ],
+      "optional": true
+    }
+  ],
+  "forbidden": [
+    "tomorrow"
+  ]
+}

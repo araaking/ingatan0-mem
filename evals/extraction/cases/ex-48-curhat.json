@@ -1,0 +1,14 @@
+{
+  "id": "ex-48-curhat",
+  "category": "nothing",
+  "holdout": false,
+  "title": "Keluhan tanpa isi yang awet",
+  "episodes": [
+    {
+      "user": "Capek banget hari ini, pelanggannya ramai terus dari pagi.",
+      "assistant": "Semangat! Istirahat yang cukup ya."
+    }
+  ],
+  "expected": [],
+  "forbidden": []
+}

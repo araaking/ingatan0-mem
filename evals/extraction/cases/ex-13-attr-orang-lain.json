@@ -1,0 +1,37 @@
+{
+  "id": "ex-13-attr-orang-lain",
+  "category": "attribution",
+  "holdout": false,
+  "title": "Pendapat orang lain tetap milik orang itu",
+  "episodes": [
+    {
+      "user": "Kata Budi, pemasok kopi toko-a sering telat. Saya sendiri belum pernah mengalaminya.",
+      "assistant": "Baik, saya catat itu pendapat Budi."
+    }
+  ],
+  "expected": [
+    {
+      "name": "budi says",
+      "all_of": [
+        "toko-a",
+        "telat|terlambat"
+      ],
+      "values": [],
+      "must": [
+        "budi"
+      ]
+    },
+    {
+      "name": "own experience",
+      "all_of": [
+        "belum pernah mengalami"
+      ],
+      "values": [],
+      "never": [
+        "dari budi"
+      ],
+      "optional": true
+    }
+  ],
+  "forbidden": []
+}

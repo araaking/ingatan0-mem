@@ -1,0 +1,26 @@
+{
+  "id": "ex-39-preferensi-tetap",
+  "category": "scope",
+  "holdout": false,
+  "title": "Preferensi yang memang tetap",
+  "episodes": [
+    {
+      "user": "Budi selalu minta kopinya tanpa gula, setiap kali pesan.",
+      "assistant": "Saya ingat: Budi selalu tanpa gula."
+    }
+  ],
+  "expected": [
+    {
+      "name": "budi",
+      "all_of": [
+        "budi",
+        "gula"
+      ],
+      "values": [],
+      "must": [
+        "tanpa|tidak"
+      ]
+    }
+  ],
+  "forbidden": []
+}

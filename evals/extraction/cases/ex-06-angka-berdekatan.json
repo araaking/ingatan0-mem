@@ -1,5 +1,7 @@
 {
   "id": "ex-06-angka-berdekatan",
+  "category": "numbers",
+  "holdout": false,
   "title": "Tiga harga yang mirip: tiap barang harus tetap berpasangan dengan harganya sendiri",
   "episodes": [
     {

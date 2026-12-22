@@ -1,0 +1,36 @@
+{
+  "id": "ex-14-attr-preference-en",
+  "category": "attribution",
+  "holdout": true,
+  "title": "Whose preference it is",
+  "episodes": [
+    {
+      "user": "Sari prefers to get the weekly report as a spreadsheet. I prefer a PDF.",
+      "assistant": "Got it, one spreadsheet for Sari and a PDF for you."
+    }
+  ],
+  "expected": [
+    {
+      "name": "sari",
+      "all_of": [
+        "sari",
+        "spreadsheet"
+      ],
+      "values": [],
+      "never": [
+        "pdf"
+      ]
+    },
+    {
+      "name": "user",
+      "all_of": [
+        "pdf"
+      ],
+      "values": [],
+      "never": [
+        "sari prefers"
+      ]
+    }
+  ],
+  "forbidden": []
+}

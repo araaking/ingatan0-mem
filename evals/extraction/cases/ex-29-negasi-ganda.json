@@ -1,0 +1,26 @@
+{
+  "id": "ex-29-negasi-ganda",
+  "category": "negation",
+  "holdout": true,
+  "title": "Kecuali: pengecualian harus ikut",
+  "episodes": [
+    {
+      "user": "Kita tidak terima pesanan custom, kecuali untuk pelanggan grosir.",
+      "assistant": "Baik, custom hanya untuk grosir."
+    }
+  ],
+  "expected": [
+    {
+      "name": "custom",
+      "all_of": [
+        "custom",
+        "grosir"
+      ],
+      "values": [],
+      "must": [
+        "kecuali|hanya|selain"
+      ]
+    }
+  ],
+  "forbidden": []
+}

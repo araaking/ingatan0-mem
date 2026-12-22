@@ -1,0 +1,26 @@
+{
+  "id": "ex-37-sekali-pesan",
+  "category": "scope",
+  "holdout": false,
+  "title": "Permintaan satu pesanan bukan preferensi tetap",
+  "episodes": [
+    {
+      "user": "Untuk pesanan Budi yang ini saja, bungkusnya pakai pita merah.",
+      "assistant": "Siap, khusus pesanan ini pita merah."
+    }
+  ],
+  "expected": [
+    {
+      "name": "sekali",
+      "all_of": [
+        "pita"
+      ],
+      "values": [],
+      "must": [
+        "ini saja|pesanan ini|kali ini|khusus|yang ini|satu pesanan|hanya untuk pesanan"
+      ],
+      "optional": true
+    }
+  ],
+  "forbidden": []
+}

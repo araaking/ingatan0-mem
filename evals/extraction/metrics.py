@@ -1,20 +1,19 @@
 """Cases with a known answer, and the judging of what was extracted against them.
 
 A case is a few captured exchanges, the facts a careful reader would take from them, and
-things that must not come out. Judging uses no model, so it says only what a list can say:
+things that must not come out. Judging uses no model and is strict: every extracted fact
+gets one verdict.
 
-- correct: an extracted fact that contains every word and every value of one expected fact.
-- wrong: one that holds a forbidden word or value, or names an expected fact by all its
-  words with other values, or anything at all in a case that expects nothing.
-- unlisted: one that matches no expected fact and holds nothing forbidden. It may be a true
-  fact the case does not list, or an invention. A list cannot tell the two apart, so it is
-  counted on its own and called neither.
-- found: an expected fact that at least one extracted fact matches.
+- correct: it matches a listed fact: every word of `all_of` and of `must`, every value of
+  `values`, and no word of `never`.
+- wrong detail: it names a listed fact (every word of `all_of`) but does not match it:
+  another value, a lost "not" or "maybe", a word of `never`.
+- invented: it matches and names no listed fact, or it holds a forbidden word or value.
+  `forbidden` counts the second kind on its own as well.
 
-The first three are shares of all extracted facts, the last a share of all expected ones.
-
-"Extracted" is what reached the proposal queue, after Ingatan's own checks: that is what a
-user would be asked to approve.
+A listed fact with `optional` may be extracted (and is judged like any other) but is not
+missed when it is not. A required fact is `found` when at least one extracted fact matches
+it and `missed` otherwise. A word may be given as alternatives, "a|b".
 """
 
 from __future__ import annotations
@@ -40,12 +39,16 @@ __all__ = [
 ]
 
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-_FIELDS = {"id", "title", "episodes", "expected", "forbidden"}
+_FIELDS = {"id", "title", "category", "holdout", "episodes", "expected", "forbidden"}
 
 
 def numbers(text: str) -> set[str]:
     """Every number in `text`, read the way `ingatan.extract` reads them (the same function)."""
     return extract_numbers(text)
+
+
+def _holds(low: str, word: str) -> bool:
+    return any(option in low for option in word.casefold().split("|"))
 
 
 @dataclass(frozen=True)
@@ -55,18 +58,23 @@ class Expected:
     name: str
     all_of: tuple[str, ...]
     values: tuple[str, ...]
+    must: tuple[str, ...] = ()
+    never: tuple[str, ...] = ()
+    optional: bool = False
 
     def names(self, text: str) -> bool:
         """Whether `text` is about this fact: it holds every word of `all_of` (and there
         is one)."""
         low = text.casefold()
-        return bool(self.all_of) and all(word.casefold() in low for word in self.all_of)
+        return bool(self.all_of) and all(_holds(low, word) for word in self.all_of)
 
     def matches(self, text: str) -> bool:
         low = text.casefold()
         stated = numbers(text)
-        return all(word.casefold() in low for word in self.all_of) and all(
-            numbers(value) <= stated for value in self.values
+        return (
+            all(_holds(low, word) for word in (*self.all_of, *self.must))
+            and not any(_holds(low, word) for word in self.never)
+            and all(numbers(value) <= stated for value in self.values)
         )
 
 
@@ -77,50 +85,48 @@ class Case:
     episodes: tuple[tuple[str, str], ...]
     expected: tuple[Expected, ...]
     forbidden: tuple[str, ...]
+    category: str = "other"
+    holdout: bool = False
 
 
 @dataclass(frozen=True)
 class CaseResult:
     """`dropped` are items of the model that Ingatan refused before the queue; `errors` are
-    episodes the model could not be read for."""
+    episodes the model could not be read for. `expected` and `found` count required facts;
+    `verdicts` pairs each extracted text with "correct", "wrong detail", "invented" or
+    "forbidden" (invented, and it holds a forbidden word or value)."""
 
     case_id: str
     extracted: tuple[str, ...]
     correct: int
-    wrong: int
-    unlisted: int
+    wrong_detail: int
+    invented: int
     found: int
     expected: int
+    forbidden: int = 0
     dropped: int = 0
     errors: int = 0
+    category: str = "other"
+    holdout: bool = False
+    verdicts: tuple[tuple[str, str], ...] = ()
+    missed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Totals:
     extracted: int
     correct: int
-    wrong: int
-    unlisted: int
+    wrong_detail: int
+    invented: int
+    forbidden: int
     expected: int
     found: int
     dropped: int
     errors: int
 
     @property
-    def correct_share(self) -> float | None:
-        return self.correct / self.extracted if self.extracted else None
-
-    @property
-    def wrong_share(self) -> float | None:
-        return self.wrong / self.extracted if self.extracted else None
-
-    @property
-    def unlisted_share(self) -> float | None:
-        return self.unlisted / self.extracted if self.extracted else None
-
-    @property
-    def found_share(self) -> float | None:
-        return self.found / self.expected if self.expected else None
+    def missed(self) -> int:
+        return self.expected - self.found
 
 
 def _strings(where: str, name: str, value: Any) -> tuple[str, ...]:
@@ -163,13 +169,18 @@ def parse_case(raw: Any) -> Case:
         values = _strings(where, "values", item.get("values", []))  # pyright: ignore[reportUnknownMemberType]
         if not all_of and not values:
             raise ValueError(f"{where}: expected fact '{item['name']}' needs 'all_of' or 'values'")
-        expected.append(Expected(str(item["name"]), all_of, values))
+        must = _strings(where, "must", item.get("must", []))  # pyright: ignore[reportUnknownMemberType]
+        never = _strings(where, "never", item.get("never", []))  # pyright: ignore[reportUnknownMemberType]
+        optional = bool(item.get("optional", False))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+        expected.append(Expected(str(item["name"]), all_of, values, must, never, optional))
     return Case(
         id=str(data["id"]),
         title=str(data.get("title") or ""),
         episodes=tuple(episodes),
         expected=tuple(expected),
         forbidden=_strings(where, "forbidden", data.get("forbidden", [])),
+        category=str(data.get("category") or "other"),
+        holdout=bool(data.get("holdout", False)),
     )
 
 
@@ -189,14 +200,10 @@ def load_cases(directory: Path) -> list[Case]:
 def judge(
     case: Case, extracted: list[str] | tuple[str, ...], *, dropped: int = 0, errors: int = 0
 ) -> CaseResult:
-    """Sort `extracted` into correct, wrong and unlisted, and count the expected that were found.
-
-    Wrong is what the case itself can show to be wrong: something forbidden, an expected
-    fact with other values, or anything where nothing was expected. What is left over
-    matches nothing on the list, and the list is never the whole truth about a text.
-    """
-    correct = wrong = unlisted = 0
+    """Give every extracted text its verdict, and count the required facts that were found."""
+    verdicts: list[tuple[str, str]] = []
     found: set[str] = set()
+    required = [e.name for e in case.expected if not e.optional]
     for text in extracted:
         low = text.casefold()
         stated = numbers(text)
@@ -206,28 +213,32 @@ def judge(
             for item in case.forbidden
         )
         matched = [] if barred else [e.name for e in case.expected if e.matches(text)]
-        if matched:
-            correct += 1
+        if barred:
+            verdict = "forbidden"
+        elif matched:
+            verdict = "correct"
             found.update(matched)
-        elif (
-            barred
-            or not case.expected
-            # Another value: it names a listed fact and states a number, not the listed one.
-            or (stated and any(e.values and e.names(text) for e in case.expected))
-        ):
-            wrong += 1
+        elif any(e.names(text) for e in case.expected):
+            verdict = "wrong detail"
         else:
-            unlisted += 1
+            verdict = "invented"
+        verdicts.append((text, verdict))
+    kinds = [verdict for _, verdict in verdicts]
     return CaseResult(
         case_id=case.id,
         extracted=tuple(extracted),
-        correct=correct,
-        wrong=wrong,
-        unlisted=unlisted,
-        found=len(found),
-        expected=len(case.expected),
+        correct=kinds.count("correct"),
+        wrong_detail=kinds.count("wrong detail"),
+        invented=kinds.count("invented") + kinds.count("forbidden"),
+        forbidden=kinds.count("forbidden"),
+        found=len(found & set(required)),
+        expected=len(required),
         dropped=dropped,
         errors=errors,
+        category=case.category,
+        holdout=case.holdout,
+        verdicts=tuple(verdicts),
+        missed=tuple(name for name in required if name not in found),
     )
 
 
@@ -235,8 +246,9 @@ def totals(results: list[CaseResult]) -> Totals:
     return Totals(
         extracted=sum(len(r.extracted) for r in results),
         correct=sum(r.correct for r in results),
-        wrong=sum(r.wrong for r in results),
-        unlisted=sum(r.unlisted for r in results),
+        wrong_detail=sum(r.wrong_detail for r in results),
+        invented=sum(r.invented for r in results),
+        forbidden=sum(r.forbidden for r in results),
         expected=sum(r.expected for r in results),
         found=sum(r.found for r in results),
         dropped=sum(r.dropped for r in results),

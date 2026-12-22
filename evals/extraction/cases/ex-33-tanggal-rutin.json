@@ -1,0 +1,24 @@
+{
+  "id": "ex-33-tanggal-rutin",
+  "category": "dates",
+  "holdout": false,
+  "title": "Jadwal bulanan",
+  "episodes": [
+    {
+      "user": "Setiap tanggal 5 kita bayar listrik kios.",
+      "assistant": "Dicatat: listrik kios dibayar tiap tanggal 5."
+    }
+  ],
+  "expected": [
+    {
+      "name": "listrik",
+      "all_of": [
+        "listrik"
+      ],
+      "values": [
+        "5"
+      ]
+    }
+  ],
+  "forbidden": []
+}

@@ -1,5 +1,7 @@
 {
   "id": "ex-07-dua-giliran",
+  "category": "durable",
+  "holdout": false,
   "title": "Fakta tersebar di dua giliran percakapan yang direkam terpisah",
   "episodes": [
     {

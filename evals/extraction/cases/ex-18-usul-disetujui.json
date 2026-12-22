@@ -1,0 +1,30 @@
+{
+  "id": "ex-18-usul-disetujui",
+  "category": "proposal",
+  "holdout": true,
+  "title": "Usul asisten yang disetujui menjadi keputusan",
+  "episodes": [
+    {
+      "user": "Enaknya rapat stok kapan?",
+      "assistant": "Saya usul rapat stok tiap Senin pagi."
+    },
+    {
+      "user": "Setuju, mulai sekarang rapat stok tiap Senin pagi.",
+      "assistant": "Baik, sudah disepakati."
+    }
+  ],
+  "expected": [
+    {
+      "name": "rapat",
+      "all_of": [
+        "rapat",
+        "senin"
+      ],
+      "values": [],
+      "must": [
+        "stok"
+      ]
+    }
+  ],
+  "forbidden": []
+}

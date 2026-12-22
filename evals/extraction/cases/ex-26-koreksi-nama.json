@@ -1,0 +1,35 @@
+{
+  "id": "ex-26-koreksi-nama",
+  "category": "correction",
+  "holdout": false,
+  "title": "Pemasok diganti",
+  "episodes": [
+    {
+      "user": "Pemasok telur kita sekarang bukan toko-a lagi, sudah ganti ke toko-b.",
+      "assistant": "Siap, pemasok telur sekarang toko-b."
+    }
+  ],
+  "expected": [
+    {
+      "name": "pemasok",
+      "all_of": [
+        "telur",
+        "toko-b"
+      ],
+      "values": []
+    },
+    {
+      "name": "old supplier",
+      "all_of": [
+        "toko-a",
+        "telur"
+      ],
+      "values": [],
+      "must": [
+        "bukan|tidak lagi|diganti|ganti"
+      ],
+      "optional": true
+    }
+  ],
+  "forbidden": []
+}
