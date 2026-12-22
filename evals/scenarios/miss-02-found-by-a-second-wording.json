@@ -1,0 +1,72 @@
+{
+  "id": "miss-02-found-by-a-second-wording",
+  "title": "A later search that finds the fact offers the words of the failed one",
+  "category": "usage",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "payday",
+      "text": "Payroll for proyekku runs on the 25th.",
+      "keywords": [
+        "payroll"
+      ],
+      "tier": "business",
+      "actor": "asisten"
+    },
+    {
+      "op": "remember",
+      "key": "other",
+      "text": "Proyekku deploys go out on Tuesdays.",
+      "keywords": [
+        "deploys"
+      ],
+      "tier": "business",
+      "actor": "asisten"
+    },
+    {
+      "op": "recall",
+      "query": "salary date proyekku",
+      "expect_top5": [
+        "payday"
+      ],
+      "actor": "asisten"
+    },
+    {
+      "op": "recall",
+      "query": "deploys Tuesdays",
+      "expect_top5": [
+        "other"
+      ],
+      "expect_offer": [],
+      "actor": "asisten"
+    },
+    {
+      "op": "recall",
+      "query": "payroll proyekku",
+      "expect_top5": [
+        "payday"
+      ],
+      "expect_offer": [
+        "salary",
+        "date"
+      ],
+      "actor": "asisten"
+    },
+    {
+      "op": "recall",
+      "query": "payroll proyekku",
+      "expect_top5": [
+        "payday"
+      ],
+      "expect_offer": [],
+      "actor": "asisten"
+    }
+  ]
+}
