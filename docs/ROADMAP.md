@@ -24,19 +24,9 @@ this roadmap most:
 | 3 | [Shared model process](#1-shared-model-process) | Built & measured on Linux x86-64 (3 sessions -53.9%, 2.17x smaller RAM); remains opt-in unless default flips |
 | 6 | [LLM fact extraction](#7-llm-fact-extraction-optional) | Built; the share of correct and invented facts still has to be measured with a real model |
 | 9 | [Static embedding model](#6-static-embedding-model) | Runtime-free `static_vec.py` engine built (`STATIC_PROFILE` uncalibrated); awaiting a calibrated multilingual table |
-| 10 | [Facts tied to a source file](#10-facts-tied-to-a-source-file) | Idea from cognee (`lesson_stamps.py`), not started; needs a false-flag measurement first |
 
 The numbers in the headings below are the ones the items were first discussed under; the
 table above is the order to build them in.
-
-## 10. Facts tied to a source file
-
-Today a fact becomes `check first` through time, feedback, conflicts or a changed source fact, never
-because the file it describes changed. The idea: when a fact names a file that exists in the project,
-store the relative path and a hash, and mark the fact `check first` once the file differs. It needs a
-migration, a known project folder (not available over HTTP), and removal of the stamp by `forget`.
-Done when an eval category for stale code facts passes and the share of false flags on files that
-change often is known.
 
 ## Shipped in 0.2.0: features adopted from peer projects
 

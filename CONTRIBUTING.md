@@ -35,10 +35,10 @@ folder through `INGATAN_HOME` (autouse fixture in `tests/conftest.py`); never to
 
 A module imports only from modules earlier in this list:
 
-`timeutil`, `errors`, `db`, `redact`, `scope`, `tokens`, `audit`, `search`, `facts`, `proposals`,
+`timeutil`, `errors`, `filerefs`, `db`, `redact`, `scope`, `tokens`, `audit`, `search`, `facts`, `proposals`,
 `episodes`, `brief`, `ingest`, `extract`, `mcp`, `cli`, `integrations`
 
-`timeutil` and `errors` sit together as zero-DB base utilities, and top-level helpers `reflect` and
+`timeutil`, `errors` and `filerefs` sit together as zero-DB base utilities, and top-level helpers `reflect` and
 `studio` sit alongside `extract` (below `mcp`).
 
 The reason is that each module can then be understood, tested and changed without the ones above
