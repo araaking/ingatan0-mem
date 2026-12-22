@@ -87,6 +87,7 @@ finishes it.
 - `tests/ingest/test_ingest.py`
 - `tests/benchmarks/test_epistemic_suite.py`
 - `tests/db/test_health.py::test_forget_with_a_reader_returns_soon_and_scrubs_later`
+- `tests/test_file_stamps.py::test_forget_leaves_no_byte_of_the_stamp`
 
 **Known gaps.**
 - Physical SSD wear-leveling / filesystem journaling beneath SQLite is outside application

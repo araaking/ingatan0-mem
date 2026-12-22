@@ -1,0 +1,72 @@
+{
+  "id": "stale-file-02-perubahan-lain-tidak-menandai",
+  "title": "Unrelated edits to the same file do not flag the fact",
+  "category": "stale-files",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "proyekku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "write_file",
+      "path": "app/config.py",
+      "content": "MAX_RETRIES = 3\nTIMEOUT_SECONDS = 30\n\ndef send_report():\n    return MAX_RETRIES\n"
+    },
+    {
+      "op": "write_file",
+      "path": "docs/setup.md",
+      "content": "# Setup\nRun `make install` first.\n"
+    },
+    {
+      "op": "remember",
+      "key": "retry",
+      "text": "In app/config.py MAX_RETRIES is 3 for sending the report.",
+      "keywords": [
+        "project file"
+      ],
+      "entities": []
+    },
+    {
+      "op": "remember",
+      "key": "setup",
+      "text": "docs/setup.md says to run `make install` before anything else.",
+      "keywords": [
+        "project file"
+      ],
+      "entities": []
+    },
+    {
+      "op": "write_file",
+      "path": "app/config.py",
+      "content": "# retry settings\nMAX_RETRIES = 3\nTIMEOUT_SECONDS = 90\n\ndef send_report():\n    return MAX_RETRIES\n\ndef helper():\n    pass\n"
+    },
+    {
+      "op": "write_file",
+      "path": "docs/setup.md",
+      "content": "# Setup guide\nRun `make install` first.\n\n## Tests\nRun `make test`.\n"
+    },
+    {
+      "op": "recall",
+      "query": "MAX_RETRIES report",
+      "expect_top5": [
+        "retry"
+      ],
+      "expect_status": {
+        "retry": "valid"
+      }
+    },
+    {
+      "op": "recall",
+      "query": "setup make install",
+      "expect_top5": [
+        "setup"
+      ],
+      "expect_status": {
+        "setup": "valid"
+      }
+    }
+  ]
+}
