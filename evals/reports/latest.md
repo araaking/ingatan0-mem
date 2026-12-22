@@ -1,7 +1,7 @@
 # Ingatan eval report
 
 Date: 2026-12-22  
-Result: 105 scenarios: 102 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
+Result: 109 scenarios: 106 pass, 0 fail, 2 xfail, 0 xpass, 1 skipped  
 Embeddings: none (FTS5 only)  
 Network attempts during the run: 0
 
@@ -9,14 +9,14 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 98.3% (116 checks) | over 80% |
-| hit@1 | 93.1% (116 checks) | higher is better |
-| MRR@10 | 0.857 (116 checks) | higher is better |
-| stale rate | 0.0% (145 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 237 results) | 0 |
+| recall@5 | 98.4% (123 checks) | over 80% |
+| hit@1 | 92.7% (123 checks) | higher is better |
+| MRR@10 | 0.860 (123 checks) | higher is better |
+| stale rate | 0.0% (156 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 247 results) | 0 |
 | tokens per brief | mean 85, max 256 (25 briefs) | about 1,000 |
-| tokens per recall | mean 42 (145 recalls) | reported |
-| recall time | p50 3.0 ms, p95 5.0 ms | reported (machine-dependent) |
+| tokens per recall | mean 40 (156 recalls) | reported |
+| recall time | p50 3.1 ms, p95 5.0 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
@@ -44,7 +44,7 @@ Network attempts during the run: 0
 | stale-files | 9 | 100.0% | 100.0% | 1.000 |
 | supersede | 5 | 100.0% | 100.0% | 0.917 |
 | temporal | 9 | 100.0% | 100.0% | 0.789 |
-| usage | 6 | 100.0% | 100.0% | 0.875 |
+| usage | 13 | 100.0% | 92.3% | 0.900 |
 
 Definitions are in `evals/README.md`.
 
@@ -82,6 +82,8 @@ Definitions are in `evals/README.md`.
 | forget-01-fakta-agen-sendiri | forget | pattern | PASS |  |
 | forget-02-fakta-bisnis-tidak-bisa-dihapus-agen | forget | pattern | PASS |  |
 | forget-03-fakta-bisnis-dihapus-oleh-user | forget | pattern | PASS |  |
+| gap-01-kata-tanpa-fakta-disebut | usage | pattern | PASS |  |
+| gap-02-fakta-agen-lain-sama-dengan-tidak-ada | leak-agent | pattern | PASS |  |
 | graph-01-dua-lompatan | graph | pattern | PASS |  |
 | graph-02-derived-check-first | graph | pattern | PASS |  |
 | graph-03-entity-bridge-id | graph | pattern | PASS |  |
@@ -111,6 +113,8 @@ Definitions are in `evals/README.md`.
 | literal-02-camel-case | literal | pattern | PASS |  |
 | literal-03-file-path | literal | pattern | PASS |  |
 | literal-04-quoted-phrase | literal | pattern | PASS |  |
+| miss-01-fakta-disimpan-setelah-pencarian-gagal | usage | pattern | PASS |  |
+| miss-02-found-by-a-second-wording | usage | pattern | PASS |  |
 | multisession-01-ringkasan-3-sesi | multisession | pattern | PASS |  |
 | multisession-02-neighbor-turn | multisession | pattern | PASS |  |
 | noise-01-pertanyaan-di-luar-topik-tanpa-hasil | noise | pattern | PASS |  |

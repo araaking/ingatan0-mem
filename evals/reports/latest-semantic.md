@@ -1,7 +1,7 @@
 # Ingatan eval report
 
-Date: 2026-12-21  
-Result: 101 scenarios: 99 pass, 0 fail, 2 xfail, 0 xpass, 0 skipped  
+Date: 2026-12-22  
+Result: 109 scenarios: 107 pass, 0 fail, 2 xfail, 0 xpass, 0 skipped  
 Embeddings: local (xenova/multilingual-e5-small)  
 Network attempts during the run: 0
 
@@ -9,14 +9,14 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 99.1% (109 checks) | over 80% |
-| hit@1 | 94.5% (109 checks) | higher is better |
-| MRR@10 | 0.856 (109 checks) | higher is better |
-| stale rate | 0.0% (138 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 246 results) | 0 |
-| tokens per brief | mean 84, max 256 (24 briefs) | about 1,000 |
-| tokens per recall | mean 46 (138 recalls) | reported |
-| recall time | p50 8.2 ms, p95 12.3 ms | reported (machine-dependent) |
+| recall@5 | 99.2% (125 checks) | over 80% |
+| hit@1 | 95.2% (125 checks) | higher is better |
+| MRR@10 | 0.870 (125 checks) | higher is better |
+| stale rate | 0.0% (158 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 267 results) | 0 |
+| tokens per brief | mean 85, max 256 (25 briefs) | about 1,000 |
+| tokens per recall | mean 43 (158 recalls) | reported |
+| recall time | p50 8.4 ms, p95 12.4 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
@@ -42,9 +42,10 @@ Network attempts during the run: 0
 | retract | 2 | 100.0% | 100.0% | 1.000 |
 | semantic | 2 | 100.0% | 100.0% | 0.750 |
 | stale | 9 | 100.0% | 100.0% | 1.000 |
+| stale-files | 9 | 100.0% | 100.0% | 1.000 |
 | supersede | 5 | 100.0% | 100.0% | 0.917 |
 | temporal | 9 | 100.0% | 100.0% | 0.789 |
-| usage | 6 | 100.0% | 100.0% | 0.875 |
+| usage | 13 | 100.0% | 100.0% | 0.933 |
 
 Definitions are in `evals/README.md`.
 
@@ -82,6 +83,8 @@ Definitions are in `evals/README.md`.
 | forget-01-fakta-agen-sendiri | forget | pattern | PASS |  |
 | forget-02-fakta-bisnis-tidak-bisa-dihapus-agen | forget | pattern | PASS |  |
 | forget-03-fakta-bisnis-dihapus-oleh-user | forget | pattern | PASS |  |
+| gap-01-kata-tanpa-fakta-disebut | usage | pattern | PASS |  |
+| gap-02-fakta-agen-lain-sama-dengan-tidak-ada | leak-agent | pattern | PASS |  |
 | graph-01-dua-lompatan | graph | pattern | XFAIL | step 6 (recall): query 'pesanan besar minggu ini': expected among the related facts: vendor_cetak; related was vendor_tutup[valid] (+1) |
 | graph-02-derived-check-first | graph | pattern | PASS |  |
 | graph-03-entity-bridge-id | graph | pattern | PASS |  |
@@ -111,6 +114,8 @@ Definitions are in `evals/README.md`.
 | literal-02-camel-case | literal | pattern | PASS |  |
 | literal-03-file-path | literal | pattern | PASS |  |
 | literal-04-quoted-phrase | literal | pattern | PASS |  |
+| miss-01-fakta-disimpan-setelah-pencarian-gagal | usage | pattern | PASS |  |
+| miss-02-found-by-a-second-wording | usage | pattern | PASS |  |
 | multisession-01-ringkasan-3-sesi | multisession | pattern | PASS |  |
 | multisession-02-neighbor-turn | multisession | pattern | PASS |  |
 | noise-01-pertanyaan-di-luar-topik-tanpa-hasil | noise | pattern | PASS |  |
@@ -138,6 +143,10 @@ Definitions are in `evals/README.md`.
 | stale-02-jadwal-review-eksplisit | stale | pattern | PASS |  |
 | stale-03-confirm-valid-lagi | stale | pattern | PASS |  |
 | stale-04-fakta-stabil-tidak-basi | stale | pattern | PASS |  |
+| stale-file-01-nilai-berubah | stale-files | pattern | PASS |  |
+| stale-file-02-perubahan-lain-tidak-menandai | stale-files | pattern | PASS |  |
+| stale-file-03-berkas-dihapus | stale-files | pattern | PASS |  |
+| stale-file-04-fungsi-diganti-nama | stale-files | pattern | PASS |  |
 | supersede-01-harga-lama-tidak-muncul | supersede | pattern | PASS |  |
 | supersede-02-rantai-tiga-versi | supersede | pattern | PASS |  |
 | supersede-03-riwayat-dengan-include-closed | supersede | pattern | PASS |  |
@@ -196,4 +205,5 @@ Reason: Model E5 lokal bawaan memberi pasangan ini kemiripan 0,815, di bawah rec
 | proposal-03-ditolak-tidak-pernah-muncul | tokoku/seo-agent | 20 | 1000 |
 | retract-01-nilai-salah-kembali | tokoku/admin | 59 | 1000 |
 | stale-04-fakta-stabil-tidak-basi | tokoku/asisten | 55 | 1000 |
+| stale-file-01-nilai-berubah | proyekku/asisten | 109 | 1000 |
 | supersede-02-rantai-tiga-versi | tokoku/penulis | 58 | 1000 |

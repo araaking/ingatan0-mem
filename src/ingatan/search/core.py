@@ -1391,8 +1391,7 @@ def recall(
             time_param=time_param,
             superseded_sql=_only_superseded_sql("f") if superseded_in_play else None,
         )
-        # A fact found by meaning may answer the query without sharing a word with it.
-        if gap_words and not (hits and embed.is_enabled(ctx.scope.embeddings))
+        if gap_words
         else []
     )
     return RecallResult(
