@@ -42,6 +42,7 @@ from ingatan.search.embed import (
     unload_local_models,
 )
 from ingatan.search.entities import find_entity_drift_hints, normalize_entity
+from ingatan.search.gaps import MissMemory
 from ingatan.search.router import QueryIntent, classify_query_intent
 
 __all__ = [
@@ -49,6 +50,7 @@ __all__ = [
     "CONFIDENCE_CHECK_FIRST",
     "AssembledRecall",
     "FactHit",
+    "MissMemory",
     "NoteHit",
     "QueryIntent",
     "RecallExplain",

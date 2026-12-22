@@ -178,6 +178,8 @@ class _Run:
             **extra_kwargs,
         )
         msg = getattr(result, "message", "")
+        if "expect_offer" in d:
+            self._check_words(step, "expect_offer", getattr(self.driver, "last_offer", None))
         if d.get("expect_unpinned") and "unpinned" not in msg.lower():
             self.fail(step, f"expected fact to be saved unpinned, got message: {msg!r}")
         if "expect_hint" in d and str(d["expect_hint"]).lower() not in msg.lower():
@@ -380,6 +382,12 @@ class _Run:
             if got < int(d["expect_twins"]):
                 self.fail(step, f"expected >= {d['expect_twins']} twins, got {got}")
 
+    def _check_words(self, step: Step, name: str, got: list[str] | None) -> None:
+        """Compare a list of words the memory reported with what the step expects."""
+        wanted = [str(word) for word in step.data[name]]
+        if got != wanted:
+            self.fail(step, f"{name}: expected {wanted}, got {got}")
+
     def _op_recall(self, step: Step) -> None:
         d = step.data
         actor = self.actor(step)
@@ -485,6 +493,12 @@ class _Run:
                 problems.append(
                     f"STALE: {self.name_of(hit.id)} is past review but has status '{hit.status}'"
                 )
+        for name, got in (
+            ("expect_unmatched", "last_unmatched"),
+            ("expect_offer", "last_offer"),
+        ):
+            if name in d:
+                self._check_words(step, name, getattr(self.driver, got, None))
         for p in problems:
             self.fail(step, f"query {query!r}: {p}")
         shown = self.describe(hits)

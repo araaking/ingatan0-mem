@@ -103,6 +103,7 @@ _FIELDS: dict[str, tuple[set[str], set[str]]] = {
             "expect_not_saved",
             "expect_unpinned",
             "expect_hint",
+            "expect_offer",
         },
     ),
     "supersede": ({"old", "new"}, {"as"}),
@@ -152,6 +153,8 @@ _FIELDS: dict[str, tuple[set[str], set[str]]] = {
             "category",
             "between",
             "max_tokens",
+            "expect_unmatched",
+            "expect_offer",
         },
     ),
     "brief": (
@@ -435,6 +438,8 @@ def _validate_step(
             raise _fail(at, "'valid_from' must be a non-empty date/ISO string")
         if "expect_unpinned" in body and not isinstance(body["expect_unpinned"], bool):
             raise _fail(at, "'expect_unpinned' must be true or false")
+        if "expect_offer" in body:
+            _str_list(at, "expect_offer", body["expect_offer"])
         if "expect_hint" in body and not isinstance(body["expect_hint"], str):
             raise _fail(at, "'expect_hint' must be a string")
         if "expect_not_saved" in body:
@@ -551,6 +556,9 @@ def _validate_recall(at: str, body: dict[str, Any], keys: dict[str, str]) -> Non
             for key in _str_list(at, name, body[name], non_empty=True):
                 if key not in keys:
                     raise _fail(at, f"'{name}' refers to unknown key '{key}'")
+    for name in ("expect_unmatched", "expect_offer"):
+        if name in body:
+            _str_list(at, name, body[name])
     if "expect_top5" in body and len(body["expect_top5"]) > 5:
         raise _fail(at, "'expect_top5' lists more than five keys")
     if "expect_status" in body:
@@ -591,12 +599,14 @@ def _validate_recall(at: str, body: dict[str, Any], keys: dict[str, str]) -> Non
         "expect_first",
         "expect_related",
         "expect_note",
+        "expect_unmatched",
+        "expect_offer",
     }
     if not wanted & set(body):
         raise _fail(
             at,
             "a recall check needs expect_top5, expect_absent, expect_status, expect_none, "
-            "expect_first, expect_related or expect_note",
+            "expect_first, expect_related, expect_note, expect_unmatched or expect_offer",
         )
 
 

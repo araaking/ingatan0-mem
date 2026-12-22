@@ -1,0 +1,60 @@
+{
+  "id": "miss-01-fakta-disimpan-setelah-pencarian-gagal",
+  "title": "Kata dari pencarian gagal ditawarkan saat fakta yang menjawabnya disimpan",
+  "category": "usage",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "recall",
+      "query": "biaya pengiriman toko-a",
+      "expect_none": true,
+      "actor": "asisten"
+    },
+    {
+      "op": "remember",
+      "key": "lain",
+      "text": "Laporan penjualan dibuat tiap Senin.",
+      "keywords": [
+        "laporan"
+      ],
+      "expect_offer": [],
+      "actor": "asisten"
+    },
+    {
+      "op": "remember",
+      "key": "ongkir",
+      "text": "Ongkos kirim toko-a ditanggung pembeli.",
+      "keywords": [
+        "ongkir"
+      ],
+      "expect_offer": [
+        "biaya"
+      ],
+      "actor": "asisten"
+    },
+    {
+      "op": "remember",
+      "key": "ongkir2",
+      "text": "Ongkos kirim toko-a ditanggung pembeli.",
+      "keywords": [
+        "ongkir",
+        "biaya"
+      ],
+      "actor": "asisten"
+    },
+    {
+      "op": "recall",
+      "query": "biaya",
+      "expect_top5": [
+        "ongkir"
+      ],
+      "actor": "asisten"
+    }
+  ]
+}
