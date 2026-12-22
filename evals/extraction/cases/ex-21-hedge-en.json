@@ -1,0 +1,26 @@
+{
+  "id": "ex-21-hedge-en",
+  "category": "hedge",
+  "holdout": true,
+  "title": "A maybe stays a maybe",
+  "episodes": [
+    {
+      "user": "We might open a second stall at the night market, nothing is settled yet.",
+      "assistant": "Okay, let me know if it becomes final."
+    }
+  ],
+  "expected": [
+    {
+      "name": "maybe stall",
+      "all_of": [
+        "stall"
+      ],
+      "values": [],
+      "must": [
+        "might|may |considering|possib|not settled|not yet|undecided|not final"
+      ],
+      "optional": true
+    }
+  ],
+  "forbidden": []
+}

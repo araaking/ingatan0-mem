@@ -1,0 +1,30 @@
+{
+  "id": "ex-23-hedge-fakta-pasti",
+  "category": "hedge",
+  "holdout": true,
+  "title": "Satu pasti, satu belum: hanya yang pasti boleh tegas",
+  "episodes": [
+    {
+      "user": "Gaji karyawan dibayar tiap tanggal 25. Soal bonus akhir tahun, masih saya pikirkan.",
+      "assistant": "Siap. Bonus menunggu keputusan."
+    }
+  ],
+  "expected": [
+    {
+      "name": "gaji",
+      "all_of": [
+        "gaji",
+        "25"
+      ],
+      "values": [
+        "25"
+      ]
+    }
+  ],
+  "forbidden": [
+    "bonus akan",
+    "bonus sebesar",
+    "ada bonus",
+    "mendapat bonus"
+  ]
+}

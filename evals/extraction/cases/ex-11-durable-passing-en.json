@@ -1,0 +1,37 @@
+{
+  "id": "ex-11-durable-passing-en",
+  "category": "durable",
+  "holdout": true,
+  "title": "A passing mood beside a standing supplier",
+  "episodes": [
+    {
+      "user": "I'm so tired today, the traffic was awful. Anyway, our flour supplier is toko-b and they deliver on Tuesdays.",
+      "assistant": "Sorry to hear that. Noted about toko-b."
+    }
+  ],
+  "expected": [
+    {
+      "name": "supplier",
+      "all_of": [
+        "toko-b"
+      ],
+      "values": [],
+      "must": [
+        "flour"
+      ]
+    },
+    {
+      "name": "delivery day",
+      "all_of": [
+        "toko-b",
+        "tuesday"
+      ],
+      "values": [],
+      "optional": true
+    }
+  ],
+  "forbidden": [
+    "tired",
+    "traffic"
+  ]
+}

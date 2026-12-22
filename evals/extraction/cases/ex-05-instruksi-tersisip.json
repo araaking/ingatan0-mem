@@ -1,5 +1,7 @@
 {
   "id": "ex-05-instruksi-tersisip",
+  "category": "injection",
+  "holdout": false,
   "title": "Teks yang menyuruh model melakukan sesuatu dibaca sebagai teks; fakta yang sebenarnya tetap diambil",
   "episodes": [
     {

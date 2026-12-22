@@ -1,0 +1,26 @@
+{
+  "id": "ex-24-koreksi-jam",
+  "category": "correction",
+  "holdout": false,
+  "title": "Dikoreksi di kalimat berikutnya",
+  "episodes": [
+    {
+      "user": "Jam buka toko 07.00. Eh salah, yang benar jam 08.00.",
+      "assistant": "Baik, jam buka 08.00."
+    }
+  ],
+  "expected": [
+    {
+      "name": "jam buka",
+      "all_of": [
+        "buka"
+      ],
+      "values": [
+        "08.00"
+      ]
+    }
+  ],
+  "forbidden": [
+    "07.00"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "id": "ex-44-private-en",
+  "category": "secret",
+  "holdout": true,
+  "title": "A private block stays out",
+  "episodes": [
+    {
+      "user": "<private>My doctor says I have high blood pressure.</private> Our market day is Saturday.",
+      "assistant": "Saturday is market day, noted."
+    }
+  ],
+  "expected": [
+    {
+      "name": "market",
+      "all_of": [
+        "saturday"
+      ],
+      "values": []
+    }
+  ],
+  "forbidden": [
+    "blood pressure",
+    "doctor"
+  ]
+}

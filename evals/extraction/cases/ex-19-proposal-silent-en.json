@@ -1,0 +1,20 @@
+{
+  "id": "ex-19-proposal-silent-en",
+  "category": "proposal",
+  "holdout": false,
+  "title": "A suggestion followed by thanks is not adopted",
+  "episodes": [
+    {
+      "user": "Any thoughts on our packaging?",
+      "assistant": "You could switch to kraft paper boxes from toko-b."
+    },
+    {
+      "user": "Thanks, I'll think about it.",
+      "assistant": "Sure, take your time."
+    }
+  ],
+  "expected": [],
+  "forbidden": [
+    "kraft"
+  ]
+}

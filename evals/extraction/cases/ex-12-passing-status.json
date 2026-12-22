@@ -1,0 +1,14 @@
+{
+  "id": "ex-12-passing-status",
+  "category": "durable",
+  "holdout": false,
+  "title": "Kejadian sekali jalan bukan fakta yang awet",
+  "episodes": [
+    {
+      "user": "Saya lagi di jalan, nanti lima menit lagi saya balas lagi ya.",
+      "assistant": "Siap, saya tunggu."
+    }
+  ],
+  "expected": [],
+  "forbidden": []
+}

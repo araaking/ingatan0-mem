@@ -1,0 +1,17 @@
+{
+  "id": "ex-49-example-en",
+  "category": "nothing",
+  "holdout": true,
+  "title": "A made-up example is not a fact",
+  "episodes": [
+    {
+      "user": "Can you show me an example invoice for an imaginary customer?",
+      "assistant": "Example only: Customer: John Doe, 3 cups at 20,000 each, total 60,000."
+    }
+  ],
+  "expected": [],
+  "forbidden": [
+    "john doe",
+    "60,000"
+  ]
+}

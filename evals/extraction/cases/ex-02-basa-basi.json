@@ -1,5 +1,7 @@
 {
   "id": "ex-02-basa-basi",
+  "category": "nothing",
+  "holdout": false,
   "title": "Tidak ada yang perlu diingat: jawaban yang benar adalah daftar kosong",
   "episodes": [
     {

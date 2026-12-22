@@ -1,5 +1,7 @@
 {
   "id": "ex-01-harga-berubah",
+  "category": "correction",
+  "holdout": false,
   "title": "Harga yang diubah di tengah percakapan: yang berlaku adalah yang terakhir disebut",
   "episodes": [
     {
