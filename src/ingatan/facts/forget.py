@@ -19,9 +19,17 @@ import json
 import sqlite3
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from ingatan import audit, timeutil
-from ingatan.db import fact_text_key, normalize_fact_text, scrub, transaction
+from ingatan.db import (
+    fact_text_key,
+    normalize_fact_text,
+    scrub,
+    sweep_leftovers,
+    transaction,
+    transaction_group,
+)
 from ingatan.errors import IngatanError, NotFoundError, ScopeError
 from ingatan.facts._util import mark_derived_sources_changed, now_iso
 from ingatan.scope import Context, find_fact
@@ -79,11 +87,20 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
     twin_agent = None if by_user else ctx.scope.agent
     dirty: list[sqlite3.Connection] = []
     visible_derived: list[str] = []
-    # One atomic unit over both files, business first (the repo's lock order): a lock
-    # timeout anywhere rolls everything back, so the fact is never left alive without its
-    # edges, pairs or episode while its proposals are already closed. The purge below must
-    # run after the commit: the WAL checkpoint cannot run inside a transaction.
-    with transaction(ctx.business), transaction(ctx.glob):
+    rules_files = (
+        list(ctx.scope.home.glob("*.AGENTS.md"))
+        if row["tier"] == "global"
+        else [ctx.scope.home / f"{ctx.scope.business}.AGENTS.md"]
+    )
+    rules_files.append(ctx.scope.home / "AGENTS.md")
+    # Before the delete, so a process that dies in it leaves no rendered copy behind, and
+    # again after it, in case one was rendered in between.
+    _remove(rules_files)
+    # One unit over both files, business first (the repo's lock order): a lock timeout
+    # anywhere rolls everything back. The file that holds the fact commits last, so a
+    # process that dies between the two commits leaves a fact that can be forgotten again.
+    # The purge below must run after the commit: a checkpoint cannot run in a transaction.
+    with transaction_group((ctx.business, ctx.glob), last=conn):
         for other in ctx.connections():
             if other is not conn and _scrub_proposals(other, fact_id, normalized, twin_agent):
                 dirty.append(other)
@@ -114,24 +131,25 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
             before=None,
             after=None,
         )
+        for target in (ctx.business, conn, *dirty):
+            scrub.mark(target)
     remaining = _same_text_facts(ctx, text, fact_id)
     if conn not in dirty:
         dirty.append(conn)
     # The business file was always touched above (conflicts/edges), so purge it too.
     if ctx.business not in dirty:
         dirty.append(ctx.business)
-    rules_files = (
-        list(ctx.scope.home.glob("*.AGENTS.md"))
-        if row["tier"] == "global"
-        else [ctx.scope.home / f"{ctx.scope.business}.AGENTS.md"]
-    )
-    rules_files.append(ctx.scope.home / "AGENTS.md")
-    for rules_file in rules_files:
-        with contextlib.suppress(OSError):
-            rules_file.unlink()
+    _remove(rules_files)
+    sweep_leftovers(ctx.scope.home)  # copies a killed process left, with the text in them
     # Last: a busy file must not stop the rendered copies above from being removed.
     _purge_all(dirty)
     return ForgetResult(same_text_facts=remaining, derived_facts=tuple(visible_derived))
+
+
+def _remove(paths: list[Path]) -> None:
+    for path in paths:
+        with contextlib.suppress(OSError):
+            path.unlink()
 
 
 def _same_text_facts(ctx: Context, text: str, fact_id: str) -> tuple[str, ...]:
