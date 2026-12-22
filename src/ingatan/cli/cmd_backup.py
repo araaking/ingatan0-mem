@@ -333,6 +333,7 @@ def repair(
     Exit code 0: healthy, or repaired (or repairable) completely. 3: repaired (or
     repairable) with rows lost, or with a loss that cannot be counted. 1: not repaired.
     """
+    from ingatan import db
     from ingatan.db import health, lock, salvage
 
     home = data_home()
@@ -345,7 +346,8 @@ def repair(
         raise NotFoundError(f"No database to repair in {home}.")
     paths = [home / name for name in names]
     with lock.exclusive(home, paths):
-        work = Path(tempfile.mkdtemp(prefix=".repair-", dir=home))
+        db.sweep_leftovers(home)  # work folders of a repair that was killed
+        work = Path(tempfile.mkdtemp(prefix=f".repair-{os.getpid()}-", dir=home))
         try:
             plans = [salvage.plan(path, work / path.stem) for path in paths]
             for item in plans:

@@ -34,7 +34,7 @@ import sqlite3
 from typing import Any
 
 from ingatan import audit, timeutil
-from ingatan.db import transaction
+from ingatan.db import transaction_group
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.scope import Context
 
@@ -67,7 +67,9 @@ def undo_entry(ctx: Context, log_id: int) -> int:
     after: dict[str, Any] = change.get("after") or {}
 
     # Conflict pairs live in the business file, even for a global fact.
-    with transaction(ctx.business), transaction(conn):
+    # The file of the entry commits last: it gets the `undo` entry, so a process that dies
+    # between the two commits can run the same undo again.
+    with transaction_group((ctx.business, conn), last=conn):
         already = _undone_by(ctx, log_id)
         if already is not None:
             raise ValidationError(f"Log entry {log_id} was already undone by entry {already}.")
