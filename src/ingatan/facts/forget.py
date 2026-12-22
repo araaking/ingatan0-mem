@@ -146,7 +146,8 @@ def _same_text_facts(ctx: Context, text: str, fact_id: str) -> tuple[str, ...]:
     found: list[str] = []
     for conn in ctx.connections():
         rows = conn.execute(
-            f"SELECT id FROM facts WHERE text_key = :key AND id != :fact AND {is_valid_sql()} "
+            "SELECT id FROM facts INDEXED BY facts_text_key "
+            f"WHERE text_key = :key AND id != :fact AND {is_valid_sql()} "
             f"AND {ctx.visible_sql(conn)} ORDER BY seq",
             {"key": key, "fact": fact_id, "now": now, **ctx.params},
         ).fetchall()

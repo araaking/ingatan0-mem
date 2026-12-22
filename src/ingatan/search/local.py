@@ -17,23 +17,23 @@ import contextlib
 import ctypes
 import gc
 import hashlib
-import http.client
 import importlib.util
 import math
 import os
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ingatan.errors import IngatanError
 from ingatan.scope import data_home, is_loopback_host
+
+if TYPE_CHECKING:
+    import urllib.request
 
 __all__ = [
     "DEFAULT_ENDPOINT",
@@ -238,21 +238,28 @@ def _check_download_url(url: str) -> None:
     raise IngatanError(f"Refusing to download from {url!r}: use https, except http to loopback.")
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Re-validate every redirect target with `_check_download_url` before following it."""
+def _redirect_opener() -> urllib.request.OpenerDirector:
+    """An opener that follows a redirect only to an address a download may use."""
+    import urllib.parse
+    import urllib.request
 
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        resolved = urllib.parse.urljoin(req.full_url, newurl)
-        _check_download_url(resolved)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        """Re-validate every redirect target with `_check_download_url` before following it."""
+
+        def redirect_request(
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+            newurl: str,
+        ) -> urllib.request.Request | None:
+            resolved = urllib.parse.urljoin(req.full_url, newurl)
+            _check_download_url(resolved)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return urllib.request.build_opener(_SafeRedirectHandler())
 
 
 def _download(
@@ -266,7 +273,11 @@ def _download(
     part = target.with_name(target.name + ".part")
     digest = hashlib.sha256()
     received = 0
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    import http.client
+    import urllib.error
+    import urllib.request
+
+    opener = _redirect_opener()
     try:
         # A malformed address raises ValueError or http.client.InvalidURL, a connection cut
         # short raises IncompleteRead: all of them end as one clean message, with no

@@ -38,7 +38,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ingatan import episodes, search, timeutil
+from ingatan import episodes, timeutil
 from ingatan.episodes.directives import detect_directive
 from ingatan.errors import ConfigError, SchemaError
 from ingatan.integrations._deadline import hook_deadline, resolve_deadline_ms
@@ -64,7 +64,6 @@ from ingatan.scope import (
     resolve_scope,
     validate_agent,
 )
-from ingatan.search.assemble import brief_fact_ids
 
 if TYPE_CHECKING:
     from ingatan.facts import RememberResult
@@ -265,6 +264,8 @@ def _inject_recall_for_prompt(scope: Scope, session_id: str, prompt: str) -> str
         return None
     from dataclasses import replace as _replace
 
+    from ingatan import search
+
     word_scope = _replace(scope, embeddings=EmbeddingConfig(provider="none"))
     served = set(_load_served(scope, session_id))
     ctx = open_context(word_scope, borrowed=True)
@@ -444,6 +445,8 @@ def _session_start(
     session_id = norm.session_id
     if session_id and text:
         with contextlib.suppress(Exception):
+            from ingatan.search.assemble import brief_fact_ids
+
             _save_served(scope, session_id, brief_fact_ids(text))
     return format_hook_output(harness, "session-start", wrapped)
 

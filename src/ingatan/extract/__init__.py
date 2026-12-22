@@ -162,7 +162,8 @@ def _is_stored(ctx: Context, key: str) -> bool:
     params = {"key": key, "now": timeutil.iso(timeutil.now()), **ctx.params}
     for conn in ctx.connections():
         row = conn.execute(
-            f"SELECT 1 FROM facts WHERE text_key = :key AND {is_valid_sql()} "
+            "SELECT 1 FROM facts INDEXED BY facts_text_key "
+            f"WHERE text_key = :key AND {is_valid_sql()} "
             f"AND {ctx.visible_sql(conn)} LIMIT 1",
             params,
         ).fetchone()

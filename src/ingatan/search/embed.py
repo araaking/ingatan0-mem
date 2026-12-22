@@ -23,20 +23,20 @@ from __future__ import annotations
 import array
 import dataclasses
 import hashlib
-import http.client
 import json
 import math
 import os
 import sqlite3
 import struct
 import threading
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
+
+if TYPE_CHECKING:
+    import urllib.request
 
 from ingatan import timeutil
 from ingatan.db import transaction
@@ -867,6 +867,10 @@ def _http_post_json(
     *,
     max_response_bytes: int = _MAX_REMOTE_RESPONSE_BYTES,
 ) -> dict[str, Any]:
+    import http.client
+    import urllib.error
+    import urllib.request
+
     _validate_remote_url(url)
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -1145,17 +1149,22 @@ def _embed_raw(cfg: EmbeddingConfig, text: str, *, is_query: bool) -> list[float
 
 
 _DEFAULT_EMBED_RAW = _embed_raw
+
+
 # What a provider can raise at run time. `IngatanError` covers an unknown local model name.
-_EMBED_ERRORS = (
-    ImportError,
-    OSError,
-    ValueError,
-    RedirectRefused,
-    urllib.error.URLError,
-    http.client.HTTPException,
-    RuntimeError,
-    IngatanError,
-)
+def _embed_errors() -> tuple[type[BaseException], ...]:
+    # `URLError` is an `OSError`; `http.client` is only loaded once something went wrong.
+    import http.client
+
+    return (
+        ImportError,
+        OSError,
+        ValueError,
+        RedirectRefused,
+        http.client.HTTPException,
+        RuntimeError,
+        IngatanError,
+    )
 
 
 def embed_text(cfg: EmbeddingConfig, text: str, *, is_query: bool = False) -> list[float] | None:
@@ -1182,7 +1191,7 @@ def embed_text(cfg: EmbeddingConfig, text: str, *, is_query: bool = False) -> li
             vec = _embed_raw_prepared(cfg, cache_text, is_query=is_query)
         else:
             vec = _embed_raw(cfg, text, is_query=is_query)
-    except _EMBED_ERRORS as exc:
+    except _embed_errors() as exc:
         _set_last_error(f"{type(exc).__name__}: {exc}")
         return None
     if not vec:
@@ -1256,7 +1265,7 @@ def embed_batch(
                 vecs = _embed_local_batch(
                     cfg, model_name, [t for _, t in wanted], is_query=is_query
                 )
-            except _EMBED_ERRORS as exc:
+            except _embed_errors() as exc:
                 _set_last_error(f"{type(exc).__name__}: {exc}")
                 return out
             _set_last_error("")
@@ -1287,7 +1296,7 @@ def embed_batch(
                     batch_vecs = _embed_gemini_batch(
                         cfg, model_name, batch_texts, is_query=is_query
                     )
-            except _EMBED_ERRORS:
+            except _embed_errors():
                 batch_vecs = None
             if batch_vecs is not None and len(batch_vecs) == len(wanted):
                 _set_last_error("")
