@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from ingatan import audit, timeutil
-from ingatan.db import transaction
-from ingatan.errors import IngatanError, NotFoundError
+from ingatan.db import scrub, transaction
+from ingatan.errors import NotFoundError
 from ingatan.ingest.chunking import NoteChunk, chunk_section
 from ingatan.ingest.markdown import extract_wikilinks, split_sections
 from ingatan.redact import redact
@@ -100,7 +100,6 @@ MAX_INGEST_BYTES = 10 * 1024 * 1024
 MAX_INGEST_FILES = 1_000
 
 _NOTE_ID = re.compile(r"n_([1-9][0-9]{0,18})")
-_CHECKPOINT_TRIES = 5
 _TOO_LARGE = "too large (over 10 MiB, skipped)"
 
 
@@ -632,15 +631,6 @@ def _purge(conn: sqlite3.Connection) -> None:
     notes use `secure-delete`; `optimize` rewrites their segments and the checkpoint copies
     the zeroed pages into the file and empties the write-ahead log.
     """
-    for table in ("notes_fts", "notes_tri"):
-        conn.execute(f"INSERT INTO {table} ({table}) VALUES ('optimize')")
-    for attempt in range(_CHECKPOINT_TRIES):
-        busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
-        if not busy:
-            return
-        time.sleep(0.2 * (attempt + 1))
-    raise IngatanError(
-        "The note was deleted, but another process kept the database busy, so the old "
-        "bytes may still be in its write-ahead log until that process finishes. Close the "
-        "other Ingatan processes and forget another note or fact, or restart."
-    )
+    deadline = time.monotonic() + scrub.BUDGET_SECONDS
+    if not scrub.scrub(conn, ("notes_fts", "notes_tri"), deadline=deadline):
+        raise scrub.pending_error("The note")

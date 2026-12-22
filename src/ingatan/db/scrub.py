@@ -1,0 +1,85 @@
+"""Finish erasing deleted bytes: optimise the full-text indexes and empty the WAL.
+
+The WAL can only be truncated while nobody reads an older snapshot. The wait for that is
+short; a scrub that does not get through leaves `.<name>.db.scrub` beside the database and
+is completed by the next delete, or the next time the file is opened by a server or command.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import sqlite3
+import time
+from collections.abc import Sequence
+from pathlib import Path
+
+from ingatan.errors import ScrubPendingError
+
+__all__ = ["BUDGET_SECONDS", "complete_pending", "pending_error", "scrub"]
+
+BUDGET_SECONDS = 4.0
+_ALL_TABLES = ("facts_fts", "facts_tri", "notes_fts", "notes_tri")
+_BUSY_MS = 100
+
+
+def _marker(conn: sqlite3.Connection) -> Path | None:
+    file = str(conn.execute("PRAGMA database_list").fetchone()[2] or "")
+    if not file:
+        return None
+    path = Path(file)
+    return path.with_name(f".{path.name}.scrub")
+
+
+def scrub(conn: sqlite3.Connection, tables: Sequence[str], *, deadline: float) -> bool:
+    """Optimise `tables` and truncate the WAL, retrying until `deadline` (`time.monotonic`).
+
+    True only when the WAL is empty, so nothing deleted before the call is left in it.
+    """
+    marker = _marker(conn)
+    if marker is not None:
+        if marker.exists():
+            tables = _ALL_TABLES  # an earlier scrub may have been for other tables
+        with contextlib.suppress(OSError):
+            marker.touch(mode=0o600)
+    previous = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+    conn.execute(f"PRAGMA busy_timeout = {_BUSY_MS}")
+    optimised = False
+    delay = 0.05
+    try:
+        while True:
+            try:
+                if not optimised:
+                    for table in tables:
+                        conn.execute(f"INSERT INTO {table} ({table}) VALUES ('optimize')")
+                    optimised = True
+                if not conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    if marker is not None:
+                        marker.unlink(missing_ok=True)
+                    return True
+            except sqlite3.OperationalError as exc:
+                text = str(exc).lower()
+                if "locked" not in text and "busy" not in text:
+                    raise
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(delay)
+            delay = min(delay * 2, 0.25)
+    finally:
+        conn.execute(f"PRAGMA busy_timeout = {previous}")
+
+
+def complete_pending(conn: sqlite3.Connection, *, wait: float = 0.5) -> bool:
+    """Finish a scrub an earlier delete left behind. True when none is left."""
+    marker = _marker(conn)
+    if marker is None or not marker.exists():
+        return True
+    return scrub(conn, _ALL_TABLES, deadline=time.monotonic() + wait)
+
+
+def pending_error(what: str) -> ScrubPendingError:
+    return ScrubPendingError(
+        f"{what} was deleted, but another process kept the database busy (it is still "
+        "reading it), so the scrub is pending: the old bytes may still be in the write-ahead "
+        "log. It is completed by the next forget, by the next server start or `ingatan` "
+        "command (`ingatan gc`), once that process has finished."
+    )

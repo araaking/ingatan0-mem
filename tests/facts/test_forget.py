@@ -314,7 +314,7 @@ def test_a_busy_file_does_not_keep_the_other_files_from_being_purged(
     assert fact_id is not None
     purged: list[object] = []
 
-    def purge(conn: object) -> None:
+    def purge(conn: object, deadline: float | None = None) -> None:
         purged.append(conn)
         if conn is ctx.glob:
             raise IngatanError("busy")

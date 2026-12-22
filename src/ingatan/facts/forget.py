@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass
 
 from ingatan import audit, timeutil
-from ingatan.db import fact_text_key, normalize_fact_text, transaction
+from ingatan.db import fact_text_key, normalize_fact_text, scrub, transaction
 from ingatan.errors import IngatanError, NotFoundError, ScopeError
 from ingatan.facts._util import mark_derived_sources_changed, now_iso
 from ingatan.scope import Context, find_fact
@@ -29,8 +29,6 @@ from ingatan.search import is_valid_sql
 from ingatan.search._fence import DELETE_FENCE, conn_fence_key
 
 __all__ = ["ForgetResult", "forget", "purge_freed_bytes"]
-
-_CHECKPOINT_TRIES = 5
 
 
 @dataclass(frozen=True)
@@ -122,7 +120,6 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
     # The business file was always touched above (conflicts/edges), so purge it too.
     if ctx.business not in dirty:
         dirty.append(ctx.business)
-    _purge_all(dirty)
     rules_files = (
         list(ctx.scope.home.glob("*.AGENTS.md"))
         if row["tier"] == "global"
@@ -132,6 +129,8 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
     for rules_file in rules_files:
         with contextlib.suppress(OSError):
             rules_file.unlink()
+    # Last: a busy file must not stop the rendered copies above from being removed.
+    _purge_all(dirty)
     return ForgetResult(same_text_facts=remaining, derived_facts=tuple(visible_derived))
 
 
@@ -163,9 +162,10 @@ def _purge_all(targets: list[sqlite3.Connection]) -> None:
     error is raised once all of them were tried.
     """
     failure: IngatanError | None = None
+    deadline = time.monotonic() + scrub.BUDGET_SECONDS  # one wait for all files together
     for target in targets:
         try:
-            _purge(target)
+            _purge(target, deadline)
         except IngatanError as exc:
             failure = failure or exc
     if failure is not None:
@@ -344,25 +344,20 @@ def _scrub_proposals(
     return touched
 
 
-def _purge(conn: sqlite3.Connection) -> None:
-    purge_freed_bytes(conn)
+def _purge(conn: sqlite3.Connection, deadline: float | None = None) -> None:
+    purge_freed_bytes(conn, deadline=deadline)
 
 
-def purge_freed_bytes(conn: sqlite3.Connection, what: str = "The fact") -> None:
+def purge_freed_bytes(
+    conn: sqlite3.Connection, what: str = "The fact", *, deadline: float | None = None
+) -> None:
     """Make deleted bytes unrecoverable in the database file and the WAL file.
 
     Called after the transaction that deleted or overwrote the content has committed.
-    `what` names the deleted thing in the error raised when the WAL cannot be emptied.
+    `what` names the deleted thing in the `ScrubPendingError` raised when the WAL cannot be
+    emptied within a few seconds; the scrub is then completed later.
     """
-    for table in ("facts_fts", "facts_tri"):
-        conn.execute(f"INSERT INTO {table} ({table}) VALUES ('optimize')")
-    for attempt in range(_CHECKPOINT_TRIES):
-        busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
-        if not busy:
-            return
-        time.sleep(0.2 * (attempt + 1))
-    raise IngatanError(
-        f"{what} was deleted, but another process kept the database busy, so the old "
-        "bytes may still be in its write-ahead log until that process finishes. "
-        "Close the other Ingatan processes and run a forget of any other fact, or restart."
-    )
+    if deadline is None:
+        deadline = time.monotonic() + scrub.BUDGET_SECONDS
+    if not scrub.scrub(conn, ("facts_fts", "facts_tri"), deadline=deadline):
+        raise scrub.pending_error(what)
