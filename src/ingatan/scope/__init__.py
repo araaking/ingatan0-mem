@@ -21,6 +21,7 @@ from typing import Any
 
 from ingatan import db, timeutil
 from ingatan.errors import ConfigError, IngatanError, ValidationError
+from ingatan.filerefs import project_root
 from ingatan.scope._net import (
     Deadline,
     RedirectRefused,
@@ -248,6 +249,8 @@ class Scope:
     lexical_prf: bool = False
     touch_throttle_seconds: float = 0.0
     actr_alpha: float = 0.0
+    # The folder of the project this session works in; "" when unknown (HTTP, no marker).
+    project_dir: str = ""
 
 
 def _warn(message: str) -> None:
@@ -1699,6 +1702,7 @@ def resolve_scope(
     )
 
     return Scope(
+        project_dir=project_root(start if start is not None else Path.cwd()),
         business=valid_business,
         agent=valid_agent,
         home=home,
