@@ -55,7 +55,20 @@ def inspect_status(home_dir: Path | None = None) -> AntigravityStatus:
         )
 
     plugin_installed = (plugin_root / "plugin.json").is_file()
-    hooks_installed = (plugin_root / "hooks.json").is_file()
+    hooks_path = plugin_root / "hooks.json"
+    hooks_installed = hooks_path.is_file()
+    if hooks_installed:
+        hooks_text = hooks_path.read_text(encoding="utf-8", errors="replace")
+        missing = [
+            e
+            for e in ("SessionStart", "PreInvocation", "PostToolUse", "Stop")
+            if f'"{e}"' not in hooks_text
+        ]
+        if missing:
+            warnings.append(
+                f"{hooks_path} has no Ingatan hook for {', '.join(missing)}; "
+                "add it with `ingatan setup --client antigravity`."
+            )
     shared_skill = (user_home / SHARED_SKILL_REL).is_file()
     gemini_md_path = user_home / ".gemini" / "GEMINI.md"
     gemini_md_ok = False

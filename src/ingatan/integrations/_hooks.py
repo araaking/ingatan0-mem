@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -46,6 +47,20 @@ class NormalizedHookPayload:
     tool_command: str = ""
     tool_exit_code: int | None = None
     tool_error: str = ""
+    # The whole error or output of a failed call (`tool_error` is only its start).
+    tool_failure_text: str = ""
+    is_interrupt: bool = False
+    agent_type: str = ""
+
+
+# Claude Code's `PostToolUseFailure.error` opens with `Exit code N`; Antigravity's `result`
+# with `Command exited with code N`.
+_EXIT_LINE = re.compile(r"\A\s*(?:command )?(?:exit(?:ed with)? code):? (-?\d+)\.?", re.IGNORECASE)
+
+
+def _exit_line(text: str) -> int | None:
+    match = _EXIT_LINE.match(text)
+    return int(match.group(1)) if match else None
 
 
 def _first_str(payload: Mapping[str, Any], keys: tuple[str, ...]) -> str:
@@ -83,6 +98,51 @@ def _optional_bool(payload: Mapping[str, Any], keys: tuple[str, ...]) -> bool:
     return False
 
 
+def _tool_outcome(payload: Mapping[str, Any], harness: str) -> tuple[int | None, str]:
+    """`(exit code, error text)` of a finished tool call. The code is None when the payload
+    does not say how the call ended."""
+    interrupted = ("is_error", "isError", "interrupted", "is_interrupt")
+    raw_resp = payload.get("tool_response")
+    if raw_resp is None:
+        raw_resp = payload.get("toolResponse")
+    code = _optional_int(payload, ("exit_code", "exitCode"))
+    if raw_resp is None:
+        error = _first_str(payload, ("error",))
+        result = _first_str(payload, ("result",))
+        if code is None:
+            code = _exit_line(error or result)
+        if error:
+            return (1 if code is None else code), error
+        if code is None and _optional_bool(payload, interrupted):
+            code = 1
+        return code, result if code else ""
+    if isinstance(raw_resp, Mapping):
+        resp: Mapping[str, Any] = raw_resp  # pyright: ignore[reportUnknownVariableType]
+        code = _optional_int(resp, ("exit_code", "exitCode"))
+        if code is None:
+            # Text on stderr alone is not a failure: progress and warnings go there too.
+            failed = _optional_bool(resp, interrupted) or resp.get("success") is False
+            if failed or _first_str(resp, ("error",)):
+                code = 1
+            elif harness != "codex" or "success" in resp or "isError" in resp:
+                code = 0
+        if code == 0:
+            return code, ""
+        text = _first_str(resp, ("stderr", "error")) or _first_str(resp, ("stdout", "output"))
+        return code, text
+    if isinstance(raw_resp, str):
+        if _optional_bool(payload, interrupted) or raw_resp.lstrip().casefold().startswith(
+            ("error", "exit code")
+        ):
+            return (_exit_line(raw_resp) or 1), raw_resp
+        if code is None and harness != "codex":
+            code = 0
+        return code, raw_resp if code else ""
+    if code is None and _optional_bool(payload, interrupted):
+        code = 1
+    return code, ""
+
+
 def normalize_hook_payload(
     payload: Mapping[str, Any], harness: str = "claude-code"
 ) -> NormalizedHookPayload:
@@ -92,48 +152,18 @@ def normalize_hook_payload(
     raw_input = payload.get("tool_input")
     if not isinstance(raw_input, Mapping):
         raw_input = payload.get("toolInput")
+    call = payload.get("toolCall")  # Antigravity: {"name": ..., "args": {"CommandLine": ...}}
+    if isinstance(call, Mapping):
+        call_map: Mapping[str, Any] = call  # pyright: ignore[reportUnknownVariableType]
+        tool_name = tool_name or _first_str(call_map, ("name",)).strip()
+        raw_input = call_map.get("args") if raw_input is None else raw_input
     tool_command = (
-        _first_str(raw_input, ("command",)).strip()  # pyright: ignore[reportUnknownArgumentType]
+        _first_str(raw_input, ("command", "CommandLine")).strip()  # pyright: ignore[reportUnknownArgumentType]
         if isinstance(raw_input, Mapping)
         else ""
     )
-    raw_resp = payload.get("tool_response")
-    if raw_resp is None:
-        raw_resp = payload.get("toolResponse")
-    tool_exit_code: int | None = None
-    tool_error = ""
-    if isinstance(raw_resp, Mapping):
-        resp_map: Mapping[str, Any] = raw_resp  # pyright: ignore[reportUnknownVariableType]
-        tool_exit_code = _optional_int(resp_map, ("exit_code", "exitCode"))
-        if tool_exit_code is None:
-            if _optional_bool(resp_map, ("is_error", "isError", "interrupted")) or _first_str(
-                resp_map, ("stderr", "error")
-            ):
-                tool_exit_code = 1
-            else:
-                tool_exit_code = 0
-        err_src = _first_str(resp_map, ("stderr", "error"))
-        if not err_src and tool_exit_code != 0:
-            err_src = _first_str(resp_map, ("stdout",))
-        tool_error = err_src.strip()[:256]
-    elif isinstance(raw_resp, str):
-        if _optional_bool(payload, ("is_error", "isError", "interrupted")) or (
-            raw_resp.lstrip().casefold().startswith(("error", "exit code"))
-        ):
-            tool_exit_code = 1
-            tool_error = raw_resp.strip()[:256]
-        else:
-            tool_exit_code = _optional_int(payload, ("exit_code", "exitCode"))
-            if tool_exit_code is None:
-                tool_exit_code = 0
-            elif tool_exit_code != 0:
-                tool_error = raw_resp.strip()[:256]
-    else:
-        tool_exit_code = _optional_int(payload, ("exit_code", "exitCode"))
-        if tool_exit_code is None and _optional_bool(
-            payload, ("is_error", "isError", "interrupted")
-        ):
-            tool_exit_code = 1
+    tool_exit_code, failure_text = _tool_outcome(payload, normalized_harness)
+    tool_error = failure_text.strip()[:256]
     return NormalizedHookPayload(
         harness=normalized_harness,
         session_id=_first_str(
@@ -155,6 +185,9 @@ def normalize_hook_payload(
         tool_command=tool_command,
         tool_exit_code=tool_exit_code,
         tool_error=tool_error,
+        tool_failure_text=failure_text,
+        is_interrupt=_optional_bool(payload, ("is_interrupt", "isInterrupt")),
+        agent_type=_first_str(payload, ("agent_type", "agentType")).strip(),
     )
 
 
@@ -183,6 +216,8 @@ def format_hook_output(harness: str, event: str, text: str | None) -> str | None
         "session-start": "SessionStart",
         "user-prompt": "UserPromptSubmit",
         "post-tool-use": "PostToolUse",
+        "post-tool-use-failure": "PostToolUseFailure",
+        "subagent-start": "SubagentStart",
         "pre-compact": "PreCompact",
     }
     hook_event_name = event_names.get(event, "UserPromptSubmit")

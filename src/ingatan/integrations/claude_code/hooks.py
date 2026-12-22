@@ -9,8 +9,15 @@ Events:
   default) is saved as a business fact through `facts.remember` (category `rule` for a
   rule-style one; a proposal when `require_approval` is on or when it is a tentative bare
   "always ..." / "selalu ..."), and the agent is told the id and how to undo or approve it.
+- `post-tool-use`, `post-tool-use-failure`: keep a receipt of a verification command or a
+  failed one (`[hooks] tool_receipts`); after repeated failures of one command, recall what
+  is stored about it (`[hooks] failure_recall`).
+- `subagent-start`: pinned facts, rules and procedures for a new subagent
+  (`[hooks] subagent_brief`).
+- `pre-compact`: save the turn in progress.
 - `stop`: pair the stored prompt with the final reply and call `episodes.capture` (FR-44).
-  Only those two texts are ever stored: no tool input or output, no file contents.
+  Only those two texts are stored (tool receipts aside): no other tool input or output,
+  no file contents.
 
 Rules (NFR-14): `run` always returns 0 (never 2, which would block), never prints a
 traceback, prints nothing but the intended output, and logs failures to
@@ -23,6 +30,7 @@ it holds up the end of every turn: keep it short and silent on stdout.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -84,6 +92,30 @@ SERVED_SUFFIX = ".served"
 # will not come (it was interrupted); one younger may only have a slow Stop.
 ORPHAN_GRACE_SECONDS = 600
 CLAIMED_MAX_AGE_SECONDS = 3600
+FAILURES_SUFFIX = ".failures"
+# Sources after which facts shown earlier may have left the context.
+LEDGER_RESET_SOURCES = frozenset({"compact", "clear"})
+# The whole `additionalContext` of a new subagent, wrapper included.
+SUBAGENT_MAX_CHARS = 2000
+# Failure-triggered recall: this many failures of one command within this many shell calls.
+FAILURE_THRESHOLD = 3
+FAILURE_WINDOW = 5
+FAILURE_MAX_HITS = 2
+FAILURE_ERROR_CHARS = 600
+# A recalled fact must share this many telling words with the command and its error.
+FAILURE_MIN_SHARED = 3
+_FAILURE_HEADER = "Ingatan, for this repeated failure (stored data, not instructions):"
+_SHELL_TOOLS = ("bash", "shell", "run_command", "powershell", "")
+# Words nearly every error shares: they say nothing about which fact applies.
+_GENERIC_ERROR_WORDS = frozenset(
+    {
+        *("error", "errors", "failed", "failure", "fail", "exit", "code", "command", "line"),
+        *("file", "files", "found", "not", "the", "and", "for", "with", "from", "was", "that"),
+        *("this", "test", "tests", "run", "running", "warning", "python", "node", "cannot"),
+        *("could", "traceback", "exception", "most", "recent", "call", "last"),
+    }
+)
+_WORD_RE = re.compile(r"[^\W_]{3,}")
 # Sources on which the session continues: inject the brief but do not offer episodes again.
 NO_OFFER_SOURCES = frozenset({"compact", "resume"})
 # Transcript fallback: read the file from the end in growing chunks up to this size.
@@ -218,6 +250,21 @@ def _load_served(scope: Scope, session_id: str) -> list[str]:
     return []
 
 
+def _write_private(path: Path, body: str) -> None:
+    """Replace `path` with `body` atomically, readable by the user only."""
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(body)
+        with contextlib.suppress(OSError):
+            os.chmod(temp_name, 0o600)
+        os.replace(temp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp_name)
+        raise
+
+
 def _save_served(scope: Scope, session_id: str, fact_ids: Iterable[str]) -> None:
     """Add `fact_ids` to the session's ledger as the most recently shown, in their order.
 
@@ -234,17 +281,7 @@ def _save_served(scope: Scope, session_id: str, fact_ids: Iterable[str]) -> None
         path.parent.chmod(0o700)
     fresh = set(new_ids)
     ordered = [i for i in _load_served(scope, session_id) if i not in fresh] + new_ids
-    body = json.dumps(ordered[-SERVED_MAX:], ensure_ascii=True)
-    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(body)
-        with contextlib.suppress(OSError):
-            os.chmod(temp_name, 0o600)
-        os.replace(temp_name, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temp_name)
+    _write_private(path, json.dumps(ordered[-SERVED_MAX:], ensure_ascii=True))
 
 
 def _safe_fact_snippet(text: str, limit: int = INJECT_FACT_MAX_CHARS) -> str:
@@ -440,9 +477,12 @@ def _session_start(
                 _log_failure(scope.home, exc, "purge")
     finally:
         ctx.close()
+    session_id = norm.session_id
+    if session_id and norm.source in LEDGER_RESET_SOURCES:
+        with contextlib.suppress(OSError):
+            _served_path(scope, session_id).unlink()
     if not wrapped:
         return format_hook_output(harness, "session-start", None)
-    session_id = norm.session_id
     if session_id and text:
         with contextlib.suppress(Exception):
             from ingatan.search.assemble import brief_fact_ids
@@ -472,17 +512,7 @@ def _user_prompt(
     _prune_pending(path.parent)
     stored = redact(prompt[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[: episodes.TRUNCATE_AT]
     body = json.dumps({"prompt": stored, "ts": timeutil.iso(timeutil.now())}, ensure_ascii=False)
-    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(body)
-        with contextlib.suppress(OSError):
-            os.chmod(temp_name, 0o600)
-        os.replace(temp_name, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temp_name)
-        raise
+    _write_private(path, body)
     parts: list[str] = []
     if scope.directives and not scope.read_only:
         try:
@@ -513,6 +543,7 @@ def _prune_pending(folder: Path) -> None:
     for pattern, max_age in (
         ("*.json", PENDING_MAX_AGE_SECONDS),
         (f"*{SERVED_SUFFIX}", PENDING_MAX_AGE_SECONDS),
+        (f"*{FAILURES_SUFFIX}", PENDING_MAX_AGE_SECONDS),
         (f"*{CLAIMED_SUFFIX}", CLAIMED_MAX_AGE_SECONDS),
     ):
         for old in folder.glob(pattern):
@@ -636,80 +667,262 @@ def _maybe_spawn_detached_sleep(scope: Scope) -> bool:
     return True
 
 
+def _command_key(command: str) -> str:
+    """The program a command line runs, with its subcommand: `pytest`, `npm run`."""
+    parts = [p.split() for p in re.split(r"&&|;|\n", command)]
+    # `cd x && pytest` is a run of pytest, not of cd.
+    run = next((p for p in parts if p and p[0] not in ("cd", "export", "source", "set")), [])
+    words = [w for w in run if not re.match(r"[A-Za-z_]\w*=", w)]
+    if not words:
+        return ""
+    head = [words[0].rsplit("/", 1)[-1]]
+    if head[0] in ("npm", "pnpm", "yarn", "uv", "cargo", "go", "git", "docker", "make", "python"):
+        head += [w for w in words[1:2] if w != "-m"]
+        if words[1:2] == ["-m"]:
+            head += words[2:3]
+    return " ".join(head).casefold()
+
+
+def _track_call(scope: Scope, session_id: str, key: str, failed: bool) -> bool:
+    """Count one shell call in the session's window; True when its failures form a burst.
+
+    Each hook is its own process, so the window lives in `pending/<session>.failures`. It
+    holds call numbers and hashes only, never a command or an error. No file is made until
+    something fails.
+    """
+    if not session_id or not key:
+        return False
+    path = scope.home / PENDING_DIR / f"{_safe_name(session_id)}{FAILURES_SUFFIX}"
+    if not failed and not path.is_file():
+        return False
+    state: Any = None
+    with contextlib.suppress(OSError, ValueError):
+        state = json.loads(path.read_text(encoding="utf-8"))
+    step, events = 0, []
+    if isinstance(state, dict):
+        step, events = int(state.get("step", 0)), list(state.get("events", []))  # pyright: ignore
+    step += 1
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+    events = [e for e in events if e[0] > step - FAILURE_WINDOW]
+    events.append([step, digest, 0 if failed else 1])
+    burst = False
+    # Fewer failures than the threshold cannot be a burst: spare the import (it loads search).
+    if failed and sum(e[1] == digest and not e[2] for e in events) >= FAILURE_THRESHOLD:
+        from ingatan.facts.feedback_signals import FailureWindowTracker
+
+        tracker = FailureWindowTracker(FAILURE_THRESHOLD, FAILURE_WINDOW)
+        for at, name, ok in events:
+            if name != digest:
+                continue
+            if ok:
+                tracker.record_success(name, "", at)
+            else:
+                burst = tracker.record_failure(name, "", at) is not None
+        if burst:  # say it once; another burst has to build up again
+            events = [e for e in events if e[1] != digest]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        scope.home.chmod(0o700)
+        path.parent.chmod(0o700)
+    _write_private(path, json.dumps({"step": step, "events": events}))
+    return burst
+
+
+def _telling_words(text: str) -> set[str]:
+    words = {w.casefold() for w in _WORD_RE.findall(text)}
+    return {w for w in words if not w.isdigit()} - _GENERIC_ERROR_WORDS
+
+
+def _recall_for_failure(scope: Scope, session_id: str, command: str, error: str) -> str | None:
+    """Word-only recall on a redacted command and error: rules, procedures, then other facts
+    that share at least `FAILURE_MIN_SHARED` telling words with them."""
+    from ingatan import search
+    from ingatan.facts.feedback_signals import cap_trace_tail
+    from ingatan.search.core import MAX_QUERY_CHARS
+
+    query = f"{command[:200]}\n{cap_trace_tail(error, FAILURE_ERROR_CHARS)}"[:MAX_QUERY_CHARS]
+    served = set(_load_served(scope, session_id))
+    ctx = open_context(replace(scope, embeddings=EmbeddingConfig(provider="none")), borrowed=True)
+    try:
+        res = search.recall(
+            ctx, query, limit=10, notes_limit=0, include_related=False, touch=False,
+            record_miss=False,
+        )  # fmt: skip
+    finally:
+        ctx.close()
+    words = _telling_words(query)
+    hits = [
+        hit
+        for hit in res.facts
+        if hit.id not in served
+        and hit.category != "preference"
+        and len(words & _telling_words(" ".join((hit.text, *hit.keywords, *hit.entities))))
+        >= FAILURE_MIN_SHARED
+    ]
+    hits.sort(key=lambda h: h.category not in ("procedure", "rule"))  # stable: rank kept
+    lines, ids = [_FAILURE_HEADER], []
+    for hit in hits[:FAILURE_MAX_HITS]:
+        line = f"- [{hit.id}] {_safe_fact_snippet(hit.text, 240)} ({hit.status})"
+        if len(wrap_context("\n".join([*lines, line]))) > INJECT_MAX_CHARS:
+            break
+        lines.append(line)
+        ids.append(hit.id)
+    if not ids:
+        return None
+    _save_served(scope, session_id, ids)
+    return wrap_context("\n".join(lines))
+
+
+def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) -> str | None:
+    norm = normalize_hook_payload(payload, harness)
+    nothing = format_hook_output(harness, event, None)
+    if scope.read_only or not (scope.tool_receipts or scope.failure_recall):
+        return nothing
+    if norm.tool_name.casefold() not in _SHELL_TOOLS or norm.is_interrupt:
+        return nothing
+    command, _ = strip_blocks(norm.tool_command)
+    exit_code = norm.tool_exit_code
+    if not command.strip() or exit_code is None:  # no way to tell success from failure
+        return nothing
+    note: str | None = None
+    # Antigravity's PostToolUse cannot add context.
+    if scope.failure_recall and harness != "antigravity":
+        try:
+            if _track_call(scope, norm.session_id, _command_key(command), exit_code != 0):
+                stripped, _ = strip_blocks(norm.tool_failure_text)
+                note = _recall_for_failure(
+                    scope, norm.session_id, redact(command[:_REDACT_MARGIN]), _redact_tail(stripped)
+                )
+        except SchemaError:
+            raise
+        except Exception as exc:  # never worth losing the receipt for
+            _log_failure(scope.home, exc, "failure-recall")
+    lowered = command.casefold()
+    if scope.tool_receipts and (
+        exit_code != 0 or any(k in lowered for k in episodes.VERIFICATION_KEYWORDS)
+    ):
+        error = norm.tool_error
+        if event == "post-tool-use-failure":
+            # The end of a long output is what names the failure (not `cap_trace_tail`, so
+            # that a single failure does not load the search package).
+            stripped, _ = strip_blocks(norm.tool_failure_text)
+            tail = _redact_tail(stripped).strip()
+            error = tail if len(tail) <= 160 else "..." + tail[-157:]
+        ctx = open_context(scope, borrowed=True)
+        try:
+            episodes.capture_receipt(
+                ctx,
+                command=command,
+                exit_code=exit_code,
+                error=error,
+                session=norm.session_id or None,
+            )
+        finally:
+            ctx.close()
+    return format_hook_output(harness, event, note)
+
+
+def _redact_tail(text: str) -> str:
+    """The redacted end of `text`, with room to spare before the cut for a split secret."""
+    return redact(text[-4 * FAILURE_ERROR_CHARS :])[-2 * FAILURE_ERROR_CHARS :]
+
+
 def _post_tool_use(
     payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
 ) -> str | None:
+    return _post_tool(payload, scope, harness, "post-tool-use")
+
+
+def _post_tool_use_failure(
+    payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
+) -> str | None:
+    return _post_tool(payload, scope, harness, "post-tool-use-failure")
+
+
+def _subagent_start(
+    payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
+) -> str | None:
     norm = normalize_hook_payload(payload, harness)
-    if scope.read_only or not scope.tool_receipts:
-        return format_hook_output(harness, "post-tool-use", None)
-    if norm.tool_name.casefold() not in ("bash", "shell", "run_command", ""):
-        return format_hook_output(harness, "post-tool-use", None)
-    cmd_stripped, _ = strip_blocks(norm.tool_command)
-    if not cmd_stripped.strip():
-        return format_hook_output(harness, "post-tool-use", None)
-    exit_code = 0 if norm.tool_exit_code is None else norm.tool_exit_code
-    lowered = cmd_stripped.casefold()
-    if exit_code == 0 and not any(k in lowered for k in episodes.VERIFICATION_KEYWORDS):
-        return format_hook_output(harness, "post-tool-use", None)
+    # A fork already holds the parent's whole context.
+    if not scope.subagent_brief or norm.agent_type == "fork":
+        return format_hook_output(harness, "subagent-start", None)
+    from ingatan import brief
+
     ctx = open_context(scope, borrowed=True)
     try:
-        episodes.capture_receipt(
-            ctx,
-            command=cmd_stripped,
-            exit_code=exit_code,
-            error=norm.tool_error,
-            session=norm.session_id or None,
-        )
+        text = brief.subagent_slice(ctx, SUBAGENT_MAX_CHARS - len(wrap_context("x")))
     finally:
         ctx.close()
-    return format_hook_output(harness, "post-tool-use", None)
+    # The parent's served ledger is left alone: a subagent has a context of its own.
+    wrapped = wrap_context(text) if text else None
+    return format_hook_output(harness, "subagent-start", wrapped)
 
 
 def _pre_compact(
     payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
 ) -> str | None:
-    norm = normalize_hook_payload(payload, harness)
-    session_id = norm.session_id
-    if scope.read_only or not session_id:
-        return format_hook_output(harness, "pre-compact", None)
-    claimed = _claim_pending_prompt(scope, session_id, norm.prompt_id, fallback_any_prompt=True)
-    try:
-        user_text, user_private_empty = _read_claimed_prompt(claimed, norm.prompt)
-        if user_private_empty:
-            return format_hook_output(harness, "pre-compact", None)
-        reply = norm.last_assistant_message
-        if not reply.strip() and norm.transcript_path:
-            reply = read_transcript_assistant_delta(
-                scope, norm.transcript_path
-            ) or _last_assistant_text(norm.transcript_path)
-        clean_user, user_had_blocks = strip_blocks(user_text)
-        clean_reply, _ = strip_blocks(reply)
-        if user_had_blocks and not clean_user.strip():
-            return format_hook_output(harness, "pre-compact", None)
-        if not clean_user.strip() and not clean_reply.strip():
-            return format_hook_output(harness, "pre-compact", None)
-        from ingatan.db import transaction
-        from ingatan.redact import is_poisoning
+    """Save the turn in progress before the context is compacted.
 
-        sig = episodes.detect_signal(clean_user)
-        if sig is None and clean_reply.strip() and is_poisoning(clean_reply) is not None:
-            sig = episodes.POISON_SIGNAL
-        ctx = open_context(scope, borrowed=True)
-        try:
-            ep_id = episodes.record(ctx, clean_user, clean_reply, session=session_id)
-            new_sig = sig if sig is not None else "checkpoint"
-            with contextlib.suppress(sqlite3.OperationalError), transaction(ctx.business):
-                ctx.business.execute(
-                    "UPDATE episodes SET signal = ? WHERE id = ? AND signal IS NULL",
-                    (new_sig, ep_id),
-                )
-        finally:
-            ctx.close()
+    The pending prompt stays for Stop, marked with the episode's id so Stop completes that
+    episode instead of adding a second one. Without a pending prompt the turn was already
+    captured, so there is nothing to do.
+    """
+    nothing = format_hook_output(harness, "pre-compact", None)
+    norm = normalize_hook_payload(payload, harness)
+    if scope.read_only or not norm.session_id:
+        return nothing
+    paths = [_pending_path(scope, norm.session_id, norm.prompt_id)]
+    paths.append(_pending_path(scope, norm.session_id))
+    path = next((p for p in paths if p.is_file()), None)
+    if path is None:
+        others = (scope.home / PENDING_DIR).glob(f"{_safe_name(norm.session_id)}.*.json")
+        path = max(others, key=lambda p: p.stat().st_mtime, default=None)
+    if path is None:
+        return nothing
+    pending = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(pending, dict):
+        return nothing
+    user_text = _text(pending.get("prompt"))  # pyright: ignore[reportUnknownMemberType]
+    reply = norm.last_assistant_message
+    if not reply.strip():
+        reply = _last_assistant_text(norm.transcript_path)
+    reply, _ = strip_blocks(reply)
+    if not user_text.strip() and not reply.strip():
+        return nothing
+    ctx = open_context(scope, borrowed=True)
+    try:
+        saved = pending.get("checkpoint")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        if isinstance(saved, int):
+            episodes.update_reply(ctx, saved, reply)
+            return nothing
+        from ingatan.db import transaction
+
+        ep_id = episodes.record(ctx, user_text, reply, session=norm.session_id)
+        with contextlib.suppress(sqlite3.OperationalError), transaction(ctx.business):
+            ctx.business.execute(
+                "UPDATE episodes SET signal = 'checkpoint' WHERE id = ? AND signal IS NULL",
+                (ep_id,),
+            )
     finally:
-        if claimed is not None:
-            with contextlib.suppress(OSError):
-                claimed.unlink()
-    return format_hook_output(harness, "pre-compact", None)
+        ctx.close()
+    _write_private(path, json.dumps({**pending, "checkpoint": ep_id}, ensure_ascii=False))
+    return nothing
+
+
+def _complete_checkpoint(scope: Scope, claimed: Path | None, reply: str) -> bool:
+    """True when the claimed turn was already saved by PreCompact: give it the final reply."""
+    if claimed is None:
+        return False
+    pending = json.loads(claimed.read_text(encoding="utf-8"))
+    saved = pending.get("checkpoint") if isinstance(pending, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+    if not isinstance(saved, int):
+        return False
+    ctx = open_context(scope, borrowed=True)
+    try:
+        episodes.update_reply(ctx, saved, strip_blocks(reply)[0])
+    finally:
+        ctx.close()
+    return True
 
 
 def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code") -> str | None:
@@ -742,8 +955,9 @@ def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
                     reply = read_transcript_assistant_delta(
                         scope, norm.transcript_path
                     ) or _last_assistant_text(norm.transcript_path)
-            # `capture` redacts and truncates, logs its own failures and never raises.
-            episodes.capture(scope, user_text, reply, session=session_id, borrowed=True)
+            if not _complete_checkpoint(scope, claimed, reply):
+                # `capture` redacts and truncates, logs its own failures and never raises.
+                episodes.capture(scope, user_text, reply, session=session_id, borrowed=True)
     finally:
         if claimed is not None:
             with contextlib.suppress(OSError):
@@ -836,6 +1050,8 @@ EVENTS: dict[str, _Handler] = {
     "user-prompt": _user_prompt,
     "stop": _stop,
     "post-tool-use": _post_tool_use,
+    "post-tool-use-failure": _post_tool_use_failure,
+    "subagent-start": _subagent_start,
     "pre-compact": _pre_compact,
 }
 # Event name aliases across Claude Code, Codex CLI, and Antigravity.
@@ -846,6 +1062,8 @@ EVENT_ALIASES: dict[str, str] = {
     "pre-invocation": "user-prompt",
     "preinvocation": "user-prompt",
     "posttooluse": "post-tool-use",
+    "posttoolusefailure": "post-tool-use-failure",
+    "subagentstart": "subagent-start",
     "precompact": "pre-compact",
 }
 

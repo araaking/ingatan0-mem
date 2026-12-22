@@ -26,11 +26,9 @@ from ingatan.errors import ValidationError
 
 __all__ = [
     "ACT_R_DECAY",
-    "MAX_REINFORCEMENT_HISTORY",
     "POOL_CAP",
     "POOL_MULTIPLIER",
     "actr_score",
-    "append_reinforcement_date",
     "pool_size",
     "recency_head_size",
     "select_by_actr",
@@ -39,7 +37,6 @@ __all__ = [
 ACT_R_DECAY = 0.5
 POOL_MULTIPLIER = 5
 POOL_CAP = 500
-MAX_REINFORCEMENT_HISTORY = 10
 
 T = TypeVar("T")
 
@@ -75,23 +72,6 @@ def recency_head_size(count: int) -> int:
     if count <= 0:
         return 0
     return max(1, math.ceil(count / 4))
-
-
-def append_reinforcement_date(
-    dates: Sequence[str],
-    today: datetime | date | str | None = None,
-    *,
-    max_history: int = MAX_REINFORCEMENT_HISTORY,
-) -> list[str]:
-    """Append `today`'s UTC `YYYY-MM-DD` idempotently, FIFO-trimmed to `max_history`."""
-    ref = timeutil.now() if today is None else _to_utc(today)
-    day = _iso_day(ref)
-    if day in dates:
-        return list(dates)
-    updated = [*dates, day]
-    if max_history <= 0:
-        return []
-    return updated[-max_history:] if len(updated) > max_history else updated
 
 
 def actr_score(

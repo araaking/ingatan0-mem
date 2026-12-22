@@ -22,6 +22,7 @@ __all__ = [
     "MAX_OFFER",
     "MAX_OFFERS_PER_EPISODE",
     "MAX_PENDING_EPISODES",
+    "MAX_PENDING_RECEIPTS",
     "POISON_SIGNAL",
     "REDACT_MARGIN",
     "RETENTION_DAYS",
@@ -42,7 +43,9 @@ __all__ = [
     "parse_episode_id",
     "pending",
     "purge",
+    "receipts_sql",
     "record",
+    "update_reply",
 ]
 
 TRUNCATE_AT = 2000  # characters per message (OQ-13)
@@ -56,6 +59,8 @@ MAX_OFFER = 3
 # The most pending episodes one agent keeps. A loop that captures without end (the opt-in
 # `capture_episode` tool) must not fill the disk: past this, the oldest pending ones go.
 MAX_PENDING_EPISODES = 1000
+# Tool receipts have a cap of their own, so a busy shell never pushes conversation turns out.
+MAX_PENDING_RECEIPTS = 200
 # Pruning goes this far below the cap, so a full store does not prune on every capture.
 PRUNE_SLACK = 50
 MAX_OFFERS_PER_EPISODE = 3
@@ -209,23 +214,54 @@ def record(ctx: Context, user_text: str, assistant_text: str, *, session: str | 
     return cursor.lastrowid
 
 
+def receipts_sql(conn: sqlite3.Connection) -> str:
+    """The SQL test for a tool receipt; false for a database still without `actor_role` (a
+    borrowed one that a hook did not migrate)."""
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(episodes)")}
+    return "actor_role IN ('tool', 'tool_error')" if "actor_role" in columns else "0"
+
+
 def _prune_pending(ctx: Context) -> int:
-    """Delete the calling agent's oldest pending episodes beyond the cap. In a transaction."""
-    count = int(
+    """Delete the calling agent's oldest pending episodes beyond the cap. In a transaction.
+
+    Conversation turns and tool receipts are counted and pruned apart.
+    """
+    pruned = 0
+    receipts = receipts_sql(ctx.business)
+    for where, cap in (
+        (f"NOT {receipts}", MAX_PENDING_EPISODES),
+        (receipts, MAX_PENDING_RECEIPTS),
+    ):
+        mine = f"FROM episodes WHERE agent = ? AND status = 'pending' AND {where}"
+        count = int(
+            ctx.business.execute(f"SELECT count(*) {mine}", (ctx.scope.agent,)).fetchone()[0]
+        )
+        if count <= cap:
+            continue
+        pruned += ctx.business.execute(
+            f"DELETE FROM episodes WHERE id IN (SELECT id {mine} ORDER BY id ASC LIMIT ?)",
+            (ctx.scope.agent, count - max(cap - PRUNE_SLACK, 1)),
+        ).rowcount
+    return pruned
+
+
+def update_reply(ctx: Context, episode_id: int, assistant_text: str) -> None:
+    """Replace the reply of one of the calling agent's pending episodes (a turn saved before
+    compaction, then finished). An episode that is gone, forgotten included, stays gone."""
+    clean = _clean(assistant_text)
+    if not clean.strip():
+        return
+    with transaction(ctx.business):
         ctx.business.execute(
-            "SELECT count(*) FROM episodes WHERE agent = ? AND status = 'pending'",
-            (ctx.scope.agent,),
-        ).fetchone()[0]
-    )
-    if count <= MAX_PENDING_EPISODES:
-        return 0
-    keep = max(MAX_PENDING_EPISODES - PRUNE_SLACK, 1)
-    return ctx.business.execute(
-        "DELETE FROM episodes WHERE id IN ("
-        "SELECT id FROM episodes WHERE agent = ? AND status = 'pending' "
-        "ORDER BY id ASC LIMIT ?)",
-        (ctx.scope.agent, count - keep),
-    ).rowcount
+            "UPDATE episodes SET assistant_text = ?, signal = COALESCE(?, signal) "
+            "WHERE id = ? AND agent = ? AND status = 'pending'",
+            (
+                clean,
+                POISON_SIGNAL if is_poisoning(clean) is not None else None,
+                episode_id,
+                ctx.scope.agent,
+            ),
+        )
 
 
 def capture_turn(
@@ -379,7 +415,7 @@ def offer(ctx: Context, limit: int = MAX_OFFER) -> list[Episode]:
     with transaction(ctx.business):
         rows = ctx.business.execute(
             "SELECT * FROM episodes WHERE agent = ? AND status = 'pending' "
-            "AND (signal IS NULL OR signal != 'poisoned') "
+            f"AND NOT {receipts_sql(ctx.business)} AND (signal IS NULL OR signal != 'poisoned') "
             "ORDER BY CASE WHEN signal = 'correction' THEN 0 ELSE 1 END, id ASC LIMIT ?",
             (ctx.scope.agent, max(limit, 0)),
         ).fetchall()
@@ -411,7 +447,7 @@ def pending(ctx: Context, limit: int, *, max_failures: int | None = None) -> lis
     """
     rows = ctx.business.execute(
         "SELECT * FROM episodes WHERE agent = :agent AND status = 'pending' "
-        "AND (signal IS NULL OR signal != 'poisoned') "
+        f"AND NOT {receipts_sql(ctx.business)} AND (signal IS NULL OR signal != 'poisoned') "
         "AND (:max IS NULL OR extract_failures < :max) "
         "ORDER BY CASE WHEN signal = 'correction' THEN 0 ELSE 1 END, id ASC LIMIT :limit",
         {"agent": ctx.scope.agent, "max": max_failures, "limit": max(limit, 0)},
