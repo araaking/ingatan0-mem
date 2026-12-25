@@ -490,15 +490,14 @@ def hooks_install(
 ) -> None:
     """Add Ingatan's hooks to Claude Code's settings.json, after showing the change."""
     module = "ingatan.integrations.claude_code.install"
-    relative: Path = _import(module, "SETTINGS_FILE")
-    base = Path.home() if user else Path.cwd()
-    change = (
-        _import(module, "global_hooks_change")(base)
-        if user
-        else _import(module, "hooks_change")(base / relative)
-    )
+    if user:
+        settings: Path = _import(module, "user_settings_path")()
+        change = _import(module, "global_hooks_change")()
+    else:
+        settings = Path.cwd() / _import(module, "SETTINGS_FILE")
+        change = _import(module, "hooks_change")(settings)
     if change is None:
-        typer.echo(f"{base / relative} already runs the Ingatan hooks. Nothing to change.")
+        typer.echo(f"{settings} already runs the Ingatan hooks. Nothing to change.")
         return
     typer.echo(
         f"This {'changes' if change.note else 'adds'} the Ingatan hooks "

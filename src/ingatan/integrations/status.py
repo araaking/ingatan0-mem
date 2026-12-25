@@ -10,6 +10,7 @@ from pathlib import Path
 from ingatan.integrations._shared import ConfigChange
 from ingatan.integrations.antigravity.install import install_changes as antigravity_changes
 from ingatan.integrations.antigravity.status import inspect_status as inspect_antigravity
+from ingatan.integrations.claude_code.install import claude_json_path
 from ingatan.integrations.claude_code.install import global_install_changes as claude_global_changes
 from ingatan.integrations.claude_code.status import inspect_capture_health
 from ingatan.integrations.codex.install import install_changes as codex_changes
@@ -49,7 +50,7 @@ def collect_global_changes(
     """Compute pending global `ConfigChange` entries for one harness."""
     key = harness.strip().casefold()
     if key == "claude-code":
-        return claude_global_changes(home_dir)
+        return claude_global_changes(home_dir, env=env)
     if key == "antigravity":
         return antigravity_changes(home_dir, env=env, write_gemini_md=write_gemini_md)
     if key == "codex":
@@ -79,12 +80,12 @@ def inspect_all_integrations(
     cc_health = inspect_capture_health(scope, data_dir, user_home=user_home)
     cc_mcp = False
     cc_warnings = list(cc_health.warnings)
-    claude_json = user_home / ".claude.json"
+    claude_json = claude_json_path(user_home, env)
     if claude_json.is_file():
         import json
 
         try:
-            parsed = json.loads(claude_json.read_text(encoding="utf-8"))
+            parsed = json.loads(claude_json.read_text(encoding="utf-8-sig"))
             if not isinstance(parsed, dict):
                 cc_warnings.append(f"{claude_json} is not a JSON object")
             else:

@@ -18,6 +18,7 @@ from ingatan.integrations.claude_code.install import (
     _runs_stop_hook,  # pyright: ignore[reportPrivateUsage]
     has_old_matcher,
     hook_entries,
+    user_settings_path,
 )
 from ingatan.scope import Scope, db_path, resolve_hook_opt_in
 
@@ -82,7 +83,7 @@ def _inspect_settings(path: Path) -> HookInstallState:
     if not path.is_file():
         return HookInstallState(path=path, exists=False, missing_events=tuple(hook_entries()))
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         return HookInstallState(
             path=path, exists=True, missing_events=tuple(hook_entries()), parse_error=str(exc)
@@ -220,7 +221,7 @@ def inspect_capture_health(
     pending_files, oldest_age = _inspect_pending(home)
     recent_errors, last_error_at = _inspect_errors(home)
     proj_state = _inspect_settings((project_dir or Path.cwd()) / SETTINGS_FILE)
-    user_state = _inspect_settings((user_home or Path.home()) / SETTINGS_FILE)
+    user_state = _inspect_settings(user_settings_path(user_home))
     on_path = shutil.which("ingatan") is not None
 
     warnings: list[str] = []

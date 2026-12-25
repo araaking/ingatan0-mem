@@ -12,12 +12,14 @@ import shutil
 import stat
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+import time
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ingatan.errors import ConfigError
+from ingatan.integrations._jsonedit import edit_json
 from ingatan.scope.configfile import split_comment
 
 if sys.version_info >= (3, 11):
@@ -47,7 +49,7 @@ __all__ = [
 ERROR_LOG_NAME = "capture-errors.log"
 ERROR_LOG_MAX_BYTES = 256 * 1024
 
-_FIRST_INDENT = re.compile(r"^([ \t]+)\S", re.MULTILINE)
+BOM = "\ufeff"
 _TOML_SECTION_RE = re.compile(r"^\s*\[([^\[\]\r\n]+)\]\s*(?:#.*)?$")
 _TOML_ARRAY_TABLE_RE = re.compile(r"^\s*\[\[([^\[\]\r\n]+)\]\]\s*(?:#.*)?$")
 _WIN_META_CHARS = frozenset('&|<>^()%"')
@@ -62,6 +64,13 @@ class ConfigChange:
     before: str
     after: str
     note: str = ""
+    # A folder whose existence tells the file's owner that somebody is writing it.
+    lock: Path | None = field(default=None, compare=False)
+    # For a file its owner rewrites all the time: works the same change out again from the
+    # content of the moment, so that what was written since the preview is kept.
+    rebuild: Callable[[], ConfigChange | None] | None = field(
+        default=None, compare=False, repr=False
+    )
 
 
 def diff_lines(change: ConfigChange) -> list[str]:
@@ -77,20 +86,32 @@ def diff_lines(change: ConfigChange) -> list[str]:
     )
 
 
+def _content(path: Path) -> str | None:
+    """The text of `path` as it is now: "" when missing, None when it is not UTF-8."""
+    try:
+        return path.read_bytes().decode("utf-8") if path.is_file() else ""
+    except UnicodeDecodeError:
+        return None
+
+
+def _changed_error(change: ConfigChange) -> ConfigError:
+    return ConfigError(
+        f"{change.path} changed since the diff was shown, so nothing was written. "
+        "Run the command again."
+    )
+
+
 def check_change(change: ConfigChange) -> None:
     """Raise `ConfigError` if `write_change(change)` would refuse or fail (nothing is written)."""
     target = change.path.resolve()
     try:
-        now = target.read_bytes().decode("utf-8") if target.is_file() else ""
-    except UnicodeDecodeError:
-        now = None
+        now = _content(target)
     except OSError as exc:
         raise ConfigError(f"Cannot read {change.path}: {exc}") from exc
     if now != change.before:
-        raise ConfigError(
-            f"{change.path} changed since the diff was shown, so nothing was written. "
-            "Run the command again."
-        )
+        if change.rebuild is None:
+            raise _changed_error(change)
+        change.rebuild()  # says itself why it cannot be merged into any more
     folder = target.parent
     while not folder.exists() and folder != folder.parent:
         folder = folder.parent
@@ -100,43 +121,90 @@ def check_change(change: ConfigChange) -> None:
         raise ConfigError(f"Cannot write {change.path}: the file is not writable.")
 
 
+# The owner takes a lock that has not been touched for this long for a leftover.
+_LOCK_STALE_SECONDS = 10.0
+_LOCK_WAIT_SECONDS = 15.0
+
+
+@contextlib.contextmanager
+def _owner_lock(lock: Path | None) -> Iterator[None]:
+    """Hold the lock folder of the program that owns the file, the way that program does."""
+    if lock is None or not lock.parent.is_dir():
+        yield
+        return
+    give_up = time.monotonic() + _LOCK_WAIT_SECONDS
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            with contextlib.suppress(OSError):
+                if time.time() - lock.stat().st_mtime > _LOCK_STALE_SECONDS:
+                    lock.rmdir()
+                    continue
+            if time.monotonic() >= give_up:
+                raise ConfigError(
+                    f"{lock} is held by another program, so nothing was written. "
+                    "Run the command again."
+                ) from None
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            lock.rmdir()
+
+
 def write_change(change: ConfigChange) -> None:
     """Write `change.after` to `change.path`, replacing the file atomically.
 
     A symlinked file is written through to its target. Refuses if the file changed
-    between diff preview and confirmation.
+    between diff preview and confirmation, unless the change can be worked out again
+    (`ConfigChange.rebuild`). The comparison is repeated right before the file is replaced:
+    not every program that writes these files takes a lock.
     """
     try:
-        target = change.path.resolve()
-        try:
-            now = target.read_bytes().decode("utf-8") if target.is_file() else ""
-        except UnicodeDecodeError:
-            now = None
-        if now != change.before:
-            raise ConfigError(
-                f"{change.path} changed since the diff was shown, so nothing was written. "
-                "Run the command again."
-            )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            mode = stat.S_IMODE(target.stat().st_mode) if target.is_file() else 0o600
-        except OSError:
-            mode = 0o600
-        fd, temp_name = tempfile.mkstemp(
-            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(change.after.encode("utf-8"))
-            with contextlib.suppress(OSError):
-                os.chmod(temp_name, mode)
-            os.replace(temp_name, target)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(temp_name)
-            raise
-    except OSError as exc:
+        with _owner_lock(change.lock):
+            for _ in range(5):
+                target = change.path.resolve()
+                if _content(target) == change.before and _replace(target, change):
+                    return
+                if change.rebuild is None:
+                    raise _changed_error(change)
+                fresh = change.rebuild()
+                if fresh is None:  # somebody else made the same change meanwhile
+                    return
+                change = fresh
+            raise _changed_error(change)
+    except (OSError, UnicodeEncodeError) as exc:
         raise ConfigError(f"Cannot write {change.path}: {exc}") from exc
+
+
+def _replace(target: Path, change: ConfigChange) -> bool:
+    """Put `change.after` in place; False when `target` changed while it was being written."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    old = target.stat() if target.is_file() else None
+    fd, temp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(change.after.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        with contextlib.suppress(OSError):
+            os.chmod(temp_name, stat.S_IMODE(old.st_mode) if old else 0o600)
+        if old is not None and hasattr(os, "chown"):
+            # Under sudo the file must not end up owned by root.
+            with contextlib.suppress(OSError):
+                os.chown(temp_name, old.st_uid, old.st_gid)
+        if _content(target) != change.before:
+            os.unlink(temp_name)
+            return False
+        os.replace(temp_name, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp_name)
+        raise
+    return True
 
 
 _EPHEMERAL_MARKERS = ("/.cache/uv/", "/uv/archive-", "/uv/builds-", "/pip/", "/_npx/")
@@ -276,29 +344,57 @@ def merge_json_file(
     *,
     by_hand_hint: str,
     note: str = "",
+    lock: Path | None = None,
+    owner_rewrites: bool = False,
 ) -> ConfigChange | None:
-    """Read a JSON object file, apply `mutator(data)`, and return `ConfigChange` if changed."""
+    """Read a JSON object file, apply `mutator(data)`, and return `ConfigChange` if changed.
+
+    Only what `mutator` changes is written: the other bytes of the file stay (`edit_json`).
+    `lock` and `owner_rewrites` are for a file whose owner may write it at the same moment,
+    see `ConfigChange`.
+    """
     try:
         before = path.read_bytes().decode("utf-8") if path.is_file() else ""
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"Cannot read {path}: {exc}. {by_hand_hint}") from exc
+    mark = BOM if before.startswith(BOM) else ""
+    text = before[len(mark) :]
     data: dict[str, Any] = {}
-    if before.strip():
+    if text.strip():
         try:
-            parsed = json.loads(before)
-        except json.JSONDecodeError as exc:
+            parsed = json.loads(text)
+        except (ValueError, RecursionError) as exc:
             raise ConfigError(f"{path} is not valid JSON ({exc}). {by_hand_hint}") from exc
         if not isinstance(parsed, dict):
             raise ConfigError(f"{path} does not hold a JSON object. {by_hand_hint}")
         data = parsed  # pyright: ignore[reportUnknownVariableType]
     if not mutator(data):
         return None
-    indent_match = _FIRST_INDENT.search(before)
-    indent: str | int = indent_match.group(1) if indent_match else 2
-    after = json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
-    if "\r\n" in before:
-        after = after.replace("\n", "\r\n")
-    return ConfigChange(path=path, before=before, after=after, note=note)
+    if text.strip():
+        after = mark + edit_json(text, data)
+    else:
+        after = mark + json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        if "\r\n" in text:
+            after = after.replace("\n", "\r\n")
+
+    def rebuild() -> ConfigChange | None:
+        return merge_json_file(
+            path,
+            mutator,
+            by_hand_hint=by_hand_hint,
+            note=note,
+            lock=lock,
+            owner_rewrites=True,
+        )
+
+    return ConfigChange(
+        path=path,
+        before=before,
+        after=after,
+        note=note,
+        lock=lock,
+        rebuild=rebuild if owner_rewrites else None,
+    )
 
 
 def _format_toml_value(value: Any) -> str:

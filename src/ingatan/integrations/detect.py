@@ -55,9 +55,15 @@ def detect_harnesses(
     codex_home_raw = (source.get("CODEX_HOME") or "").strip()
     codex_home = Path(codex_home_raw).expanduser() if codex_home_raw else user_home / ".codex"
 
+    claude_moved = (source.get("CLAUDE_CONFIG_DIR") or "").strip()
+
     specs: dict[str, tuple[tuple[Path, ...], tuple[str, ...]]] = {
         "claude-code": (
-            (user_home / ".claude.json", user_home / ".claude"),
+            (
+                user_home / ".claude.json",
+                user_home / ".claude",
+                *((Path(claude_moved),) if claude_moved else ()),
+            ),
             ("claude",),
         ),
         "antigravity": (

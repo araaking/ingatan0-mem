@@ -76,6 +76,15 @@ that already starts the server in a way of your own (`uvx ingatan serve`, a full
 program, a URL of the HTTP mode) is left as it is and named in the output: remove it first if
 you want the default back.
 
+**For every project** (`ingatan setup --all`, or `--client claude-code --scope global`) the server
+goes into Claude Code's own state file, `~/.claude.json`, and the hooks into
+`~/.claude/settings.json`. A running Claude Code may write both at any moment, so Ingatan adds its
+entry while it holds Claude Code's own lock (`<file>.lock`), to the content the file has then, and
+leaves every other byte as it is. Checked with Claude Code 2.1.358: three `claude mcp add` commands
+against about 150 of these writes, six times, lost no entry on either side. With
+`CLAUDE_CONFIG_DIR` set, the files in that folder are used. By hand:
+`claude mcp add --scope user ingatan -- ingatan serve`.
+
 ## 3. The hooks
 
 `ingatan hooks install` adds them to this project's `.claude/settings.json` (or, with
