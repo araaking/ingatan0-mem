@@ -58,6 +58,8 @@ MAX_BODY_BYTES = 1024 * 1024
 HTTP_LIMIT_CONCURRENCY = 200
 HTTP_LIMIT_CONCURRENCY_ENV = "INGATAN_HTTP_LIMIT_CONCURRENCY"
 HTTP_KEEP_ALIVE_SECONDS = 5
+# How long a client with a valid token may take to send one request body.
+BODY_TIMEOUT_SECONDS = 30.0
 MAX_TOKEN_CHARS = 512
 
 # The SDK's own Host/Origin check (DNS-rebinding protection) is switched off on purpose. By
@@ -561,17 +563,38 @@ class HTTPApp:
             session_token = _CURRENT_SESSION.set(
                 new_session_tag(session_id) if session_id else None
             )
-            response_started = False
+            response_started = body_done = body_late = False
+            body_deadline = time.monotonic() + BODY_TIMEOUT_SECONDS
 
             async def _tracked_send(message: Message) -> None:
                 nonlocal response_started
+                if body_late:
+                    return  # the SDK's answer to the disconnect below; 408 is sent instead
                 if message.get("type") == "http.response.start":
                     response_started = True
                 await send(message)
 
+            async def _timed_receive() -> Message:
+                """`receive`, but a body that trickles in does not hold a connection for ever."""
+                nonlocal body_done, body_late
+                if body_done:
+                    return await receive()
+                left = max(0.0, body_deadline - time.monotonic())
+                try:
+                    message = await asyncio.wait_for(receive(), left)
+                except (asyncio.TimeoutError, TimeoutError):
+                    body_done = body_late = True
+                    return {"type": "http.disconnect"}
+                body_done = message["type"] != "http.request" or not message.get("more_body")
+                return message
+
             try:
                 # The SDK refuses bodies above MAX_BODY_BYTES with 413 before parsing them.
-                await server.manager.handle_request(scope, receive, _tracked_send)
+                await server.manager.handle_request(scope, _timed_receive, _tracked_send)
+                if body_late and not response_started:
+                    await _respond(
+                        send, 408, {"error": "request timeout"}, ((b"connection", b"close"),)
+                    )
             except Exception as exc:
                 print(
                     f"ingatan: HTTP request error: {type(exc).__name__}: {exc}",
@@ -718,6 +741,43 @@ def resolve_limit_concurrency(home: Path | None = None) -> int:
     return value
 
 
+def connection_guard(limit: int) -> type[asyncio.Protocol]:
+    """uvicorn's HTTP protocol, with a cap on connections that are not serving a request.
+
+    uvicorn counts every open connection toward `limit_concurrency` but closes only those
+    that go quiet after a response. A client that connects and never sends a whole request
+    head keeps its connection for as long as it likes, so `limit` of them, opened without
+    any token, made every request answer 503. At most half of the limit may wait at once;
+    past that the oldest waiting connection is closed to make room for the new one. A client
+    that sends its request when it connects is the newest, so it is served.
+    """
+    from uvicorn.protocols.http.auto import AutoHTTPProtocol
+
+    base: Any = AutoHTTPProtocol
+    most_waiting = max(1, limit // 2)
+    connections: dict[Any, asyncio.BaseTransport] = {}  # oldest first
+
+    def waiting(connection: Any) -> bool:
+        cycle = getattr(connection, "cycle", None)
+        return cycle is None or bool(getattr(cycle, "response_complete", False))
+
+    class GuardedProtocol(base):
+        def connection_made(self, transport: asyncio.BaseTransport) -> None:
+            idle = [c for c in connections if waiting(c)]
+            for connection in idle[: max(0, len(idle) + 1 - most_waiting)]:
+                oldest = connections.pop(connection)
+                if isinstance(oldest, asyncio.WriteTransport):
+                    oldest.abort()
+            connections[self] = transport
+            super().connection_made(transport)
+
+        def connection_lost(self, exc: Exception | None) -> None:
+            connections.pop(self, None)
+            super().connection_lost(exc)
+
+    return GuardedProtocol
+
+
 def run_http(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
@@ -753,6 +813,7 @@ def run_http(
     else:
         allow_forwarded = env_forwarded
     trust_proxy = bool(allow_forwarded)
+    limit = resolve_limit_concurrency(home)
     config = uvicorn.Config(
         build_app(home, read_only=read_only),
         host=host,
@@ -763,7 +824,9 @@ def run_http(
         forwarded_allow_ips=allow_forwarded if trust_proxy else None,
         # A bound on open connections and on how long an idle keep-alive one is held, so a
         # client that opens many and sends nothing cannot use up the process.
-        limit_concurrency=resolve_limit_concurrency(home),
+        limit_concurrency=limit,
+        http=connection_guard(limit),
+        ws="none",  # MCP over HTTP has no use for WebSockets
         timeout_keep_alive=HTTP_KEEP_ALIVE_SECONDS,
     )
     uvicorn.Server(config).run()
