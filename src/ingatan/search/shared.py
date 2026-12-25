@@ -91,6 +91,11 @@ _OWNERSHIP_CHECK_SECONDS = 1.0
 # thread and a file descriptor for up to `_HANDSHAKE_SECONDS`; past this the process waits
 # for one to finish before it accepts the next, instead of running out of either.
 MAX_PENDING_HANDSHAKES = 32
+# When every slot is taken by a connection that has not proved the token, one that has had
+# this long is closed for the next. A caller needs a few milliseconds; without this another
+# user of the machine could hold all slots with silent connections, and every recall would
+# wait until its timeout.
+PENDING_GRACE_SECONDS = 0.25
 # Total concurrent connections (handshake + authenticated payload read / model wait), so
 # post-auth callers cannot spawn unbounded threads or hold unbounded 32 MiB request buffers.
 MAX_ACTIVE_CONNECTIONS = 32
@@ -756,6 +761,7 @@ class _Server:
         self._settled = threading.Condition(self._lock)  # notified when `_active` drops
         self._model_lock = threading.Lock()  # one forward pass at a time
         self._active = 0  # connections accepted and not yet closed, in any phase
+        self._pending: dict[socket.socket, float] = {}  # not proved yet, oldest first
         self._busy = 0  # connections that proved the token and are not yet answered
         self._last_used = time.monotonic()
 
@@ -772,6 +778,23 @@ class _Server:
         """Count a connection before its thread starts, so `drain` cannot miss it."""
         with self._lock:
             self._active += 1
+
+    def take_slot(self, slots: threading.BoundedSemaphore) -> bool:
+        """One of `slots`, or False when none is free after a tick."""
+        if slots.acquire(blocking=False):
+            return True
+        self._close_a_silent_connection()
+        return slots.acquire(timeout=_TICK_SECONDS)
+
+    def _close_a_silent_connection(self) -> None:
+        with self._lock:
+            oldest = next(iter(self._pending), None)
+            if oldest is None or time.monotonic() - self._pending[oldest] < PENDING_GRACE_SECONDS:
+                return
+            del self._pending[oldest]
+            # Its thread wakes up, closes the socket and gives the slots back.
+            with contextlib.suppress(OSError):
+                oldest.shutdown(socket.SHUT_RDWR)
 
     def cancel_accepted(self) -> None:
         """Roll back `accepted()` and both concurrency slots if handler thread start failed."""
@@ -798,8 +821,12 @@ class _Server:
             nonlocal pending
             if pending:
                 pending = False
+                with self._lock:
+                    self._pending.pop(conn, None)
                 self.handshakes.release()
 
+        with self._lock:
+            self._pending[conn] = time.monotonic()
         try:
             with conn:
                 try:
@@ -904,9 +931,9 @@ def serve(*, idle_unload_seconds: int) -> None:
                 checked = now
                 if _ownership(token) is False:
                     break
-            if not server.active_slots.acquire(timeout=_TICK_SECONDS):
+            if not server.take_slot(server.active_slots):
                 continue  # active connection cap reached
-            if not server.handshakes.acquire(timeout=_TICK_SECONDS):
+            if not server.take_slot(server.handshakes):
                 server.active_slots.release()
                 continue  # as many callers as allowed are still proving themselves
             try:
