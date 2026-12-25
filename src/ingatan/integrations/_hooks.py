@@ -14,11 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from ingatan import timeutil
+from ingatan.integrations._quick import codex_exit_code
+from ingatan.redact.tags import strip_blocks, strip_private
 from ingatan.scope import Scope
 
 __all__ = [
     "HOOK_HARNESSES",
     "NormalizedHookPayload",
+    "codex_exit_code",
     "format_hook_output",
     "normalize_hook_payload",
     "read_transcript_assistant_delta",
@@ -51,6 +54,7 @@ class NormalizedHookPayload:
     tool_failure_text: str = ""
     is_interrupt: bool = False
     agent_type: str = ""
+    tool_use_id: str = ""
 
 
 # Claude Code's `PostToolUseFailure.error` opens with `Exit code N`; Antigravity's `result`
@@ -143,6 +147,21 @@ def _tool_outcome(payload: Mapping[str, Any], harness: str) -> tuple[int | None,
     return code, ""
 
 
+def _typed_in_antigravity(text: str) -> str:
+    """The request itself. Antigravity can hand it over in `<USER_REQUEST>`, followed by blocks
+    of its own (the local time, a change of model)."""
+    if "<USER_REQUEST>" not in text:
+        return text
+    # Private parts first: a tag inside one must not pair with a tag of the host outside it.
+    rest, had_private = strip_private(text)
+    rest, _ = strip_blocks(rest, tags=("additional_metadata", "user_settings_change"))
+    rest = rest.strip()
+    if rest.startswith("<USER_REQUEST>") and rest.endswith("</USER_REQUEST>"):
+        rest = rest[len("<USER_REQUEST>") : -len("</USER_REQUEST>")].strip()
+    # Nothing but private text must still be seen as that, and not as an empty prompt.
+    return rest or ("<private></private>" if had_private else "")
+
+
 def normalize_hook_payload(
     payload: Mapping[str, Any], harness: str = "claude-code"
 ) -> NormalizedHookPayload:
@@ -164,6 +183,7 @@ def normalize_hook_payload(
     )
     tool_exit_code, failure_text = _tool_outcome(payload, normalized_harness)
     tool_error = failure_text.strip()[:256]
+    prompt = _first_str(payload, ("prompt", "lastUserInput", "last_user_input", "user_prompt"))
     return NormalizedHookPayload(
         harness=normalized_harness,
         session_id=_first_str(
@@ -171,7 +191,7 @@ def normalize_hook_payload(
         ).strip(),
         cwd=_first_cwd(payload).strip(),
         prompt_id=_first_str(payload, ("prompt_id", "turn_id", "turnId", "promptId")).strip(),
-        prompt=_first_str(payload, ("prompt", "lastUserInput", "last_user_input", "user_prompt")),
+        prompt=_typed_in_antigravity(prompt) if normalized_harness == "antigravity" else prompt,
         source=_first_str(payload, ("source",)).strip(),
         transcript_path=_first_str(payload, ("transcript_path", "transcriptPath")).strip(),
         last_assistant_message=_first_str(
@@ -188,6 +208,7 @@ def normalize_hook_payload(
         tool_failure_text=failure_text,
         is_interrupt=_optional_bool(payload, ("is_interrupt", "isInterrupt")),
         agent_type=_first_str(payload, ("agent_type", "agentType")).strip(),
+        tool_use_id=_first_str(payload, ("tool_use_id",)).strip(),
     )
 
 
@@ -262,6 +283,10 @@ def _save_cursor(path: Path, offset: int) -> None:
             os.unlink(temp_name)
 
 
+# Antigravity writes one step per line: `{"step_index": 2, "type": "PLANNER_RESPONSE", ...}`.
+_ANTIGRAVITY_STEPS = {"planner_response": "assistant", "user_input": "user"}
+
+
 def _extract_generic_text(entry: Mapping[str, Any]) -> tuple[str, str]:
     """Return `(role_kind, text)` for Claude Code or generic/Antigravity/Codex JSONL entries."""
     if entry.get("isSidechain"):
@@ -273,6 +298,9 @@ def _extract_generic_text(entry: Mapping[str, Any]) -> tuple[str, str]:
     if content is None:
         content = entry.get("content") if "content" in entry else entry.get("text")
     text = _flatten_content(content)
+    if kind in _ANTIGRAVITY_STEPS or "step_index" in entry:
+        # Its other steps are tools, `BROWSER_SUBAGENT` among them, and what they returned.
+        return _ANTIGRAVITY_STEPS.get(kind, ""), _typed_in_antigravity(text)
     if "assistant" in kind or "model" in kind or "agent" in kind:
         return "assistant", text
     if "user" in kind or "human" in kind:

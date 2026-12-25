@@ -101,6 +101,14 @@ def _dispatch_hook(argv: Sequence[str]) -> bool:
     if parsed is None:
         return False
     event, harness, agent = parsed
+    from ingatan.integrations._quick import answer
+
+    done = answer(event, harness)
+    if done is not None:
+        with contextlib.suppress(OSError, ValueError):
+            sys.stdout.write(done)
+            sys.stdout.flush()
+        return True
     try:
         import inspect
 
@@ -135,4 +143,28 @@ def main() -> None:
         cli_app(prog_name="ingatan")
     except IngatanError as exc:
         sys.stderr.write(f"ingatan: {exc.message}\n")
+        raise SystemExit(1) from None
+    except OSError as exc:  # the output, for a command that does not catch it itself
+        sys.stderr.write(f"ingatan: {exc}\n")
+        _finish_output(quiet=True)
+        raise SystemExit(1) from None
+    except SystemExit as exc:
+        _finish_output(quiet=bool(exc.code))  # a command that failed has said why
+        raise
+
+
+def _finish_output(*, quiet: bool) -> None:
+    """Write out what is still buffered while something can be said about a failure.
+
+    Left to the interpreter's own exit, a reader that has gone (`ingatan log | head`) prints
+    "Exception ignored ..." and ends the process with status 120.
+    """
+    try:
+        sys.stdout.flush()
+    except (OSError, ValueError) as exc:
+        with contextlib.suppress(OSError, ValueError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        if not quiet and not isinstance(exc, BrokenPipeError):
+            with contextlib.suppress(OSError, ValueError):
+                sys.stderr.write(f"ingatan: cannot write the output: {exc}\n")
         raise SystemExit(1) from None

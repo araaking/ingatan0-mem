@@ -17,13 +17,13 @@ from ingatan.cli._shared import (
     BusinessOption,
     _import,
     _pick_business,
-    _resolve,
     _serve,
     app,
     cli_command,
     integrations_app,
     is_interactive,
     open_ctx,
+    scope_if_any,
 )
 from ingatan.cli.render import safe
 from ingatan.errors import ConfigError, IngatanError
@@ -379,10 +379,9 @@ def setup(
         and chosen_upfront is not None
         and (norm_scope == "global" or chosen_upfront in _GLOBAL_FIRST_CLIENTS)
     )
-    is_all = chosen_upfront == "all"
-
     if not interactive and not global_unscoped:
-        if semantic is None and not is_all:
+        # `setup --client codex --yes` is one documented command, inside a project or not.
+        if semantic is None and chosen_upfront not in _GLOBAL_FIRST_CLIENTS:
             raise ConfigError(
                 "setup needs to know whether to use semantic search. "
                 f"Pass --semantic or --no-semantic {_NO_TERMINAL}."
@@ -448,6 +447,7 @@ def setup(
         "global" if norm_scope == "global" or chosen in _GLOBAL_FIRST_CLIENTS else "project"
     )
 
+    left_out: list[str] = []
     if chosen == "claude-code":
         if effective_scope == "global":
             _configure_global_harness(
@@ -481,18 +481,27 @@ def setup(
         else:
             typer.echo(f"Detected harness(es): {', '.join(found)}")
             for name in found:
-                _configure_global_harness(
-                    name,
-                    assume_yes=assume_yes,
-                    interactive=interactive,
-                    write_gemini_md=write_gemini_md,
-                    scope=scope,
-                )
+                try:
+                    _configure_global_harness(
+                        name,
+                        assume_yes=assume_yes,
+                        interactive=interactive,
+                        write_gemini_md=write_gemini_md,
+                        scope=scope,
+                    )
+                except ConfigError as exc:
+                    if not assume_yes and not interactive:
+                        raise  # nobody can confirm: the same for every other one
+                    # A file of one client that cannot be changed must not keep the others out.
+                    left_out.append(name)
+                    typer.echo(f"{name}: {safe(exc.message)}", err=True)
 
     from ingatan.cli import doctor as doctor_checks
 
     checks = doctor_checks.run_checks(require_business=scope is not None)
     typer.echo(doctor_checks.render(checks))
+    if left_out:
+        raise ConfigError(f"Not set up: {', '.join(left_out)} (see above). The others are done.")
     if any(check.failed for check in checks):
         raise typer.Exit(1)
     typer.echo("Setup complete.")
@@ -506,10 +515,7 @@ def integrations_status(
 ) -> None:
     """Inspect detected and configured coding agent harnesses on this machine."""
     home = data_home()
-    try:
-        scope: Scope | None = _resolve(business=business)
-    except ConfigError:
-        scope = None
+    scope = scope_if_any(business)
     statuses = _import("ingatan.integrations.status", "inspect_all_integrations")(scope, home)
     if json_out:
         typer.echo(

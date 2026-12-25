@@ -193,3 +193,44 @@ def test_setup_hermes_prints_a_relative_data_folder_as_a_full_path(
     assert result.exit_code == 0, result.output
     full = (Path.cwd() / "ingatan-data").resolve()
     assert f"INGATAN_HOME: '{full}'" in result.output
+
+
+def _home() -> Path:
+    return Path.home()
+
+
+@pytest.mark.parametrize("client", ["antigravity", "codex", "opencode", "pi"])
+def test_setup_of_a_client_in_a_project_needs_only_yes(
+    invoke: Invoke, monkeypatch: pytest.MonkeyPatch, client: str
+) -> None:
+    """The command of the guides, run by a script inside a project."""
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    Path(".ingatan.toml").write_text(
+        'business = "tokoku"\nagent = "claude-code"\n', encoding="utf-8"
+    )
+    result = invoke("setup", "--client", client, "--yes")
+    assert result.exit_code == 0, result.output
+    assert "Setup complete." in result.output
+
+
+def test_setup_all_does_not_stop_at_a_file_it_cannot_change(
+    invoke: Invoke, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr("shutil.which", lambda *_args, **_kw: None)  # pyright: ignore[reportUnknownLambdaType]
+    home = _home()
+    broken = home / ".claude" / "settings.json"
+    broken.parent.mkdir()
+    broken.write_text("{ // my notes\n}", encoding="utf-8")
+    (home / ".codex").mkdir()
+    (home / ".pi").mkdir()
+    result = invoke("setup", "--all", "--yes")
+    assert result.exit_code == 1
+    assert str(broken) in result.output and "Not set up: claude-code" in result.output
+    assert broken.read_text(encoding="utf-8") == "{ // my notes\n}"
+    assert "mcp_servers.ingatan" in (home / ".codex" / "config.toml").read_text(encoding="utf-8")
+    assert (home / ".pi" / "agent" / "extensions" / "ingatan.ts").is_file()
+    # Nothing is half done for the client that failed.
+    assert not (home / ".claude.json").exists()

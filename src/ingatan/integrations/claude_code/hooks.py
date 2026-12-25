@@ -55,13 +55,17 @@ from ingatan.db import health
 from ingatan.episodes.directives import detect_directive
 from ingatan.errors import ConfigError, SchemaError
 from ingatan.integrations import _reminder, _rescue
+from ingatan.integrations._cut import redacted_end, redacted_start
 from ingatan.integrations._deadline import hook_deadline, resolve_deadline_ms
 from ingatan.integrations._hooks import (
     HOOK_HARNESSES,
+    NormalizedHookPayload,
+    codex_exit_code,
     format_hook_output,
     normalize_hook_payload,
     read_transcript_assistant_delta,
 )
+from ingatan.integrations._prompts import typed_text
 from ingatan.integrations._shared import (
     ERROR_LOG_MAX_BYTES,
     ERROR_LOG_NAME,
@@ -77,6 +81,7 @@ from ingatan.scope import (
     open_context,
     resolve_scope,
     validate_agent,
+    validate_business,
 )
 
 if TYPE_CHECKING:
@@ -99,6 +104,10 @@ SERVED_SUFFIX = ".served"
 ORPHAN_GRACE_SECONDS = 600
 CLAIMED_MAX_AGE_SECONDS = PENDING_MAX_AGE_SECONDS
 FAILURES_SUFFIX = ".failures"
+# `<session>[.<prompt id>].notice`: the harness, not a person, submitted this prompt.
+# `<session>.unsaved`: the last prompt a person typed was private and is not stored.
+NOTICE_SUFFIX = ".notice"
+UNSAVED_SUFFIX = ".unsaved"
 # Rescuing runs at the end of a session start or a stop, inside their deadline: no file is
 # started past half of it, and not for longer than this.
 RESCUE_BUDGET_SECONDS = 0.5
@@ -134,10 +143,8 @@ NO_OFFER_SOURCES = frozenset({"compact", "resume"})
 # Transcript fallback: read the file from the end in growing chunks up to this size.
 _TAIL_START = 256 * 1024
 _TAIL_MAX = 64 * 1024 * 1024
-# A prompt is cut to what is kept plus this margin before it is redacted, then to what is
-# kept: redaction never reads a huge paste, and a secret that straddles the cut is still
-# long enough to be recognised.
-_REDACT_MARGIN = 512
+# What is looked at of a shell command (a receipt keeps 500 characters).
+_COMMAND_CHARS = 4000
 # Longest prompt id kept in a pending file name (a UUID is 36).
 _PROMPT_ID_MAX = 64
 # Per-prompt recall injection (F15, opt-in via `[hooks] inject_recall = true`).
@@ -171,7 +178,12 @@ def _read_payload() -> dict[str, Any]:
     else:
         text = stream.read()
         raw = text.encode("utf-8", errors="replace") if isinstance(text, str) else bytes(text)
-    data = json.loads(raw.decode("utf-8", errors="replace").lstrip("﻿"))
+    text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
+    data = json.loads(text)
+    if "\\ud" in text or "\\uD" in text:
+        # Half an emoji (JavaScript cuts strings anywhere and sends `\ud83d`) cannot be
+        # stored, and would cost the whole turn.
+        data = json.loads(json.dumps(data, ensure_ascii=False).encode("utf-8", "replace"))
     return data if isinstance(data, dict) else {}  # pyright: ignore[reportUnknownVariableType]
 
 
@@ -198,10 +210,34 @@ def _log_note(home: Path, message: str) -> None:
         pass
 
 
-def _scope(payload: Mapping[str, Any], *, agent: str | None = None) -> Scope | None:
-    """Scope from the hook's `cwd` (nearest `.ingatan.toml`) with env overrides, or None."""
-    norm = normalize_hook_payload(payload)
-    start = Path(norm.cwd) if norm.cwd else None
+def _project_folder(payload: Mapping[str, Any], harness: str) -> Path | None:
+    """The folder whose project this session belongs to.
+
+    `cwd` follows every `cd` of the agent's shell, so by the time a turn ends it can be in
+    another project, of another business. The folder the session was opened in does not
+    move: Claude Code names it in `CLAUDE_PROJECT_DIR`, which is also where it starts the MCP
+    server; Antigravity lists its workspaces. `cwd` decides where neither says anything, and
+    inside a workspace, which may hold several projects.
+    """
+    cwd = normalize_hook_payload(payload, harness).cwd
+    if harness == "claude-code":
+        opened = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
+        if opened and find_config(Path(opened)) is not None:
+            return Path(opened)
+    elif harness == "antigravity":
+        listed = payload.get("workspacePaths")
+        names: list[Any] = listed if isinstance(listed, list) else []  # pyright: ignore[reportUnknownVariableType]
+        spaces = [Path(name) for name in names if isinstance(name, str) and name.strip()]
+        if cwd and spaces and not any(Path(cwd).is_relative_to(space) for space in spaces):
+            return spaces[0]
+    return Path(cwd) if cwd else None
+
+
+def _scope(
+    payload: Mapping[str, Any], *, agent: str | None = None, harness: str = "claude-code"
+) -> Scope | None:
+    """Scope from the session's project (nearest `.ingatan.toml`) with env overrides, or None."""
+    start = _project_folder(payload, harness)
     env = dict(os.environ)
     if agent is not None:
         env["INGATAN_AGENT"] = validate_agent(agent)
@@ -508,19 +544,29 @@ def _user_prompt(
     if not session_id or not prompt.strip():
         return format_hook_output(harness, "user-prompt", None)
     prompt, _ = strip_blocks(prompt)
-    # A rescued turn without a prompt id is completed by the next Stop only.
-    with contextlib.suppress(OSError):
-        _pending_path(scope, session_id).with_suffix(_rescue.RESCUED_SUFFIX).unlink()
+    # Without a prompt id these belong to the next Stop only.
+    plain = _pending_path(scope, session_id)
+    for suffix in (_rescue.RESCUED_SUFFIX, NOTICE_SUFFIX):
+        with contextlib.suppress(OSError):
+            plain.with_suffix(suffix).unlink()
+    typed, from_harness = typed_text(prompt, harness)
+    if from_harness and not typed.strip():
+        _mark(_pending_path(scope, session_id, norm.prompt_id).with_suffix(NOTICE_SUFFIX))
+        return format_hook_output(harness, "user-prompt", None)
+    prompt = typed
     if not prompt.strip():
         _set_aside(scope, session_id)
+        _mark(plain.with_suffix(UNSAVED_SUFFIX))
         return format_hook_output(harness, "user-prompt", None)
+    with contextlib.suppress(OSError):
+        plain.with_suffix(UNSAVED_SUFFIX).unlink()
     path = _pending_path(scope, session_id, norm.prompt_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         scope.home.chmod(0o700)
         path.parent.chmod(0o700)
     _prune_pending(path.parent)
-    stored = redact(prompt[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[: episodes.TRUNCATE_AT]
+    stored = redacted_start(prompt, episodes.TRUNCATE_AT)
     body = {
         "prompt": stored,
         "ts": timeutil.iso(timeutil.now()),
@@ -568,6 +614,14 @@ def _user_prompt(
     return format_hook_output(harness, "user-prompt", "\n".join(parts) or None)
 
 
+def _mark(path: Path) -> None:
+    """An empty file that a later hook of the session looks for."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        path.parent.chmod(0o700)
+    path.touch(mode=0o600)
+
+
 def _set_aside(scope: Scope, session_id: str) -> None:
     """A prompt that is not stored must not let its reply land on an earlier waiting prompt
     (Stop and PreCompact fall back to whatever file the session has)."""
@@ -603,6 +657,8 @@ def _prune_pending(folder: Path) -> None:
         (f"*{_reminder.USAGE_SUFFIX}", PENDING_MAX_AGE_SECONDS),
         (f"*{_reminder.USED_SUFFIX}", PENDING_MAX_AGE_SECONDS),
         (f"*{_rescue.RESCUED_SUFFIX}", PENDING_MAX_AGE_SECONDS),
+        (f"*{NOTICE_SUFFIX}", PENDING_MAX_AGE_SECONDS),
+        (f"*{UNSAVED_SUFFIX}", PENDING_MAX_AGE_SECONDS),
         (f"*{CLAIMED_SUFFIX}", CLAIMED_MAX_AGE_SECONDS),
     ):
         for old in folder.glob(pattern):
@@ -637,19 +693,26 @@ def _claim_pending_prompt(
     session_id: str,
     prompt_id: str,
     *,
-    fallback_any_prompt: bool = False,
+    any_before: float | None = None,
 ) -> Path | None:
-    """Atomically claim one pending prompt file for `session_id` via rename to `.claimed`."""
+    """Atomically claim one pending prompt file for `session_id` via rename to `.claimed`.
+
+    With `any_before`, a prompt of the session stored by then will do, the newest first.
+    """
     paths = [_pending_path(scope, session_id)]
     if prompt_id:
         paths.insert(0, _pending_path(scope, session_id, prompt_id))
-    if fallback_any_prompt:
+    if any_before is not None:
         pending_dir = scope.home / PENDING_DIR
         if pending_dir.is_dir():
             prefix = _safe_name(session_id)
             extra = sorted(
-                (p for p in pending_dir.glob(f"{prefix}.*.json") if p not in paths),
-                key=lambda p: p.stat().st_mtime,
+                (
+                    p
+                    for p in pending_dir.glob(f"{prefix}.*.json")
+                    if p not in paths and _rescue.mtime(p) <= any_before
+                ),
+                key=_rescue.mtime,
                 reverse=True,
             )
             paths.extend(extra)
@@ -676,10 +739,7 @@ def _read_claimed_prompt(claimed: Path | None, prompt: str) -> tuple[str, bool]:
         stripped, had_blocks = strip_blocks(prompt)
         if had_blocks and not stripped.strip():
             return "", True
-        return (
-            redact(stripped[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[: episodes.TRUNCATE_AT],
-            False,
-        )
+        return redacted_start(stripped, episodes.TRUNCATE_AT), False
     return "", False
 
 
@@ -779,6 +839,11 @@ def _track_call(scope: Scope, session_id: str, key: str, failed: bool) -> bool:
                 burst = tracker.record_failure(name, "", at) is not None
         if burst:  # say it once; another burst has to build up again
             events = [e for e in events if e[1] != digest]
+    if not failed and all(ok for _, _, ok in events):
+        # No failure left in the window: without the file the next success costs nothing.
+        with contextlib.suppress(OSError):
+            path.unlink()
+        return burst
     path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         scope.home.chmod(0o700)
@@ -845,8 +910,12 @@ def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) 
         return nothing
     if norm.tool_name.casefold() not in _SHELL_TOOLS or norm.is_interrupt:
         return nothing
-    command, _ = strip_blocks(norm.tool_command)
+    command = redacted_start(strip_blocks(norm.tool_command)[0], _COMMAND_CHARS)
     exit_code = norm.tool_exit_code
+    if exit_code is None and harness == "codex":
+        exit_code = codex_exit_code(norm.transcript_path, norm.tool_use_id)
+        if exit_code:
+            norm = replace(norm, tool_failure_text=_text(payload.get("tool_response")))
     if not command.strip() or exit_code is None:  # no way to tell success from failure
         return nothing
     note: str | None = None
@@ -856,7 +925,10 @@ def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) 
             if _track_call(scope, norm.session_id, _command_key(command), exit_code != 0):
                 stripped, _ = strip_blocks(norm.tool_failure_text)
                 note = _recall_for_failure(
-                    scope, norm.session_id, redact(command[:_REDACT_MARGIN]), _redact_tail(stripped)
+                    scope,
+                    norm.session_id,
+                    command,
+                    redacted_end(stripped, 2 * FAILURE_ERROR_CHARS),
                 )
         except SchemaError:
             raise
@@ -867,11 +939,11 @@ def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) 
         exit_code != 0 or any(k in lowered for k in episodes.VERIFICATION_KEYWORDS)
     ):
         error = norm.tool_error
-        if event == "post-tool-use-failure":
+        if event == "post-tool-use-failure" or harness == "codex":
             # The end of a long output is what names the failure (not `cap_trace_tail`, so
             # that a single failure does not load the search package).
             stripped, _ = strip_blocks(norm.tool_failure_text)
-            tail = _redact_tail(stripped).strip()
+            tail = redacted_end(stripped, 2 * FAILURE_ERROR_CHARS).strip()
             error = tail if len(tail) <= 160 else "..." + tail[-157:]
         ctx = open_context(scope, borrowed=True)
         try:
@@ -920,11 +992,6 @@ def _pre_tool_use(
         return nothing
     _save_served(scope, norm.session_id, ids)
     return format_hook_output(harness, "pre-tool-use", wrap_context("\n".join(lines)))
-
-
-def _redact_tail(text: str) -> str:
-    """The redacted end of `text`, with room to spare before the cut for a split secret."""
-    return redact(text[-4 * FAILURE_ERROR_CHARS :])[-2 * FAILURE_ERROR_CHARS :]
 
 
 def _post_tool_use(
@@ -979,19 +1046,20 @@ def _pre_compact(
         path = max(others, key=lambda p: p.stat().st_mtime, default=None)
     if path is None:
         return nothing
-    pending = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(pending, dict):
+    pending = _pending_body(path)
+    scope = _scope_of(scope, pending)
+    if scope.read_only:
         return nothing
-    user_text = _text(pending.get("prompt"))  # pyright: ignore[reportUnknownMemberType]
+    user_text = _text(pending.get("prompt"))
     reply = norm.last_assistant_message
     if not reply.strip():
         reply = _last_assistant_text(norm.transcript_path)
-    reply, _ = strip_blocks(reply)
+    reply = _rescue.clean_message(reply)
     if not user_text.strip() and not reply.strip():
         return nothing
     ctx = open_context(scope, borrowed=True)
     try:
-        saved = pending.get("checkpoint")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        saved = pending.get("checkpoint")
         if isinstance(saved, int):
             episodes.update_reply(ctx, saved, reply)
             return nothing
@@ -1011,15 +1079,12 @@ def _pre_compact(
 
 def _complete_checkpoint(scope: Scope, claimed: Path | None, reply: str) -> bool:
     """True when the claimed turn was already saved by PreCompact: give it the final reply."""
-    if claimed is None:
-        return False
-    pending = json.loads(claimed.read_text(encoding="utf-8"))
-    saved = pending.get("checkpoint") if isinstance(pending, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+    saved = _pending_body(claimed).get("checkpoint")
     if not isinstance(saved, int):
         return False
     ctx = open_context(scope, borrowed=True)
     try:
-        episodes.update_reply(ctx, saved, strip_blocks(reply)[0])
+        episodes.update_reply(ctx, saved, reply)
     finally:
         ctx.close()
     return True
@@ -1040,8 +1105,11 @@ def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
     if not session_id:
         return format_hook_output(harness, "stop", None)
     # The prompt's own file when the payload names it; else, or when no such file exists
-    # (the two events need not carry the same id), the one file of the session.
-    claimed = _claim_pending_prompt(scope, session_id, norm.prompt_id)
+    # (the two events need not carry the same id), the one file of the session. A notice of
+    # the harness has no file: its answer ends the turn that a person's prompt still waits in.
+    notice = _take_notice(scope, session_id, norm.prompt_id)
+    claimed = _claim_pending_prompt(scope, session_id, norm.prompt_id, any_before=notice)
+    owner = _scope_of(scope, _pending_body(claimed))
     # The claimed file goes only once the turn is saved: a Stop that dies or cannot write
     # leaves it, reply included, for a later hook to rescue.
     saved = False
@@ -1049,25 +1117,20 @@ def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
         fallback_prompt = norm.prompt if harness == "antigravity" else ""
         user_text, _ = _read_claimed_prompt(claimed, fallback_prompt)
         if user_text.strip():
-            reply = norm.last_assistant_message
-            if not reply.strip() and norm.transcript_path:
-                if harness == "claude-code":
-                    reply = _last_assistant_text(norm.transcript_path)
-                else:
-                    reply = read_transcript_assistant_delta(
-                        scope, norm.transcript_path
-                    ) or _last_assistant_text(norm.transcript_path)
+            reply = _reply_of(norm, scope, harness)
             _keep_reply(claimed, reply)
             # `capture` redacts and truncates, logs its own failures and never raises.
-            saved = _complete_checkpoint(scope, claimed, reply) or episodes.capture(
-                scope, user_text, reply, session=session_id, borrowed=True
+            saved = _complete_checkpoint(owner, claimed, reply) or episodes.capture(
+                owner, user_text, reply, session=session_id, borrowed=True
             )
         else:
             saved = True
-            if claimed is None:
+            if notice is not None:
+                _add_to_last_turn(scope, session_id, _reply_of(norm, scope, harness))
+            elif claimed is None:
                 _complete_rescued(scope, session_id, norm.prompt_id, norm.last_assistant_message)
     finally:
-        if claimed is not None and (saved or scope.read_only):
+        if claimed is not None and (saved or owner.read_only):
             with contextlib.suppress(OSError):
                 claimed.unlink()
     _rescue_orphans(scope, session_id, False, started)
@@ -1078,6 +1141,88 @@ def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
     return format_hook_output(harness, "stop", None)
 
 
+def _reply_of(norm: NormalizedHookPayload, scope: Scope, harness: str) -> str:
+    """The final reply of the turn as it may be kept: from the payload, else the transcript."""
+    reply = norm.last_assistant_message
+    if not reply.strip() and norm.transcript_path:
+        if harness != "claude-code":
+            reply = read_transcript_assistant_delta(scope, norm.transcript_path)
+        reply = reply or _last_assistant_text(norm.transcript_path)
+    return _rescue.clean_message(reply)
+
+
+def _take_notice(scope: Scope, session_id: str, prompt_id: str) -> float | None:
+    """When the prompt this Stop answers came from the harness (see `typed_text`): the time
+    it arrived. None for a prompt somebody typed."""
+    marker = _pending_path(scope, session_id, prompt_id).with_suffix(NOTICE_SUFFIX)
+    with contextlib.suppress(OSError):
+        arrived = marker.stat().st_mtime
+        marker.unlink()
+        return arrived
+    return None
+
+
+def _add_to_last_turn(scope: Scope, session_id: str, reply: str) -> None:
+    """The answer to a notice of the harness completes what a person asked for last: a task
+    that ran in the background ends there. It is put behind the reply the turn already has."""
+    unsaved = _pending_path(scope, session_id).with_suffix(UNSAVED_SUFFIX)
+    if scope.read_only or not reply.strip() or unsaved.is_file():
+        return
+    ctx = open_context(scope, borrowed=True)
+    try:
+        found = _rescue.last_turn(ctx, session_id)
+        if found is None:
+            return
+        episode_id, earlier = found
+        earlier = "" if earlier == _rescue.NO_REPLY else earlier
+        room = episodes.TRUNCATE_AT - len(reply) - 2
+        kept = earlier[: max(room, episodes.TRUNCATE_AT // 2)].rstrip()
+        episodes.update_reply(ctx, episode_id, f"{kept}\n\n{reply}" if kept else reply)
+    finally:
+        ctx.close()
+
+
+def _scope_from_pending(payload: Mapping[str, Any], harness: str) -> Scope | None:
+    """The scope a session's prompt was typed in, for an event that arrives from a folder
+    without one (the agent's shell moved out of the project meanwhile)."""
+    norm = normalize_hook_payload(payload, harness)
+    folder = data_home() / PENDING_DIR
+    if not norm.session_id or not folder.is_dir():
+        return None
+    name = _safe_name(norm.session_id)
+    waiting = [folder / f"{name}.json", *folder.glob(f"{name}.*.json")]
+    for path in sorted((p for p in waiting if p.is_file()), key=_rescue.mtime, reverse=True):
+        body = _pending_body(path)
+        business, agent = _text(body.get("business")), _text(body.get("agent"))
+        if business and agent:
+            env = {**os.environ, "INGATAN_BUSINESS": business, "INGATAN_AGENT": agent}
+            return resolve_scope(data_home(), env, report_project_choice=False)
+    return None
+
+
+def _scope_of(scope: Scope, body: Mapping[str, Any]) -> Scope:
+    """`scope`, moved to the business and agent a waiting prompt was typed in. A session whose
+    folder changed meanwhile must not store the turn (or, by its number, change another
+    episode) in the business it ended in."""
+    business, agent = _text(body.get("business")), _text(body.get("agent"))
+    if not business or not agent or (business, agent) == (scope.business, scope.agent):
+        return scope
+    return replace(
+        scope,
+        business=validate_business(business),
+        agent=validate_agent(agent),
+        read_only=scope.read_only or body.get("read_only") is True,
+    )
+
+
+def _pending_body(path: Path | None) -> dict[str, Any]:
+    """What a waiting prompt's file holds, or `{}`."""
+    if path is None:
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data if isinstance(data, dict) else {}  # pyright: ignore[reportUnknownVariableType]
+
+
 def _keep_reply(claimed: Path | None, reply: str) -> None:
     """Put the reply beside its prompt before the database is touched."""
     if claimed is None or not reply.strip():
@@ -1085,7 +1230,7 @@ def _keep_reply(claimed: Path | None, reply: str) -> None:
     with contextlib.suppress(OSError, ValueError):
         pending = json.loads(claimed.read_text(encoding="utf-8"))
         if isinstance(pending, dict):
-            body = {**pending, "reply": _rescue.clean_message(reply)}
+            body = {**pending, "reply": reply}
             _write_private(claimed, json.dumps(body, ensure_ascii=False))
 
 
@@ -1238,17 +1383,9 @@ def run(event: str, *, harness: str = "claude-code", agent: str | None = None) -
             env_deadline_ms = resolve_deadline_ms()
             with hook_deadline(env_deadline_ms, None, canonical):
                 payload = _read_payload()
-                if agent is None:
-                    scope = _scope(payload)
-                else:
-                    import inspect
-
-                    sig = inspect.signature(_scope)
-                    scope = (
-                        _scope(payload, agent=agent)
-                        if "agent" in sig.parameters
-                        else _scope(payload)
-                    )
+                scope = _scope(payload, agent=agent, harness=norm_harness)
+                if scope is None and canonical in ("stop", "pre-compact"):
+                    scope = _scope_from_pending(payload, norm_harness)
             if scope is None:
                 output = noop
             else:

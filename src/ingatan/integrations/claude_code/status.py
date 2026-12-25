@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ingatan.integrations._rescue import CLAIMED_GRACE_SECONDS, CLAIMED_SUFFIX
+from ingatan.integrations._shared import launcher_problem
 from ingatan.integrations.claude_code.install import (
     SETTINGS_FILE,
     _has_ingatan_hook,  # pyright: ignore[reportPrivateUsage]
@@ -18,6 +19,7 @@ from ingatan.integrations.claude_code.install import (
     _runs_stop_hook,  # pyright: ignore[reportPrivateUsage]
     has_old_matcher,
     hook_entries,
+    user_settings_path,
 )
 from ingatan.scope import Scope, db_path, resolve_hook_opt_in
 
@@ -48,6 +50,8 @@ class HookInstallState:
     needs_path: bool = False
     # An Ingatan hook still has the matcher of an earlier version.
     old_matcher: bool = False
+    # What is wrong with the program an Ingatan hook starts.
+    broken: str | None = None
 
     @property
     def all_installed(self) -> bool:
@@ -82,7 +86,7 @@ def _inspect_settings(path: Path) -> HookInstallState:
     if not path.is_file():
         return HookInstallState(path=path, exists=False, missing_events=tuple(hook_entries()))
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         return HookInstallState(
             path=path, exists=True, missing_events=tuple(hook_entries()), parse_error=str(exc)
@@ -101,6 +105,7 @@ def _inspect_settings(path: Path) -> HookInstallState:
     missing: list[str] = []
     has_async_stop = False
     needs_path = False
+    broken: str | None = None
     for event in hook_entries():
         entries: Any = hooks_obj.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
         if _has_ingatan_hook(entries):
@@ -112,6 +117,10 @@ def _inspect_settings(path: Path) -> HookInstallState:
                 handlers: Any = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
                 for handler in handlers if isinstance(handlers, list) else []:  # pyright: ignore[reportUnknownVariableType]
                     if _runs_ingatan_hook(handler) and not _uses_existing_abs_command(handler):
+                        broken = broken or launcher_problem(
+                            str(handler.get("command") or ""),  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
+                            is_line=not isinstance(handler.get("args"), list),  # pyright: ignore[reportUnknownMemberType]
+                        )
                         needs_path = True
                     if (
                         event == "Stop"
@@ -127,22 +136,26 @@ def _inspect_settings(path: Path) -> HookInstallState:
         has_async_stop=has_async_stop,
         needs_path=needs_path,
         old_matcher=has_old_matcher(hooks_obj),  # pyright: ignore[reportUnknownArgumentType]
+        broken=broken,
     )
 
 
-def _inspect_episodes(scope: Scope | None, home: Path) -> tuple[str | None, int]:
+def _inspect_episodes(scope: Scope | None, home: Path) -> tuple[str | None, int, str | None]:
+    """`(newest turn, how many wait for digest, why the memory file could not be read)`."""
     if scope is None:
-        return None, 0
+        return None, 0, None
     path = db_path(home, scope.business)
     if not path.is_file():
-        return None, 0
+        return None, 0, None
     try:
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return None, 0
+    except sqlite3.Error as exc:
+        return None, 0, str(exc)
     try:
         # A tool receipt is not a captured turn: it must not hide a Stop hook that fails.
         columns = {str(r[1]) for r in conn.execute("PRAGMA table_info(episodes)")}
+        if not columns:  # a file that was never migrated holds no turn
+            return None, 0, None
         turn = "actor_role NOT IN ('tool', 'tool_error')" if "actor_role" in columns else "1"
         row = conn.execute(
             f"SELECT max(CASE WHEN {turn} THEN created_at END), "
@@ -150,13 +163,9 @@ def _inspect_episodes(scope: Scope | None, home: Path) -> tuple[str | None, int]
             "FROM episodes WHERE agent = ?",
             (scope.agent,),
         ).fetchone()
-        if row is None:
-            return None, 0
-        last_at = str(row[0]) if row[0] is not None else None
-        pending_count = int(row[1] or 0)
-        return last_at, pending_count
-    except sqlite3.Error:
-        return None, 0
+        return (str(row[0]) if row[0] is not None else None), int(row[1] or 0), None
+    except sqlite3.Error as exc:
+        return None, 0, str(exc)
     finally:
         conn.close()
 
@@ -216,14 +225,19 @@ def inspect_capture_health(
     user_home: Path | None = None,
 ) -> CaptureHealth:
     """Read-only report of Claude Code capture hooks, pending prompts, episodes, and errors."""
-    last_ep, pending_eps = _inspect_episodes(scope, home)
+    last_ep, pending_eps, unreadable = _inspect_episodes(scope, home)
     pending_files, oldest_age = _inspect_pending(home)
     recent_errors, last_error_at = _inspect_errors(home)
     proj_state = _inspect_settings((project_dir or Path.cwd()) / SETTINGS_FILE)
-    user_state = _inspect_settings((user_home or Path.home()) / SETTINGS_FILE)
+    user_state = _inspect_settings(user_settings_path(user_home))
     on_path = shutil.which("ingatan") is not None
 
     warnings: list[str] = []
+    if unreadable and scope is not None:
+        warnings.append(
+            f"{db_path(home, scope.business)} cannot be read ({unreadable}), so nothing is known "
+            "about captured turns. Run `ingatan doctor`."
+        )
     if proj_state.has_async_stop:
         warnings.append(
             f'{proj_state.path} still has `"async": true` on the Stop hook '
@@ -250,6 +264,14 @@ def inspect_capture_health(
                     f"{state.path} does not show Ingatan's own tool calls to the hook, so the "
                     f"usage reminder cannot see them. Run `ingatan hooks install{flag}`."
                 )
+    for state, fix in (
+        (proj_state, "Correct or remove it, then run `ingatan hooks install`."),
+        (user_state, "Run `ingatan hooks install --user`."),
+    ):
+        if state.broken:
+            warnings.append(
+                f"An Ingatan hook in {state.path} {state.broken}, so nothing is captured. {fix}"
+            )
     installed = {*proj_state.installed_events, *user_state.installed_events}
     missing = [e for e in hook_entries() if e not in installed]
     if installed and missing:
@@ -363,6 +385,9 @@ def one_line_summary(health: CaptureHealth) -> tuple[str, str, list[str]]:
         parts.append("hooks installed")
     detail = ", ".join(parts)
     notes = list(health.warnings)
-    if has_async or (piling and health.last_episode_at is None):
+    broken = any(
+        state is not None and state.broken for state in (health.project_hooks, health.user_hooks)
+    )
+    if broken or has_async or (piling and health.last_episode_at is None):
         return "FAIL", detail, notes
     return "pass", detail, notes

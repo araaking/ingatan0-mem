@@ -12,12 +12,14 @@ import shutil
 import stat
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+import time
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ingatan.errors import ConfigError
+from ingatan.integrations._jsonedit import edit_json
 from ingatan.scope.configfile import split_comment
 
 if sys.version_info >= (3, 11):
@@ -34,10 +36,12 @@ __all__ = [
     "diff_lines",
     "ensure_managed_text_file",
     "is_ephemeral_command",
+    "launcher_problem",
     "managed_env",
     "merge_json_file",
     "merge_managed_markdown",
     "merge_toml_sections",
+    "repair_launcher",
     "resolve_ingatan_command",
     "shell_command",
     "write_change",
@@ -46,7 +50,7 @@ __all__ = [
 ERROR_LOG_NAME = "capture-errors.log"
 ERROR_LOG_MAX_BYTES = 256 * 1024
 
-_FIRST_INDENT = re.compile(r"^([ \t]+)\S", re.MULTILINE)
+BOM = "\ufeff"
 _TOML_SECTION_RE = re.compile(r"^\s*\[([^\[\]\r\n]+)\]\s*(?:#.*)?$")
 _TOML_ARRAY_TABLE_RE = re.compile(r"^\s*\[\[([^\[\]\r\n]+)\]\]\s*(?:#.*)?$")
 _WIN_META_CHARS = frozenset('&|<>^()%"')
@@ -61,6 +65,13 @@ class ConfigChange:
     before: str
     after: str
     note: str = ""
+    # A folder whose existence tells the file's owner that somebody is writing it.
+    lock: Path | None = field(default=None, compare=False)
+    # For a file its owner rewrites all the time: works the same change out again from the
+    # content of the moment, so that what was written since the preview is kept.
+    rebuild: Callable[[], ConfigChange | None] | None = field(
+        default=None, compare=False, repr=False
+    )
 
 
 def diff_lines(change: ConfigChange) -> list[str]:
@@ -76,20 +87,32 @@ def diff_lines(change: ConfigChange) -> list[str]:
     )
 
 
+def _content(path: Path) -> str | None:
+    """The text of `path` as it is now: "" when missing, None when it is not UTF-8."""
+    try:
+        return path.read_bytes().decode("utf-8") if path.is_file() else ""
+    except UnicodeDecodeError:
+        return None
+
+
+def _changed_error(change: ConfigChange) -> ConfigError:
+    return ConfigError(
+        f"{change.path} changed since the diff was shown, so nothing was written. "
+        "Run the command again."
+    )
+
+
 def check_change(change: ConfigChange) -> None:
     """Raise `ConfigError` if `write_change(change)` would refuse or fail (nothing is written)."""
     target = change.path.resolve()
     try:
-        now = target.read_bytes().decode("utf-8") if target.is_file() else ""
-    except UnicodeDecodeError:
-        now = None
+        now = _content(target)
     except OSError as exc:
         raise ConfigError(f"Cannot read {change.path}: {exc}") from exc
     if now != change.before:
-        raise ConfigError(
-            f"{change.path} changed since the diff was shown, so nothing was written. "
-            "Run the command again."
-        )
+        if change.rebuild is None:
+            raise _changed_error(change)
+        change.rebuild()  # says itself why it cannot be merged into any more
     folder = target.parent
     while not folder.exists() and folder != folder.parent:
         folder = folder.parent
@@ -99,43 +122,90 @@ def check_change(change: ConfigChange) -> None:
         raise ConfigError(f"Cannot write {change.path}: the file is not writable.")
 
 
+# The owner takes a lock that has not been touched for this long for a leftover.
+_LOCK_STALE_SECONDS = 10.0
+_LOCK_WAIT_SECONDS = 15.0
+
+
+@contextlib.contextmanager
+def _owner_lock(lock: Path | None) -> Iterator[None]:
+    """Hold the lock folder of the program that owns the file, the way that program does."""
+    if lock is None or not lock.parent.is_dir():
+        yield
+        return
+    give_up = time.monotonic() + _LOCK_WAIT_SECONDS
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            with contextlib.suppress(OSError):
+                if time.time() - lock.stat().st_mtime > _LOCK_STALE_SECONDS:
+                    lock.rmdir()
+                    continue
+            if time.monotonic() >= give_up:
+                raise ConfigError(
+                    f"{lock} is held by another program, so nothing was written. "
+                    "Run the command again."
+                ) from None
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            lock.rmdir()
+
+
 def write_change(change: ConfigChange) -> None:
     """Write `change.after` to `change.path`, replacing the file atomically.
 
     A symlinked file is written through to its target. Refuses if the file changed
-    between diff preview and confirmation.
+    between diff preview and confirmation, unless the change can be worked out again
+    (`ConfigChange.rebuild`). The comparison is repeated right before the file is replaced:
+    not every program that writes these files takes a lock.
     """
     try:
-        target = change.path.resolve()
-        try:
-            now = target.read_bytes().decode("utf-8") if target.is_file() else ""
-        except UnicodeDecodeError:
-            now = None
-        if now != change.before:
-            raise ConfigError(
-                f"{change.path} changed since the diff was shown, so nothing was written. "
-                "Run the command again."
-            )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            mode = stat.S_IMODE(target.stat().st_mode) if target.is_file() else 0o600
-        except OSError:
-            mode = 0o600
-        fd, temp_name = tempfile.mkstemp(
-            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(change.after.encode("utf-8"))
-            with contextlib.suppress(OSError):
-                os.chmod(temp_name, mode)
-            os.replace(temp_name, target)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(temp_name)
-            raise
-    except OSError as exc:
+        with _owner_lock(change.lock):
+            for _ in range(5):
+                target = change.path.resolve()
+                if _content(target) == change.before and _replace(target, change):
+                    return
+                if change.rebuild is None:
+                    raise _changed_error(change)
+                fresh = change.rebuild()
+                if fresh is None:  # somebody else made the same change meanwhile
+                    return
+                change = fresh
+            raise _changed_error(change)
+    except (OSError, UnicodeEncodeError) as exc:
         raise ConfigError(f"Cannot write {change.path}: {exc}") from exc
+
+
+def _replace(target: Path, change: ConfigChange) -> bool:
+    """Put `change.after` in place; False when `target` changed while it was being written."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    old = target.stat() if target.is_file() else None
+    fd, temp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(change.after.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        with contextlib.suppress(OSError):
+            os.chmod(temp_name, stat.S_IMODE(old.st_mode) if old else 0o600)
+        if old is not None and hasattr(os, "chown"):
+            # Under sudo the file must not end up owned by root.
+            with contextlib.suppress(OSError):
+                os.chown(temp_name, old.st_uid, old.st_gid)
+        if _content(target) != change.before:
+            os.unlink(temp_name)
+            return False
+        os.replace(temp_name, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp_name)
+        raise
+    return True
 
 
 _EPHEMERAL_MARKERS = ("/.cache/uv/", "/uv/archive-", "/uv/builds-", "/pip/", "/_npx/")
@@ -214,6 +284,60 @@ def shell_command(cmd: str, *args: str, is_windows: bool | None = None) -> str:
     return " ".join([shlex.quote(cmd), *(shlex.quote(a) for a in args)])
 
 
+_FIRST_WORD = re.compile(r"""\s*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\])+""")
+
+
+def _program_of(command: str, is_line: bool) -> str:
+    program = command.strip()
+    if is_line and (match := _FIRST_WORD.match(program)):
+        program = match.group()
+        with contextlib.suppress(ValueError):
+            program = "".join(shlex.split(program, posix=os.name != "nt")).strip('"')
+    return program
+
+
+def launcher_problem(command: str, *, is_line: bool = False) -> str | None:
+    """What is wrong with the program a config file starts, or None. Nothing is started.
+
+    `command` is the program itself, or with `is_line` a shell command line. Only a full path
+    can be judged: it is what an uninstalled or moved Ingatan leaves behind in the files of
+    other programs. A bare name is looked up in the other program's PATH, not in this one.
+    """
+    program = _program_of(command, is_line)
+    path = Path(program).expanduser() if program else None
+    if path is None or not path.is_absolute() or path.is_file():
+        return None
+    return f"starts {program}, which does not exist"
+
+
+def repair_launcher(entry: dict[str, Any], cmd: str, *, is_line: bool = False) -> bool:
+    """Point `entry["command"]` at `cmd` when it names an `ingatan` program that is gone.
+
+    True when it did. Everything else of the entry, arguments included, stays; so does a
+    launcher that is not Ingatan's own (`uvx`), which may be missing for another reason.
+    `command` is a program, a shell line (`is_line`), or a list that starts with the program.
+    """
+    command = entry.get("command")
+    if isinstance(command, list) and command:
+        words: list[Any] = command  # pyright: ignore[reportUnknownVariableType]
+        if _is_gone(str(words[0]), False):
+            entry["command"] = [cmd, *words[1:]]
+            return True
+    elif isinstance(command, str) and _is_gone(command, is_line):
+        rest = _FIRST_WORD.sub("", command, count=1) if is_line else ""
+        entry["command"] = (shell_command(cmd) if is_line else cmd) + rest
+        return True
+    return False
+
+
+def _is_gone(command: str, is_line: bool) -> bool:
+    name = _program_of(command, is_line).replace("\\", "/").rsplit("/", 1)[-1].casefold()
+    return (
+        name in ("ingatan", "ingatan.exe")
+        and launcher_problem(command, is_line=is_line) is not None
+    )
+
+
 def append_capped_log(path: Path, line: str, *, max_bytes: int = ERROR_LOG_MAX_BYTES) -> None:
     """Append `line` to `path`, dropping the oldest complete lines past `max_bytes`."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -257,29 +381,57 @@ def merge_json_file(
     *,
     by_hand_hint: str,
     note: str = "",
+    lock: Path | None = None,
+    owner_rewrites: bool = False,
 ) -> ConfigChange | None:
-    """Read a JSON object file, apply `mutator(data)`, and return `ConfigChange` if changed."""
+    """Read a JSON object file, apply `mutator(data)`, and return `ConfigChange` if changed.
+
+    Only what `mutator` changes is written: the other bytes of the file stay (`edit_json`).
+    `lock` and `owner_rewrites` are for a file whose owner may write it at the same moment,
+    see `ConfigChange`.
+    """
     try:
         before = path.read_bytes().decode("utf-8") if path.is_file() else ""
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"Cannot read {path}: {exc}. {by_hand_hint}") from exc
+    mark = BOM if before.startswith(BOM) else ""
+    text = before[len(mark) :]
     data: dict[str, Any] = {}
-    if before.strip():
+    if text.strip():
         try:
-            parsed = json.loads(before)
-        except json.JSONDecodeError as exc:
+            parsed = json.loads(text)
+        except (ValueError, RecursionError) as exc:
             raise ConfigError(f"{path} is not valid JSON ({exc}). {by_hand_hint}") from exc
         if not isinstance(parsed, dict):
             raise ConfigError(f"{path} does not hold a JSON object. {by_hand_hint}")
         data = parsed  # pyright: ignore[reportUnknownVariableType]
     if not mutator(data):
         return None
-    indent_match = _FIRST_INDENT.search(before)
-    indent: str | int = indent_match.group(1) if indent_match else 2
-    after = json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
-    if "\r\n" in before:
-        after = after.replace("\n", "\r\n")
-    return ConfigChange(path=path, before=before, after=after, note=note)
+    if text.strip():
+        after = mark + edit_json(text, data)
+    else:
+        after = mark + json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        if "\r\n" in text:
+            after = after.replace("\n", "\r\n")
+
+    def rebuild() -> ConfigChange | None:
+        return merge_json_file(
+            path,
+            mutator,
+            by_hand_hint=by_hand_hint,
+            note=note,
+            lock=lock,
+            owner_rewrites=True,
+        )
+
+    return ConfigChange(
+        path=path,
+        before=before,
+        after=after,
+        note=note,
+        lock=lock,
+        rebuild=rebuild if owner_rewrites else None,
+    )
 
 
 def _format_toml_value(value: Any) -> str:
@@ -387,7 +539,9 @@ def _value_extent(lines: list[str], idx: int, col: int) -> tuple[int, str]:
     return last, lines[last][end:]
 
 
-def _upsert_toml_keys_in_block(block_lines: list[str], values: Mapping[str, Any]) -> list[str]:
+def _upsert_toml_keys_in_block(
+    block_lines: list[str], values: Mapping[str, Any], *, ending: str = ""
+) -> list[str]:
     """Update or append keys in an existing `[section]` line block, preserving comments.
 
     A replaced value keeps the spaces and trailing `# comment` that followed the old one.
@@ -415,16 +569,42 @@ def _upsert_toml_keys_in_block(block_lines: list[str], values: Mapping[str, Any]
         else:
             result.extend(block_lines[idx : last + 1])
         idx = last + 1
-    # Insert missing keys before trailing blank lines so formatting stays tidy.
+    # After the last key: the blank lines and comments below it belong to the next table.
     insert_at = len(result)
-    while insert_at > 1 and not result[insert_at - 1].strip():
+    while insert_at > 1 and result[insert_at - 1].strip()[:1] in ("", "#"):
         insert_at -= 1
     additions = [
-        f"{_format_toml_key(k)} = {_format_toml_value(v)}"
+        f"{_format_toml_key(k)} = {_format_toml_value(v)}{ending}"
         for k, v in values.items()
         if k not in seen
     ]
     return result[:insert_at] + additions + result[insert_at:]
+
+
+_TOML_KEY_START = re.compile(r"""^\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.\- \t])+=""")
+
+
+def _toml_blocks(lines: list[str]) -> tuple[list[str], list[tuple[str, bool, list[str]]]]:
+    """The lines before the first table, and `(name, is array, lines)` of every table.
+
+    A line inside a multi-line string or array is never a header, whatever it looks like:
+    instructions kept in a config file may well quote a `[table]`.
+    """
+    preamble: list[str] = []
+    blocks: list[tuple[str, bool, list[str]]] = []
+    current = preamble
+    idx = 0
+    while idx < len(lines):
+        header, is_array = _toml_header_key(lines[idx])
+        last = idx
+        if header is not None:
+            current = []
+            blocks.append((header, is_array, current))
+        elif match := _TOML_KEY_START.match(lines[idx]):
+            last, _ = _value_extent(lines, idx, match.end())
+        current.extend(lines[idx : last + 1])
+        idx = last + 1
+    return preamble, blocks
 
 
 def merge_toml_sections(
@@ -437,74 +617,58 @@ def merge_toml_sections(
 ) -> ConfigChange | None:
     """Safely upsert TOML `[section]` tables, keeping top-level keys above all `[tables]`.
 
-    Validates both existing and resulting TOML with `tomllib.loads` so an invalid source
-    file or merge never damages user configuration.
+    Lines that are not changed keep their bytes. Validates both existing and resulting TOML
+    with `tomllib.loads` so an invalid source file or merge never damages user configuration.
     """
     try:
         before = path.read_bytes().decode("utf-8") if path.is_file() else ""
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"Cannot read {path}: {exc}. {by_hand_hint}") from exc
-    if before.strip():
+    mark = BOM if before.startswith(BOM) else ""
+    text = before[len(mark) :]
+    if text.strip():
         try:
-            tomllib.loads(before)
+            tomllib.loads(text)
         except Exception as exc:
             raise ConfigError(f"{path} is not valid TOML ({exc}). {by_hand_hint}") from exc
 
-    newline = "\r\n" if "\r\n" in before else "\n"
-    raw_lines = before.replace("\r\n", "\n").splitlines() if before else []
-
-    preamble: list[str] = []
-    blocks: list[tuple[str, bool, list[str]]] = []
-    current_name: str | None = None
-    current_is_array = False
-    current_lines: list[str] = []
-
-    for line in raw_lines:
-        header, is_array = _toml_header_key(line)
-        if header is not None:
-            if current_name is None:
-                preamble = current_lines
-            else:
-                blocks.append((current_name, current_is_array, current_lines))
-            current_name = header
-            current_is_array = is_array
-            current_lines = [line]
-        else:
-            current_lines.append(line)
-    if current_name is None:
-        preamble = current_lines
-    else:
-        blocks.append((current_name, current_is_array, current_lines))
+    ending = "\r" if "\r\n" in text else ""  # the lines below keep what stands before "\n"
+    # Not `splitlines`: a string may hold U+2028 and other characters that it splits at.
+    preamble, blocks = _toml_blocks(text.split("\n") if text.strip() else [])
 
     updated_sections: set[str] = set()
-    new_blocks: list[tuple[str, bool, list[str]]] = []
+    out_lines = list(preamble)
     for name, is_array, lines in blocks:
-        # Remove dotted sub-tables when replacing a table we own (e.g. [mcp_servers.ingatan.env]).
-        if not is_array and any(name.startswith(f"{owned}.") for owned in replace_sections):
+        # A sub-table that says the same as a key written here ([mcp_servers.ingatan.env])
+        # goes; any other one (Codex keeps tool approvals there) is the user's and stays.
+        owned = next((o for o in replace_sections if name.startswith(f"{o}.")), None)
+        if owned and name[len(owned) + 1 :].split(".")[0].strip("\"'") in sections.get(owned, {}):
             continue
         if not is_array and name in sections:
             updated_sections.add(name)
             if name in replace_sections:
-                lines = _render_toml_section(name, sections[name])
+                lines = [f"{line}{ending}" for line in _render_toml_section(name, sections[name])]
             else:
-                lines = _upsert_toml_keys_in_block(lines, sections[name])
-        new_blocks.append((name, is_array, lines))
+                lines = _upsert_toml_keys_in_block(lines, sections[name], ending=ending)
+        out_lines.extend(lines)
 
-    for name, values in sections.items():
-        if name not in updated_sections:
-            new_blocks.append((name, False, _render_toml_section(name, values)))
-
-    out_lines: list[str] = list(preamble)
-    for _, _, block in new_blocks:
+    new = [(name, values) for name, values in sections.items() if name not in updated_sections]
+    if out_lines and not out_lines[-1]:
+        out_lines.pop()  # what follows the last newline of the file
+    elif out_lines and new:
+        out_lines[-1] += ending
+    for name, values in new:
         if out_lines and out_lines[-1].strip():
-            out_lines.append("")
-        out_lines.extend(block)
-    after_lf = "\n".join(out_lines).rstrip("\n") + "\n"
+            out_lines.append(ending)
+        out_lines.extend(f"{line}{ending}" for line in _render_toml_section(name, values))
+    merged = "\n".join(out_lines)
+    if new or text.endswith("\n") or not text:
+        merged += "\n"
     try:
-        tomllib.loads(after_lf)
+        tomllib.loads(merged)
     except Exception as exc:
         raise ConfigError(f"Generated invalid TOML for {path}: {exc}. {by_hand_hint}") from exc
-    after = after_lf.replace("\n", newline)
+    after = mark + merged
     if after == before:
         return None
     return ConfigChange(path=path, before=before, after=after, note=note)
@@ -526,23 +690,20 @@ def merge_managed_markdown(
     newline = "\r\n" if "\r\n" in before else "\n"
     start_tag = f"<!-- {marker}:start -->"
     end_tag = f"<!-- {marker}:end -->"
-    block = f"{start_tag}\n{body.strip()}\n{end_tag}"
-    normalized = before.replace("\r\n", "\n")
+    block = f"{start_tag}\n{body.strip()}\n{end_tag}".replace("\n", newline)
 
+    # From the last start tag before an end tag: a start tag whose end somebody deleted must
+    # not take the user's own text below it along.
     pattern = re.compile(
-        rf"{re.escape(start_tag)}.*?{re.escape(end_tag)}",
+        rf"{re.escape(start_tag)}(?:(?!{re.escape(start_tag)}).)*?{re.escape(end_tag)}",
         re.DOTALL,
     )
-    if pattern.search(normalized):
-        after_lf = pattern.sub(lambda _: block, normalized, count=1)
-        if not after_lf.endswith("\n"):
-            after_lf += "\n"
-    elif normalized.strip():
-        after_lf = normalized.rstrip("\n") + "\n\n" + block + "\n"
+    if pattern.search(before):
+        after = pattern.sub(lambda _: block, before, count=1)
+    elif before.strip():
+        after = before.rstrip("\r\n") + newline * 2 + block + newline
     else:
-        after_lf = block + "\n"
-
-    after = after_lf.replace("\n", newline)
+        after = block + newline
     if after == before:
         return None
     return ConfigChange(path=path, before=before, after=after, note=note)

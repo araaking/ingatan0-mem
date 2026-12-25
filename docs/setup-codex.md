@@ -14,7 +14,9 @@ Inspect installation state with `ingatan integrations status`.
 
 Marks follow the other guides: **not verified** means the TOML/hook pattern follows
 Codex CLI conventions and has not been run end-to-end against a live Codex session
-on every platform.
+on every platform. On 2026-12-25 a headless session of Codex 0.179.0 on Linux, with a
+stand-in model, ran the hooks as installed here: the brief reached the model, the turn and
+a failed command were captured, and the eight tools were offered.
 
 ## Local (stdio): automatic setup or manual config
 
@@ -42,10 +44,10 @@ Running `ingatan setup --client codex --yes` atomically merges the following int
    version are wrapped into that shape. Approve new hooks once with `/hooks` in Codex.
    Running `ingatan setup` again adds the events an older install does not have.
 
-   Codex has no `PostToolUseFailure`; failed commands arrive on `PostToolUse`. **Not verified:**
-   Codex does not document the shape of a shell command's `tool_response`, so a receipt (and
-   failure recall) is made only when the payload says how the command ended (an exit code,
-   `success` or an error flag). Otherwise the hook does nothing.
+   Codex has no `PostToolUseFailure`; failed commands arrive on `PostToolUse`, with their
+   output but without their exit code. Ingatan reads the code from the `CommandExecution` item
+   that Codex has written to its session file by then (**verified** with Codex 0.179.0, headless);
+   where neither says how the command ended, no receipt is made.
 
    Turns that `Stop` never saved are rescued, and `[hooks] usage_reminder` works, as in
    [setup-claude-code.md](setup-claude-code.md); a reply is read back only from the `Stop`

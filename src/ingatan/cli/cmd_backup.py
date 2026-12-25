@@ -21,6 +21,7 @@ from ingatan.cli._shared import (
     hooks_app,
     is_interactive,
     require_database,
+    scope_if_any,
 )
 from ingatan.cli.render import safe
 from ingatan.errors import ConfigError, NotFoundError, ValidationError
@@ -490,15 +491,14 @@ def hooks_install(
 ) -> None:
     """Add Ingatan's hooks to Claude Code's settings.json, after showing the change."""
     module = "ingatan.integrations.claude_code.install"
-    relative: Path = _import(module, "SETTINGS_FILE")
-    base = Path.home() if user else Path.cwd()
-    change = (
-        _import(module, "global_hooks_change")(base)
-        if user
-        else _import(module, "hooks_change")(base / relative)
-    )
+    if user:
+        settings: Path = _import(module, "user_settings_path")()
+        change = _import(module, "global_hooks_change")()
+    else:
+        settings = Path.cwd() / _import(module, "SETTINGS_FILE")
+        change = _import(module, "hooks_change")(settings)
     if change is None:
-        typer.echo(f"{base / relative} already runs the Ingatan hooks. Nothing to change.")
+        typer.echo(f"{settings} already runs the Ingatan hooks. Nothing to change.")
         return
     typer.echo(
         f"This {'changes' if change.note else 'adds'} the Ingatan hooks "
@@ -530,9 +530,6 @@ def hooks_status(
     status_mod = _import("ingatan.integrations.claude_code.status", "inspect_capture_health")
     render_fn = _import("ingatan.integrations.claude_code.status", "render_status")
     home = data_home()
-    try:
-        scope = _resolve(business=business)
-    except ConfigError:
-        scope = None
+    scope = scope_if_any(business)
     health = status_mod(scope, home)
     typer.echo(safe(render_fn(health), keep_newlines=True))

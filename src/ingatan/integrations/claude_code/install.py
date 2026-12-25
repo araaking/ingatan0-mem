@@ -13,7 +13,10 @@ the server, so that the caller can report it.
 from __future__ import annotations
 
 import json
+import os
 import sys
+from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,7 @@ from ingatan.integrations._shared import (
     diff_lines,
     managed_env,
     merge_json_file,
+    repair_launcher,
     resolve_ingatan_command,
     write_change,
 )
@@ -35,6 +39,7 @@ __all__ = [
     "SERVER_NAME",
     "SETTINGS_FILE",
     "ConfigChange",
+    "claude_json_path",
     "diff_lines",
     "global_hooks_change",
     "global_install_changes",
@@ -44,6 +49,8 @@ __all__ = [
     "hooks_change",
     "mcp_entry_change",
     "own_start",
+    "start_of",
+    "user_settings_path",
     "write_change",
 ]
 
@@ -53,11 +60,47 @@ SERVER_ENTRY: dict[str, Any] = {"command": "ingatan", "args": ["serve"]}
 BY_HAND = "Add the server yourself: claude mcp add --scope project ingatan -- ingatan serve"
 
 
+GLOBAL_BY_HAND = "Add the server yourself: claude mcp add --scope user ingatan -- ingatan serve"
+
+
+def _config_folder(home_dir: Path | None, env: Mapping[str, str] | None) -> tuple[Path, bool]:
+    """Claude Code's own folder, and whether `CLAUDE_CONFIG_DIR` moved it."""
+    source = os.environ if env is None else env
+    moved = (source.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if moved:
+        return Path(moved), True
+    return (home_dir if home_dir is not None else Path.home()) / ".claude", False
+
+
+def user_settings_path(home_dir: Path | None = None, env: Mapping[str, str] | None = None) -> Path:
+    """The user's `settings.json`: `~/.claude/`, or the folder `CLAUDE_CONFIG_DIR` names."""
+    return _config_folder(home_dir, env)[0] / SETTINGS_FILE.name
+
+
+def claude_json_path(home_dir: Path | None = None, env: Mapping[str, str] | None = None) -> Path:
+    """The file with Claude Code's user-scope MCP servers.
+
+    `~/.claude.json`; inside the folder when `CLAUDE_CONFIG_DIR` is set; and in either case
+    the older `.config.json` of that folder where it still exists (checked with 2.1.358).
+    """
+    folder, moved = _config_folder(home_dir, env)
+    older = folder / ".config.json"
+    if older.is_file() and older.stat().st_size:
+        return older
+    return (folder if moved else folder.parent) / ".claude.json"
+
+
+def _lock_of(path: Path) -> Path:
+    """The folder Claude Code makes while it writes one of its files, and waits for when
+    somebody else made it (seen with 2.1.358, for `.claude.json` and `settings.json`)."""
+    return path.with_name(f"{path.name}.lock")
+
+
 def _read(project_dir: Path) -> tuple[Path, str, dict[str, Any], dict[str, Any]]:
     """The file's path, its text, its content and its `mcpServers` object (added if absent)."""
     path = project_dir / MCP_FILE
     try:
-        before = path.read_bytes().decode("utf-8") if path.is_file() else ""
+        before = path.read_bytes().decode("utf-8-sig") if path.is_file() else ""
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"Cannot read {path}: {exc}. {BY_HAND}") from exc
     data: dict[str, Any] = {}
@@ -75,7 +118,7 @@ def _read(project_dir: Path) -> tuple[Path, str, dict[str, Any], dict[str, Any]]
     return path, before, data, servers  # pyright: ignore[reportUnknownVariableType]
 
 
-def _start_of(entry: Any) -> str | None:
+def start_of(entry: Any) -> str | None:
     """How an entry starts a server: its command line or its URL. None when it has neither."""
     if not isinstance(entry, dict):
         return None
@@ -88,7 +131,7 @@ def _start_of(entry: Any) -> str | None:
     return None
 
 
-_DEFAULT_START = _start_of(SERVER_ENTRY)
+_DEFAULT_START = start_of(SERVER_ENTRY)
 
 
 def own_start(project_dir: Path) -> str | None:
@@ -97,7 +140,7 @@ def own_start(project_dir: Path) -> str | None:
 
     Raises `ConfigError` when the file cannot be read as JSON.
     """
-    start = _start_of(_read(project_dir)[3].get(SERVER_NAME))
+    start = start_of(_read(project_dir)[3].get(SERVER_NAME))
     return None if start == _DEFAULT_START else start
 
 
@@ -116,7 +159,7 @@ def mcp_entry_change(project_dir: Path) -> ConfigChange | None:
         if not isinstance(servers, dict):
             raise ConfigError(f"`mcpServers` in {path} is not a JSON object. {BY_HAND}")
         existing = servers.get(SERVER_NAME)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-        if _start_of(existing) is not None:
+        if start_of(existing) is not None:
             return False
         entry: dict[str, Any] = (
             {**existing, **SERVER_ENTRY} if isinstance(existing, dict) else dict(SERVER_ENTRY)  # pyright: ignore[reportUnknownArgumentType]
@@ -127,37 +170,46 @@ def mcp_entry_change(project_dir: Path) -> ConfigChange | None:
     return merge_json_file(path, mutate, by_hand_hint=BY_HAND)
 
 
-def global_mcp_change(home_dir: Path | None = None) -> ConfigChange | None:
-    """Register `ingatan serve` globally in `~/.claude.json` under `mcpServers.ingatan`."""
-    user_home = home_dir if home_dir is not None else Path.home()
-    path = user_home / ".claude.json"
+def global_mcp_change(
+    home_dir: Path | None = None, *, env: Mapping[str, str] | None = None
+) -> ConfigChange | None:
+    """Register `ingatan serve` for every project, under `mcpServers.ingatan` of Claude Code's
+    own state file (`claude_json_path`).
+
+    A running Claude Code writes that file at any moment. So the entry is added under Claude
+    Code's lock, to the content the file has then, and no other byte of it is written anew.
+    """
+    path = claude_json_path(home_dir, env)
     cmd = resolve_ingatan_command()
-    env = managed_env("claude-code")
+    server_env = managed_env("claude-code", env=env)
 
     def mutate(data: dict[str, Any]) -> bool:
         servers = data.setdefault("mcpServers", {})
         if not isinstance(servers, dict):
-            raise ConfigError(f"`mcpServers` in {path} is not a JSON object. {BY_HAND}")
+            raise ConfigError(f"`mcpServers` in {path} is not a JSON object. {GLOBAL_BY_HAND}")
         existing = servers.get(SERVER_NAME)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-        if _start_of(existing) is not None:
-            return False
+        if isinstance(existing, dict) and start_of(existing) is not None:
+            return repair_launcher(existing, cmd)  # pyright: ignore[reportUnknownArgumentType]
         base = dict(existing) if isinstance(existing, dict) else {}  # pyright: ignore[reportUnknownArgumentType]
         servers[SERVER_NAME] = {
             **base,
             "type": "stdio",
             "command": cmd,
             "args": ["serve"],
-            "env": env,
+            "env": server_env,
         }
         return True
 
-    return merge_json_file(path, mutate, by_hand_hint=BY_HAND)
+    return merge_json_file(
+        path, mutate, by_hand_hint=GLOBAL_BY_HAND, lock=_lock_of(path), owner_rewrites=True
+    )
 
 
-def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
-    """Register Ingatan's Claude Code hooks in `~/.claude/settings.json`."""
-    user_home = home_dir if home_dir is not None else Path.home()
-    settings_path = user_home / SETTINGS_FILE
+def global_hooks_change(
+    home_dir: Path | None = None, *, env: Mapping[str, str] | None = None
+) -> ConfigChange | None:
+    """Register Ingatan's Claude Code hooks in the user's `settings.json`."""
+    settings_path = user_settings_path(home_dir, env)
     cmd = resolve_ingatan_command()
     # Keep bare `ingatan` when resolved via fallback; use resolved path when available so
     # desktop/IDE runs without interactive shell PATH still reach the hook binary.
@@ -177,8 +229,8 @@ def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
         hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
-        changed = False
         widened = _update_matchers(hooks)  # pyright: ignore[reportUnknownArgumentType]
+        changed = _repair_hooks(hooks, cmd)  # pyright: ignore[reportUnknownArgumentType]
         for event, entry in entries.items():
             current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
             if current is None:
@@ -200,21 +252,18 @@ def global_hooks_change(home_dir: Path | None = None) -> ConfigChange | None:
                     migrated = True
         return changed or migrated or widened
 
-    raw_change = merge_json_file(settings_path, mutate, by_hand_hint=_HOOKS_BY_HAND)
-    if raw_change is None:
-        return None
-    return ConfigChange(
-        path=raw_change.path,
-        before=raw_change.before,
-        after=raw_change.after,
-        note=_note(migrated, widened),
+    change = merge_json_file(
+        settings_path, mutate, by_hand_hint=_HOOKS_BY_HAND, lock=_lock_of(settings_path)
     )
+    return None if change is None else replace(change, note=_note(migrated, widened))
 
 
-def global_install_changes(home_dir: Path | None = None) -> list[ConfigChange]:
+def global_install_changes(
+    home_dir: Path | None = None, *, env: Mapping[str, str] | None = None
+) -> list[ConfigChange]:
     """Changes for global Claude Code setup (`~/.claude.json` + `~/.claude/settings.json`)."""
     changes: list[ConfigChange] = []
-    for change in (global_mcp_change(home_dir), global_hooks_change(home_dir)):
+    for change in (global_mcp_change(home_dir, env=env), global_hooks_change(home_dir, env=env)):
         if change is not None:
             changes.append(change)
     return changes
@@ -318,6 +367,22 @@ def _update_matchers(hooks: dict[str, Any]) -> bool:
     return changed
 
 
+def _repair_hooks(hooks: dict[str, Any], cmd: str) -> bool:
+    """Point the hooks of an Ingatan that was moved or uninstalled at `cmd`.
+
+    For the user's own file only: a project file may be shared, and a path that is missing
+    here can be right on somebody else's machine."""
+    changed = False
+    for entries in hooks.values():
+        for entry in entries if isinstance(entries, list) else []:  # pyright: ignore[reportUnknownVariableType]
+            handlers = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            for handler in handlers if isinstance(handlers, list) else []:  # pyright: ignore[reportUnknownVariableType]
+                if _runs_ingatan_hook(handler):
+                    is_line = not isinstance(handler.get("args"), list)  # pyright: ignore[reportUnknownMemberType]
+                    changed = repair_launcher(handler, cmd, is_line=is_line) or changed  # pyright: ignore[reportUnknownArgumentType]
+    return changed
+
+
 def has_old_matcher(hooks: dict[str, Any]) -> bool:
     """Whether `_update_matchers` would change something in this `hooks` object."""
     return _update_matchers(json.loads(json.dumps(hooks)))
@@ -370,11 +435,11 @@ def _has_ingatan_hook(entries: Any) -> bool:
 
 def _user_level_events(settings_path: Path) -> set[str]:
     """Events whose Ingatan hook is already in the user-level settings (for another file)."""
-    user_file = Path.home() / SETTINGS_FILE
+    user_file = user_settings_path()
     try:
         if user_file.resolve() == settings_path.resolve() or not user_file.is_file():
             return set()
-        parsed = json.loads(user_file.read_bytes().decode("utf-8"))
+        parsed = json.loads(user_file.read_bytes().decode("utf-8-sig"))
     except (OSError, ValueError):
         return set()
     hooks = parsed.get("hooks") if isinstance(parsed, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
@@ -402,14 +467,14 @@ def hooks_change(settings_path: Path) -> ConfigChange | None:
         hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
-        changed = False
         widened = _update_matchers(hooks)  # pyright: ignore[reportUnknownArgumentType]
+        changed = False
         # An event the user-level file already runs would fire twice here (the brief injected
         # twice, episodes offered twice), so it is left out of the project file.
         covered = _user_level_events(settings_path)
         if covered:
             print(
-                f"ingatan: {Path.home() / SETTINGS_FILE} already runs the Ingatan hooks "
+                f"ingatan: {user_settings_path()} already runs the Ingatan hooks "
                 f"({', '.join(e for e in entries if e in covered)}) for every project; "
                 f"adding them to {settings_path} would run them twice, so those were skipped.",
                 file=sys.stderr,
@@ -439,15 +504,10 @@ def hooks_change(settings_path: Path) -> ConfigChange | None:
                     migrated = True
         return changed or migrated or widened
 
-    raw_change = merge_json_file(settings_path, mutate, by_hand_hint=_HOOKS_BY_HAND)
-    if raw_change is None:
-        return None
-    return ConfigChange(
-        path=raw_change.path,
-        before=raw_change.before,
-        after=raw_change.after,
-        note=_note(migrated, widened),
+    change = merge_json_file(
+        settings_path, mutate, by_hand_hint=_HOOKS_BY_HAND, lock=_lock_of(settings_path)
     )
+    return None if change is None else replace(change, note=_note(migrated, widened))
 
 
 def _note(migrated: bool, widened: bool) -> str:

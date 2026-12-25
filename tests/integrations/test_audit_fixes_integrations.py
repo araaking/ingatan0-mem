@@ -28,10 +28,9 @@ def test_ts_plugins_neutralize_context_tags_before_wrapping() -> None:
     oc = render_opencode_plugin("ingatan", {"INGATAN_AGENT": "opencode"})
     pi = render_pi_extension("ingatan", {"INGATAN_AGENT": "pi"})
     for src in (oc, pi):
-        assert "neutralizeContextTags" in src
-        assert r"/<\s*\/?\s*ingatan-context\s*>/gi" in src
-        assert "const safeBrief = neutralizeContextTags(brief);" in src
-        assert "`<ingatan-context>\\n${safeBrief}\\n</ingatan-context>`" in src
+        # What it does to the tags: test_typescript_plugins.py.
+        wrapped = r"`<ingatan-context>\n${neutralizeTags(brief)}\n</ingatan-context>`"
+        assert src.count("</ingatan-context>") == src.count(wrapped) == 1
 
 
 def test_opencode_plugin_guards_async_race_and_bounds_collections() -> None:
@@ -40,7 +39,10 @@ def test_opencode_plugin_guards_async_race_and_bounds_collections() -> None:
     assert "briefPromises" in src
     assert "setBounded" in src and "addBounded" in src
     transform = src.split('"experimental.chat.system.transform"', 1)[1].split("event:", 1)[0]
-    assert transform.index("addBounded(injectedSessions") < transform.index("await fetchBrief(")
+    # Two requests at once share one fetch; each adds the brief to its own system prompt
+    # (behaviour: test_typescript_plugins.py).
+    assert "injectedSessions" not in src
+    assert transform.index("await fetchBrief(") < transform.index("output.system.push(")
     idle = src.split('kind === "session.idle"', 1)[1]
     assert "assistantMessageIds.delete(msgId)" in idle
 

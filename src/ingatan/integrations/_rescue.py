@@ -23,10 +23,17 @@ from typing import Any
 
 from ingatan import episodes, timeutil
 from ingatan.errors import IngatanError, ValidationError
+from ingatan.integrations._cut import redacted_start
 from ingatan.integrations._hooks import _extract_generic_text  # pyright: ignore[reportPrivateUsage]
-from ingatan.redact import redact
 from ingatan.redact.tags import strip_blocks
-from ingatan.scope import EmbeddingConfig, Scope, open_context, validate_agent
+from ingatan.scope import (
+    Context,
+    EmbeddingConfig,
+    Scope,
+    open_context,
+    validate_agent,
+    validate_business,
+)
 
 __all__ = [
     "CLAIMED_SUFFIX",
@@ -35,6 +42,8 @@ __all__ = [
     "RESCUED_SUFFIX",
     "clean_message",
     "complete_rescued",
+    "last_turn",
+    "mtime",
     "rescue",
     "safe_name",
     "write_private",
@@ -54,7 +63,6 @@ CLAIMED_GRACE_SECONDS = 60
 MAX_FILES = 5
 _MAX_LOOKED_AT = 100
 _TRANSCRIPT_TAIL = 4 * 1024 * 1024
-_REDACT_MARGIN = 512
 _BUSY_MS = 200
 
 
@@ -64,8 +72,7 @@ def safe_name(session_id: str) -> str:
 
 def clean_message(text: str) -> str:
     """A prompt or reply as a pending file keeps it: stripped of private blocks, redacted, cut."""
-    stripped, _ = strip_blocks(text)
-    return redact(stripped[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[: episodes.TRUNCATE_AT]
+    return redacted_start(strip_blocks(text)[0], episodes.TRUNCATE_AT)
 
 
 def write_private(path: Path, body: str) -> None:
@@ -96,7 +103,7 @@ def _text(body: dict[str, Any], key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _mtime(path: Path) -> float:
+def mtime(path: Path) -> float:
     try:
         return path.stat().st_mtime
     except OSError:
@@ -144,10 +151,21 @@ def reply_from_transcript(path: str, prompt: str, prompt_id: str, since: str) ->
 
 def _idle(path: Path, body: dict[str, Any], session: str, now: float) -> bool:
     """Whether nothing of this session has been written for `IDLE_SECONDS`."""
-    newest = max((_mtime(p) for p in path.parent.glob(f"{session}.*")), default=0.0)
+    newest = max((mtime(p) for p in path.parent.glob(f"{session}.*")), default=0.0)
     if transcript := _text(body, "transcript"):
-        newest = max(newest, _mtime(Path(transcript)))
+        newest = max(newest, mtime(Path(transcript)))
     return now - newest >= IDLE_SECONDS
+
+
+def last_turn(ctx: Context, session: str) -> tuple[int, str] | None:
+    """`(id, reply)` of the newest turn of this session that still waits for its digest."""
+    row = ctx.business.execute(
+        "SELECT id, assistant_text FROM episodes WHERE agent = ? AND session = ? "
+        f"AND status = 'pending' AND NOT {episodes.receipts_sql(ctx.business)} "
+        "ORDER BY id DESC LIMIT 1",
+        (ctx.scope.agent, session[: episodes.SESSION_MAX]),
+    ).fetchone()
+    return None if row is None else (int(row[0]), str(row[1]))
 
 
 def _owner(scope: Scope, session: str) -> str | None:
@@ -185,7 +203,7 @@ def _save(scope: Scope, agent: str, session: str, body: dict[str, Any]) -> int |
             if not saved[1].strip() or saved[1] == NO_REPLY:
                 episodes.update_reply(ctx, saved[0], reply)
             return saved[0]
-        reply = strip_blocks(reply)[0]
+        reply = clean_message(reply)
         return episodes.record(
             ctx, prompt, reply if reply.strip() else NO_REPLY, session=session, created_at=since
         )
@@ -198,9 +216,14 @@ def complete_rescued(scope: Scope, marker: Path, reply: str) -> None:
     body = _read_body(marker)
     if body is None or not isinstance(body.get("checkpoint"), int):
         return
-    ctx = open_context(replace(scope, agent=validate_agent(_text(body, "agent"))), borrowed=True)
+    owner = replace(
+        scope,
+        agent=validate_agent(_text(body, "agent")),
+        business=validate_business(_text(body, "business") or scope.business),
+    )
+    ctx = open_context(owner, borrowed=True)
     try:
-        episodes.update_reply(ctx, body["checkpoint"], reply)
+        episodes.update_reply(ctx, body["checkpoint"], clean_message(reply))
     finally:
         ctx.close()
     marker.unlink(missing_ok=True)
@@ -226,7 +249,7 @@ def rescue(
     now = time.time()
     current = safe_name(current_session)
     waiting = [*folder.glob("*.json"), *folder.glob(f"*{CLAIMED_SUFFIX}")]
-    waiting.sort(key=_mtime)
+    waiting.sort(key=mtime)
     done = 0
     for path in waiting[:_MAX_LOOKED_AT]:
         if done >= MAX_FILES or time.monotonic() >= stop_at:
@@ -234,7 +257,7 @@ def rescue(
         session = path.name.split(".", 1)[0]
         claimed = path.name.endswith(CLAIMED_SUFFIX)
         if claimed:
-            if now - _mtime(path) < CLAIMED_GRACE_SECONDS:
+            if now - mtime(path) < CLAIMED_GRACE_SECONDS:
                 continue
         elif session == current and not fresh_start:
             continue
@@ -273,7 +296,8 @@ def rescue(
             break
         if not claimed and episode is not None and "checkpoint" not in body:
             marker = path.with_suffix(RESCUED_SUFFIX)
-            write_private(marker, json.dumps({"checkpoint": episode, "agent": agent}))
+            owner = {"checkpoint": episode, "agent": agent, "business": scope.business}
+            write_private(marker, json.dumps(owner))
         taken.unlink(missing_ok=True)
         done += 1
     return done

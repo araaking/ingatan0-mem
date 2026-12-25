@@ -394,7 +394,7 @@ def test_config_error_goes_to_stderr_with_a_nonzero_exit(
         [sys.executable, "-m", "ingatan.mcp.server"],
         input=b"",
         capture_output=True,
-        cwd=tmp_path,
+        cwd=tmp_path.anchor,  # no `.ingatan.toml` of this machine is above it
         env=env,
         timeout=60,
     )

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from ingatan import episodes, facts
+from ingatan.integrations import _cut
 from ingatan.integrations.claude_code import hooks
 from ingatan.scope import Context, remember_project_choice
 
@@ -258,17 +259,18 @@ def test_a_huge_prompt_is_cut_before_it_is_redacted(
     ingatan_home: Path,
 ) -> None:
     seen: list[int] = []
-    real = hooks.redact
+    real = _cut.redact
 
     def measuring(text: str) -> str:
         seen.append(len(text))
         return real(text)
 
-    monkeypatch.setattr(hooks, "redact", measuring)
+    monkeypatch.setattr(_cut, "redact", measuring)
     base = {"session_id": SESSION, "cwd": str(project)}
     huge = "x" * 1_000_000 + f" {KEY}"
     call(monkeypatch, capsys, "user-prompt", {**base, "prompt": f"kunci saya {KEY} " + huge})
-    assert seen and max(seen) <= episodes.TRUNCATE_AT + 512
+    # The cut may move to the end of the token it falls in, so that no secret is halved.
+    assert seen and max(seen) <= episodes.TRUNCATE_AT + 512 + 8192
     pending = (ingatan_home / "pending" / f"{SESSION}.json").read_text(encoding="utf-8")
     assert KEY not in pending
 
@@ -431,7 +433,7 @@ def test_claude_codes_own_event_names_are_accepted(
     seen: list[str] = []
     monkeypatch.setitem(hooks.EVENTS, event, lambda payload, scope: seen.append(event) or None)
     monkeypatch.setattr(hooks, "_read_payload", lambda: {})
-    monkeypatch.setattr(hooks, "_scope", lambda payload: SimpleNamespace(home=ingatan_home))
+    monkeypatch.setattr(hooks, "_scope", lambda payload, **_: SimpleNamespace(home=ingatan_home))
     assert hooks.run(alias) == 0
     assert seen == [event]
 
