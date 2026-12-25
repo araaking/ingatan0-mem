@@ -182,6 +182,12 @@ def test_typed_text(prompt: str, expected: tuple[str, bool] | None) -> None:
     assert typed_text(prompt) == (expected or (prompt, False))
 
 
+def test_codex_threads_of_its_own_are_no_turns() -> None:
+    prompt = "## Memory Writing Agent: Phase 2 (Consolidation)\nYou are a Memory Writing Agent."
+    assert typed_text(prompt, "codex") == ("", True)
+    assert typed_text(prompt) == (prompt, False)
+
+
 def test_typed_text_is_linear_on_hostile_input() -> None:
     import time
 

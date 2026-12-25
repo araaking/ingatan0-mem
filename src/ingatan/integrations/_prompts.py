@@ -37,9 +37,18 @@ _COMMAND = re.compile(r"<command-name>\s*([^<]{1,200}?)\s*</command-name>")
 _ARGS_OPEN, _ARGS_CLOSE = "<command-args>", "</command-args>"
 
 
-def typed_text(prompt: str) -> tuple[str, bool]:
+# How the prompts begin that Codex gives its own threads when it tidies up its memories (0.179).
+_CODEX_THREADS = (
+    "## Memory Writing Agent: Phase 2 (Consolidation)",
+    "Consolidate the supplied rollout summaries into `memory_summary.md`",
+)
+
+
+def typed_text(prompt: str, harness: str = "claude-code") -> tuple[str, bool]:
     """`(what a person typed, whether something of the harness was taken out)`."""
     text = prompt.lstrip()
+    if harness == "codex" and text.startswith(_CODEX_THREADS):
+        return "", True
     if not text.startswith("<"):  # the harness writes nothing of its own behind typed text
         return prompt, False
     command = _COMMAND.search(text)

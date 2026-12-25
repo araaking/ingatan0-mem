@@ -549,7 +549,7 @@ def _user_prompt(
     for suffix in (_rescue.RESCUED_SUFFIX, NOTICE_SUFFIX):
         with contextlib.suppress(OSError):
             plain.with_suffix(suffix).unlink()
-    typed, from_harness = typed_text(prompt)
+    typed, from_harness = typed_text(prompt, harness)
     if from_harness and not typed.strip():
         _mark(_pending_path(scope, session_id, norm.prompt_id).with_suffix(NOTICE_SUFFIX))
         return format_hook_output(harness, "user-prompt", None)
