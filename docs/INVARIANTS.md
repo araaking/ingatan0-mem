@@ -41,6 +41,8 @@ and `global` tiers is always CLI-only (`by_user=True`).
 - `tests/audit/test_undo.py`
 - `tests/audit/test_audit3_undo_order.py`
 - `tests/audit/test_audit3c_ord.py`
+- `tests/audit/test_undo_out_of_order.py`
+- `tests/test_stateful_undo.py`
 - `tests/proposals/test_proposals.py`
 - `tests/facts/test_derived_from.py`
 - `tests/facts/test_feedback.py::test_misleading_ratings_mark_check_first_appear_in_review_and_undo_reverses`
@@ -254,7 +256,9 @@ preserving pinned, `rule`, and `procedure` priority and the brief character budg
 and `ingatan repair` copies only live rows, so deleted facts do not come back. `repair` and
 `restore` hold `store.lock` exclusively and refuse while another process uses the store.
 Database files are never opened or read by other means in a process that may hold a connection
-to them.
+to them. A file that is moved or replaced while a server has it open, or whose `-wal` is deleted,
+is noticed before the next tool call and before every commit: nothing is read from or saved to a
+file that is no longer the memory.
 
 **Guarded by.**
 - `tests/cli/test_repair.py::test_a_lost_database_is_not_replaced_by_an_empty_one`
@@ -262,8 +266,14 @@ to them.
 - `tests/cli/test_repair.py::test_repair_and_restore_refuse_while_another_process_uses_the_store`
 - `tests/mcp/test_damaged_server.py::test_serve_on_a_damaged_store_answers_and_recovers`
 - `tests/concurrency/test_reopen_keeps_locks.py`
+- `tests/db/test_replaced_store.py`
+- `tests/mcp/test_replaced_store_server.py`
 
 **Known gaps.**
 - On a file system without advisory locks the store is not locked at all.
+- A copy written over the same file (`cp backup.db tokoku.db`) keeps its inode and cannot be told
+  from SQLite's own writes. `ingatan restore` is the safe way to put a copy back.
+- When a `-wal` was deleted and another process has already started a new one, the commits of one
+  of the two logs are lost.
 - A server started by an Ingatan older than the store lock is noticed only on Linux (through
   `/proc`).
