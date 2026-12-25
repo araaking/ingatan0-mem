@@ -1,7 +1,7 @@
 # Public-benchmark results
 
 First results of Ingatan on two public long-term-memory benchmarks, LongMemEval-S and
-LoCoMo. Everything here was run by us, once, on one machine. The files behind every number are in
+LoCoMo. Everything here was run by us, once per configuration. The files behind every number are in
 [`results/`](results/); the harness and the exact commands are in [README.md](README.md).
 Nothing on this page was copied from another project, except the clearly labelled
 orientation tables at the end.
@@ -18,6 +18,8 @@ disagree.
 - **2026-12-21** (Linux, Python 3.13.5, commit `30c4d53`):
   - **Refreshed LoCoMo local-embedding (`-e5`) retrieval runs**: `locomo-turn-e5` and `locomo-session-e5` rerun with v0.5/v0.6 multi-chunk top-2 pooling and the contiguous vector matrix cache (the four `longmemeval-s-*` runs remain at their original commits/dates above).
   - **Offline epistemic & agent-task suites**: `Ingatan-Epistemic-v1` (60-case bilingual 6-axis suite via `python -m benchmarks epistemic`) and `evals.tasks` v2 (20 action-verified tasks via `python -m evals.tasks`).
+- **2026-12-25** (Linux, Python 3.13.5, commit `38753cc`):
+  - **All four word-index retrieval runs and both LoCoMo `-e5` runs**, rerun after the ranking changes of that day (the conversation around a turn counts, English question words are dropped). The changes were tuned on every second LongMemEval-S question and every second LoCoMo conversation, and judged on the other half: there `recall_any@5` went `0.884 -> 0.887` and `mrr` `0.771 -> 0.791` on LoCoMo (750 questions), and `0.957 -> 0.970` and `0.905 -> 0.907` on LongMemEval-S (235). The LongMemEval-S files come from three `--shard` processes run at the same time and put together in dataset order. `longmemeval-s-turn-e5` and all question-answering runs were **not** rerun; they stay at the commits above.
 
 | dataset | data file | sha256 | questions |
 |---|---|---|---|
@@ -60,14 +62,14 @@ Answerable questions only. Gold sessions are those the benchmark marks as eviden
 
 | file | n | recall_any@5 | recall_all@5 | coverage@5 | ndcg@5 | recall_any@10 | mrr | unit | embedding model |
 |---|---|---|---|---|---|---|---|---|---|
-| `longmemeval-s-turn` | 470 | 0.964 | 0.834 | 0.908 | 0.881 | 0.987 | 0.910 | turn | none |
+| `longmemeval-s-turn` | 470 | 0.972 | 0.847 | 0.921 | 0.891 | 0.985 | 0.915 | turn | none |
 | `longmemeval-s-turn-rerun` | 470 | 0.955 | 0.830 | 0.901 | 0.859 | 0.977 | 0.882 | turn | none |
-| `longmemeval-s-session` | 470 | 0.968 | 0.845 | 0.917 | 0.893 | 0.989 | 0.920 | session | none |
+| `longmemeval-s-session` | 470 | 0.972 | 0.851 | 0.921 | 0.898 | 0.987 | 0.925 | session | none |
 | `longmemeval-s-turn-e5` | 470 | 0.981 | 0.874 | 0.937 | 0.917 | 0.989 | 0.940 | turn | xenova/multilingual-e5-small |
-| `locomo-turn` | 1536 | 0.895 | 0.780 | 0.834 | 0.764 | 0.951 | 0.778 | turn | none |
-| `locomo-session` | 1536 | 0.919 | 0.804 | 0.859 | 0.787 | 0.964 | 0.799 | session | none |
-| `locomo-turn-e5` | 1536 | 0.906 | 0.791 | 0.846 | 0.773 | 0.962 | 0.786 | turn | xenova/multilingual-e5-small |
-| `locomo-session-e5` | 1536 | 0.926 | 0.806 | 0.864 | 0.786 | 0.964 | 0.797 | session | xenova/multilingual-e5-small |
+| `locomo-turn` | 1536 | 0.899 | 0.787 | 0.841 | 0.780 | 0.951 | 0.798 | turn | none |
+| `locomo-session` | 1536 | 0.920 | 0.806 | 0.861 | 0.788 | 0.964 | 0.799 | session | none |
+| `locomo-turn-e5` | 1536 | 0.911 | 0.796 | 0.852 | 0.784 | 0.965 | 0.797 | turn | xenova/multilingual-e5-small |
+| `locomo-session-e5` | 1536 | 0.924 | 0.806 | 0.864 | 0.787 | 0.965 | 0.798 | session | xenova/multilingual-e5-small |
 
 `recall_any@5`: at least one gold session in the top 5. `recall_all@5`: every gold session in the
 top 5. `coverage@5`: share of the gold sessions in the top 5. `ndcg@5` and `mrr` are defined in the
@@ -79,25 +81,42 @@ LongMemEval-S
 
 | file | knowledge-update (72) | multi-session (121) | single-session-assistant (56) | single-session-preference (30) | single-session-user (64) | temporal-reasoning (127) |
 |---|---|---|---|---|---|---|
-| `longmemeval-s-turn` | 1.000 / 0.986 | 0.967 / 0.678 | 1.000 / 1.000 | 0.800 / 0.800 | 0.984 / 0.984 | 0.953 / 0.756 |
+| `longmemeval-s-turn` | 1.000 / 0.986 | 0.967 / 0.694 | 1.000 / 1.000 | 0.900 / 0.900 | 0.984 / 0.984 | 0.961 / 0.764 |
 | `longmemeval-s-turn-rerun` | 1.000 / 0.986 | 0.975 / 0.653 | 1.000 / 1.000 | 0.700 / 0.700 | 1.000 / 1.000 | 0.929 / 0.780 |
-| `longmemeval-s-session` | 1.000 / 0.986 | 0.967 / 0.711 | 1.000 / 1.000 | 0.833 / 0.833 | 0.969 / 0.969 | 0.969 / 0.764 |
+| `longmemeval-s-session` | 1.000 / 0.986 | 0.983 / 0.719 | 1.000 / 1.000 | 0.833 / 0.833 | 0.969 / 0.969 | 0.969 / 0.780 |
 | `longmemeval-s-turn-e5` | 1.000 / 0.986 | 0.983 / 0.736 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 0.945 / 0.795 |
 
 LoCoMo
 
 | file | multi-hop (282) | open-domain (92) | single-hop (841) | temporal (321) |
 |---|---|---|---|---|
-| `locomo-turn` | 0.819 / 0.298 | 0.663 / 0.457 | 0.946 / 0.946 | 0.891 / 0.860 |
-| `locomo-session` | 0.858 / 0.337 | 0.685 / 0.478 | 0.964 / 0.964 | 0.922 / 0.888 |
-| `locomo-turn-e5` | 0.826 / 0.298 | 0.696 / 0.478 | 0.952 / 0.952 | 0.913 / 0.891 |
-| `locomo-session-e5` | 0.876 / 0.333 | 0.728 / 0.500 | 0.963 / 0.963 | 0.928 / 0.897 |
+| `locomo-turn` | 0.812 / 0.305 | 0.663 / 0.478 | 0.951 / 0.951 | 0.907 / 0.869 |
+| `locomo-session` | 0.855 / 0.348 | 0.685 / 0.467 | 0.964 / 0.964 | 0.928 / 0.891 |
+| `locomo-turn-e5` | 0.833 / 0.309 | 0.685 / 0.489 | 0.956 / 0.956 | 0.925 / 0.894 |
+| `locomo-session-e5` | 0.876 / 0.340 | 0.696 / 0.489 | 0.962 / 0.962 | 0.931 / 0.897 |
 
-Without the model, the weak LongMemEval-S type is single-session-preference (0.800 at 5 for the turn
-unit, 0.833 for the session unit); the 2026-12-06 local-model run lifts it to 1.000. Multi-session
-questions need every gold session, so `recall_all@5` is lowest there (0.678 turn / 0.711 session
-without the model, 0.736 with the 2026-12-06 local-model run). On LoCoMo, multi-hop has the lowest
-`recall_all@5` (0.298 for turn and 0.337 for session on the 2026-12-17 word index).
+Without the model, the weak LongMemEval-S type is single-session-preference (0.900 at 5 for the turn
+unit, 0.833 for the session unit, 30 questions); the 2026-12-06 local-model run lifts it to 1.000.
+Multi-session questions need every gold session, so `recall_all@5` is lowest there (0.694 turn / 0.719
+session without the model, 0.736 with the 2026-12-06 local-model run). On LoCoMo, multi-hop has the
+lowest `recall_all@5` (0.305 for turn and 0.348 for session).
+
+### What changed on 2026-12-25
+
+The previous runs (2026-12-17; the `-e5` ones 2026-12-21) against these, question by question. The
+interval is a paired bootstrap of the difference (95%).
+
+| file | recall_any@5 | up / down | recall_all@5 | up / down | mrr | interval of the mrr difference |
+|---|---|---|---|---|---|---|
+| `longmemeval-s-turn` | 0.964 -> 0.972 | 4 / 0 | 0.834 -> 0.847 | 7 / 1 | 0.910 -> 0.915 | -0.002 to +0.013 |
+| `longmemeval-s-session` | 0.968 -> 0.972 | 2 / 0 | 0.845 -> 0.851 | 4 / 1 | 0.920 -> 0.925 | -0.003 to +0.013 |
+| `locomo-turn` | 0.895 -> 0.899 | 17 / 10 | 0.780 -> 0.787 | 17 / 6 | 0.778 -> 0.798 | +0.013 to +0.026 |
+| `locomo-session` | 0.919 -> 0.920 | 7 / 6 | 0.804 -> 0.806 | 6 / 3 | 0.799 -> 0.799 | -0.005 to +0.004 |
+| `locomo-turn-e5` | 0.906 -> 0.911 | 18 / 10 | 0.791 -> 0.796 | 15 / 7 | 0.786 -> 0.797 | +0.005 to +0.017 |
+| `locomo-session-e5` | 0.926 -> 0.924 | 4 / 7 | 0.806 -> 0.806 | 3 / 3 | 0.797 -> 0.798 | -0.002 to +0.004 |
+
+The gain is in the turn unit, where the words around a turn were not used before; a whole session is
+one text, so there is little left to add. Most `recall_any@5` differences are a handful of questions.
 
 ### Reproducibility
 
@@ -108,8 +127,11 @@ latest write). Results across small edits remain stable to around one question i
 
 ### What the embedding model does to retrieval
 
-`longmemeval-s-turn-e5` was recorded on the 2026-12-06 baseline (`3ce5aa0`); `locomo-turn-e5` and
-`locomo-session-e5` were rerun on 2026-12-21 (`30c4d53`):
+`longmemeval-s-turn-e5` was recorded on the 2026-12-06 baseline (`3ce5aa0`). `locomo-turn-e5` and
+`locomo-session-e5` were rerun on 2026-12-25 (`38753cc`) and are above the word index of the same
+commit: `0.911 / 0.796` against `0.899 / 0.787` (turn) and `0.924 / 0.806` against `0.920 / 0.806`
+(session), `recall_any@5 / recall_all@5`. How they got there, with the figures of 2026-12-21
+(`30c4d53`):
 
 - Against the 2026-12-06 baseline (`3ce5aa0`), LongMemEval-S turn-unit `recall_any@5` went from
   0.953 to 0.981 and `recall_all@5` from 0.830 to 0.874.
@@ -117,7 +139,7 @@ latest write). Results across small edits remain stable to around one question i
   (`0.893 -> 0.870` `recall_any@5`, `0.779 -> 0.755` `recall_all@5`, `0.724` MRR) and turn-unit
   reached `0.890 / 0.777` (`0.750` MRR). Under v0.5/v0.6 (`30c4d53`, combining sliding-window
   multi-chunk top-2 pooling, the contiguous vector matrix cache, and v0.5 ranking/entity-bridge
-  improvements), both LoCoMo `-e5` runs recovered and now surpass the word index:
+  improvements), both LoCoMo `-e5` runs recovered and passed the word index of 2026-12-17:
   - `locomo-session-e5`: `recall_any@5` `0.870 -> 0.926` (+0.056; word index `0.919`),
     `recall_all@5` `0.755 -> 0.806` (+0.051; word index `0.804`), `mrr` `0.724 -> 0.797` (+0.073),
     with multi-hop `recall_any@5` `0.791 -> 0.876` (+0.085) and single-hop `0.911 -> 0.963` (+0.052).
@@ -319,7 +341,7 @@ LongMemEval-S retrieval, the same 470 answerable questions, `recall_any@5` / `re
 | Uteke v0.24.0, local embedding model | 98.3% | 87.9% |
 | MemPalace, raw mode | 96.6% | 85.7% |
 | agentmemory, BM25 only | 96.2% | 84.7% |
-| Ingatan, word index only (`longmemeval-s-turn`) | 96.4% | 83.4% |
+| Ingatan, word index only (`longmemeval-s-turn`) | 97.2% | 84.7% |
 | Ingatan, with the local model (`longmemeval-s-turn-e5`) | 98.1% | 87.4% |
 
 LoCoMo retrieval, the same 1,536 questions, `recall_any@5` / `recall_all@5`:
@@ -328,8 +350,8 @@ LoCoMo retrieval, the same 1,536 questions, `recall_any@5` / `recall_all@5`:
 |---|---|---|
 | Uteke, default fusion | 0.840 | 0.716 |
 | Uteke, FTS5 only | 0.829 | 0.710 |
-| Ingatan, word index only (`locomo-turn`) | 0.895 | 0.780 |
-| Ingatan, with the local model (`locomo-turn-e5`) | 0.906 | 0.791 |
+| Ingatan, word index only (`locomo-turn`) | 0.899 | 0.787 |
+| Ingatan, with the local model (`locomo-turn-e5`) | 0.911 | 0.796 |
 
 ### Published QA orientation (from peer papers, different harnesses)
 

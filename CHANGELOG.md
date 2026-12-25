@@ -36,6 +36,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Database performance indexes (migration `0026_perf_indexes.sql`)**: added forward-only idempotent partial index `facts_live_superseded` and covering indexes `fact_embeddings_model_dims` / `note_embeddings_model_dims` (schema version `26`).
 
 ### Changed
+- **Retrieval benchmarks rerun at `38753cc`**: with the word index, `recall_any@5 / recall_all@5` went `0.964 / 0.834 → 0.972 / 0.847` on LongMemEval-S and `0.895 / 0.780 → 0.899 / 0.787` on LoCoMo (turn unit; `mrr` `0.778 → 0.798`). Details and the half that was not used for tuning: [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 - **English question words are dropped like the Indonesian ones (`search/stopwords.py`)**: `why`, `many`, `much`, `during`, `because`, `every` and others no longer count as topic words.
 - **A rule or preference saved without `kind`, `review_after` or an interval is `stable` (`facts/create.py`)**: it used to turn into `check first` after 30 days and never reached the rules file. Facts and procedures stay `volatile`; stored facts do not change.
 - **Hook calls with nothing to record are answered before Ingatan is loaded** (about `140 → 32 ms` on Linux and macOS).

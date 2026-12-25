@@ -1,7 +1,7 @@
 # Ingatan eval report
 
-Date: 2026-12-22  
-Result: 109 scenarios: 107 pass, 0 fail, 2 xfail, 0 xpass, 0 skipped  
+Date: 2026-12-25  
+Result: 110 scenarios: 108 pass, 0 fail, 2 xfail, 0 xpass, 0 skipped  
 Embeddings: local (xenova/multilingual-e5-small)  
 Network attempts during the run: 0
 
@@ -9,21 +9,22 @@ Network attempts during the run: 0
 
 | Metric | Value | Target |
 |---|---|---|
-| recall@5 | 99.2% (125 checks) | over 80% |
-| hit@1 | 95.2% (125 checks) | higher is better |
-| MRR@10 | 0.870 (125 checks) | higher is better |
-| stale rate | 0.0% (158 recall checks) | under 5% |
-| leak rate | 0.0% (0 of 267 results) | 0 |
-| tokens per brief | mean 85, max 256 (25 briefs) | about 1,000 |
-| tokens per recall | mean 43 (158 recalls) | reported |
-| recall time | p50 8.4 ms, p95 12.4 ms | reported (machine-dependent) |
+| recall@5 | 99.2% (126 checks) | over 80% |
+| shown@5 | 99.2% (126 checks) | equal to recall@5 |
+| hit@1 | 95.2% (126 checks) | higher is better |
+| MRR@10 | 0.871 (126 checks) | higher is better |
+| stale rate | 0.0% (159 recall checks) | under 5% |
+| leak rate | 0.0% (0 of 271 results) | 0 |
+| tokens per brief | mean 88, max 256 (26 briefs) | about 1,000 |
+| tokens per recall | mean 115 (159 recalls) | reported |
+| recall time | p50 8.5 ms, p95 13.3 ms | reported (machine-dependent) |
 
 ## Per-category metrics
 
 | Category | Checks | recall@5 | hit@1 | MRR@10 |
 |---|---|---|---|---|
 | accent | 1 | 100.0% | 100.0% | 1.000 |
-| brief | 3 | 100.0% | 100.0% | 1.000 |
+| brief | 4 | 100.0% | 100.0% | 1.000 |
 | conflict | 18 | 100.0% | 100.0% | 0.800 |
 | dedupe | 2 | 100.0% | 100.0% | 0.750 |
 | filter | 1 | 100.0% | 100.0% | 1.000 |
@@ -61,6 +62,7 @@ Definitions are in `evals/README.md`.
 | brief-05-satu-fakta-sangat-panjang-tidak-mengosongkan-brief | brief | pattern | PASS |  |
 | brief-06-pins-di-atas-batas | brief | pattern | PASS |  |
 | brief-07-koreksi-pengguna | brief | pattern | PASS |  |
+| brief-08-aturan-tidak-kedaluwarsa | brief | pattern | PASS |  |
 | brief-incident-01-fakta-stabil-prioritas-cold-start | brief | incident | PASS |  |
 | brief-incident-02-check-first-tidak-menggusur-fakta-inti | brief | incident | PASS |  |
 | conflict-01-fakta-mirip-ditandai | conflict | pattern | PASS |  |
@@ -189,6 +191,7 @@ Reason: Model E5 lokal bawaan memberi pasangan ini kemiripan 0,815, di bawah rec
 | brief-04-urutan-bagian-global-bisnis-agen | tokoku/seo-agent | 119 | 1000 |
 | brief-05-satu-fakta-sangat-panjang-tidak-mengosongkan-brief | tokoku/asisten | 195 | 300 |
 | brief-06-pins-di-atas-batas | tokoku/asisten | 96 | 1000 |
+| brief-08-aturan-tidak-kedaluwarsa | tokoku/asisten | 149 | 1000 |
 | brief-incident-01-fakta-stabil-prioritas-cold-start | proyekku/asisten | 96 | 120 |
 | brief-incident-02-check-first-tidak-menggusur-fakta-inti | proyekku/asisten | 168 | 250 |
 | forget-01-fakta-agen-sendiri | tokoku/asisten | 19 | 1000 |

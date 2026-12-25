@@ -412,6 +412,8 @@ this setting.
   recovered from `0.870 / 0.755` (`0.724` MRR) on `3ce5aa0` to **`0.926 / 0.806` (`0.797` MRR)**
   (surpassing the word index `0.919 / 0.804`), and `locomo-turn-e5` rose from `0.890 / 0.777`
   (`0.750` MRR) to **`0.906 / 0.791` (`0.786` MRR)** (surpassing the word index `0.895 / 0.780`).
+  On 2026-12-25 (`38753cc`) they stand at `0.924 / 0.806` and `0.911 / 0.796`, against `0.920 / 0.806`
+  and `0.899 / 0.787` for the word index.
 - A vector is written only while its fact or note row exists, in `ingatan reindex` too: a
   fact or note forgotten, or a note replaced by a new ingest, while the model ran gets no vector.
 - **Contiguous vector matrix cache** (`src/ingatan/search/embed.py`): when `numpy` is installed,
