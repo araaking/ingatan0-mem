@@ -25,9 +25,16 @@ ingatan setup --all --yes
 
 ## Scope behavior
 
-`PostToolUse` keeps receipts of verification and failed commands, reading the exit code from the
-result text (`Command exited with code N`; **not verified** beyond the documentation example).
-Antigravity has no `PreCompact`, `SubagentStart` or failed-call event, and its `PostToolUse`
-cannot add context, so subagent briefs and failure recall are not available there.
+A turn is captured at `Stop`: what the user typed (out of the `<USER_REQUEST>` wrapper) and the last
+`PLANNER_RESPONSE` text of the conversation's `transcript.jsonl`, because the payload names no
+reply. Earlier versions did not know that step type and stored Antigravity turns without
+their reply. Step types and wrapper are those named inside `agy` 1.6.4; **not verified** in a live
+session, which needs a signed-in account.
+
+`PostToolUse` keeps receipts of failed commands: the payload has an `error` only then, and says
+nothing about a command that succeeded. Antigravity has no `PreCompact`, `SubagentStart` or
+failed-call event, and its `PostToolUse` cannot add context, so subagent briefs and failure recall
+are not available there. `PreInvocation` runs before every call of the model; only the first of a
+turn does any work.
 
 Antigravity runs across folders on your machine. `ingatan hook` exits silently (`0`) without writing anything when a folder has no confirmed `.ingatan.toml` (or `INGATAN_BUSINESS`), and scoped projects record turns directly into `<business>.db` under agent `antigravity`. Run `ingatan init` once in a project folder so its `.ingatan.toml` is registered.

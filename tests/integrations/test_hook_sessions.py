@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from ingatan.integrations import _rescue
 from ingatan.integrations._hooks import codex_exit_code
 from ingatan.integrations._prompts import typed_text
 from ingatan.integrations.claude_code import hooks
@@ -327,3 +328,88 @@ def test_a_long_secret_is_nowhere_in_the_store(
     assert len(_turns(ingatan_home, "toko-a")) == 3
     stored = b"".join(p.read_bytes() for p in ingatan_home.rglob("*") if p.is_file())
     assert not [line for line in lines if line[:16].encode() in stored]
+
+
+# ---- Antigravity's own shapes
+
+
+def _agy_steps(path: Path, *steps: tuple[str, str]) -> None:
+    lines = [
+        {"step_index": index, "source": "MODEL", "type": kind, "content": content}
+        for index, (kind, content) in enumerate(steps)
+    ]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+
+def _agy_turn(fire: Fire, where: Path, typed: str, transcript: Path) -> None:
+    fields = {"lastUserInput": typed, "transcriptPath": str(transcript)}
+    fire("pre-invocation", where, harness="antigravity", invocationNum=0, **fields)
+    fire("stop", where, harness="antigravity", terminationReason="NO_TOOL_CALL", **fields)
+
+
+def test_antigravity_replies_are_read_from_its_steps(
+    fire: Fire, shops: dict[str, Path], ingatan_home: Path, tmp_path: Path
+) -> None:
+    """Stop names no reply, and `PLANNER_RESPONSE` was taken for nobody's text."""
+    steps = [
+        ("USER_INPUT", "<USER_REQUEST>\nBerapa ongkir?\n</USER_REQUEST>"),
+        ("PLANNER_RESPONSE", "Saya cek dulu."),
+        ("RUN_COMMAND", "cat ongkir.txt"),
+        ("BROWSER_SUBAGENT", "keluaran alat"),
+        ("PLANNER_RESPONSE", "Ongkir Rp 15.000."),
+        ("GENERIC", "keluaran lain"),
+    ]
+    transcript = tmp_path / "transcript.jsonl"
+    _agy_steps(transcript, *steps)
+    wrapped = (
+        "<USER_REQUEST>\nBerapa ongkir?\n</USER_REQUEST>\n"
+        "<ADDITIONAL_METADATA>\nThe current local time is 09:00.\n</ADDITIONAL_METADATA>"
+    )
+    _agy_turn(fire, shops["toko-a"], wrapped, transcript)
+    assert _turns(ingatan_home, "toko-a") == [("Berapa ongkir?", "Ongkir Rp 15.000.")]
+    steps += [("USER_INPUT", "Dan ke toko-b?"), ("PLANNER_RESPONSE", "Sama.")]
+    _agy_steps(transcript, *steps)
+    _agy_turn(fire, shops["toko-a"], "Dan ke toko-b?", transcript)
+    assert _turns(ingatan_home, "toko-a")[1:] == [("Dan ke toko-b?", "Sama.")]
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "<USER_REQUEST><private>gaji Budi</private></USER_REQUEST>",
+        "<USER_REQUEST><private>gaji <ADDITIONAL_METADATA> Budi</private></USER_REQUEST>"
+        "<ADDITIONAL_METADATA>jam 9</ADDITIONAL_METADATA>",
+    ],
+)
+def test_a_private_antigravity_prompt_stores_nothing(
+    fire: Fire, shops: dict[str, Path], ingatan_home: Path, tmp_path: Path, typed: str
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    _agy_steps(transcript, ("USER_INPUT", typed), ("PLANNER_RESPONSE", "Gaji Budi 9 juta."))
+    _agy_turn(fire, shops["toko-a"], typed, transcript)
+    assert _turns(ingatan_home, "toko-a") == []
+    everything = [p for p in ingatan_home.rglob("*") if p.is_file()]
+    assert not [p for p in everything if b"Budi" in p.read_bytes()]
+
+
+def test_an_antigravity_directive_is_understood_in_its_wrapper(
+    fire: Fire, shops: dict[str, Path], ingatan_home: Path
+) -> None:
+    typed = "<USER_REQUEST>ingat bahwa margin toko-a 23 persen</USER_REQUEST>"
+    out = fire(
+        "pre-invocation",
+        shops["toko-a"],
+        harness="antigravity",
+        invocationNum=0,
+        lastUserInput=typed,
+    )
+    assert "saved this as a business fact" in out
+    assert _facts(ingatan_home, "toko-a") == 1
+
+
+def test_a_rescued_antigravity_turn_finds_its_reply(tmp_path: Path) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    typed = "<USER_REQUEST>Berapa ongkir?</USER_REQUEST>"
+    _agy_steps(transcript, ("USER_INPUT", typed), ("PLANNER_RESPONSE", "Rp 15.000."))
+    reply = _rescue.reply_from_transcript(str(transcript), "Berapa ongkir?", "", "")
+    assert reply == "Rp 15.000."

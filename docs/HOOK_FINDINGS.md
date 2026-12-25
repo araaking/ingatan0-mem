@@ -239,7 +239,10 @@ shipped inside the program.
   `~/.gemini/config/config.json` (**run**). `PreInvocation` runs before every model call, not once
   per prompt, with `invocationNum` counting from 0; hooks are synchronous; output is parsed
   strictly, unknown keys make it invalid; `cwd` is the agent's working folder and
-  `workspacePaths` the opened ones (**read**).
+  `workspacePaths` the opened ones (**read**). The transcript has one step per line, typed
+  `USER_INPUT` (the request in `<USER_REQUEST>`) and `PLANNER_RESPONSE`, with other types for tools
+  (**read**; the field names `step_index`, `source`, `type` and `content` are from claude-mem's
+  tests). `Stop` has no field with the reply (**read**).
 - **OpenCode 2.6.6.** The global folder is `$XDG_CONFIG_HOME/opencode`. `mcp.<name>` is still read,
   `opencode mcp add` writes `mcp.servers.<name>`, and both may stand in one file (**run**). A plugin is
   the default export, an object with `id` and `setup`; plugins of OpenCode 1 are not run. The
