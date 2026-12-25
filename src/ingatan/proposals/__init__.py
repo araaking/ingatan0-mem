@@ -23,7 +23,7 @@ from ingatan.facts._util import (
     now_iso,
     resolve_conflicts,
 )
-from ingatan.facts.create import _find_duplicate, _find_withdrawn
+from ingatan.facts.create import _find_duplicate, _find_withdrawn, _same_slot_rows
 from ingatan.facts.forget import purge_freed_bytes
 from ingatan.facts.links import pinned_in_tier
 from ingatan.facts.retract import apply_retraction
@@ -173,6 +173,7 @@ def _close_target(
         extra["affects"] = [target]
     elif old["pending_proposal"] == proposal.id:
         conn.execute("UPDATE facts SET pending_proposal = NULL WHERE id = ?", (target,))
+        extra["unmarked"] = target
 
 
 def _split_links(
@@ -267,8 +268,14 @@ def approve(ctx: Context, proposal_id: str) -> str:
             )
             if h.id != proposal.supersedes
         ]
-        if delta:
-            merged_similar = list(dict.fromkeys([*delta, *merged_similar]))
+        # A fact that took the slot while the proposal waited (another proposal, often) says
+        # something else about the same thing, in words that need not be alike.
+        slot_mates = [
+            str(r["id"])
+            for r in _same_slot_rows(ctx, conn, proposal.tier, proposal.payload.get("slot"))
+            if r["id"] != proposal.supersedes
+        ]
+        merged_similar = list(dict.fromkeys([*slot_mates, *delta, *merged_similar]))
         fields: dict[str, Any] = dict(proposal.payload)
         fields.pop("origin_fact", None)
         fields.pop("links", None)
