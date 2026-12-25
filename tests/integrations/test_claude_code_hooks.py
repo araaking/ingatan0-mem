@@ -431,7 +431,7 @@ def test_claude_codes_own_event_names_are_accepted(
     seen: list[str] = []
     monkeypatch.setitem(hooks.EVENTS, event, lambda payload, scope: seen.append(event) or None)
     monkeypatch.setattr(hooks, "_read_payload", lambda: {})
-    monkeypatch.setattr(hooks, "_scope", lambda payload: SimpleNamespace(home=ingatan_home))
+    monkeypatch.setattr(hooks, "_scope", lambda payload, **_: SimpleNamespace(home=ingatan_home))
     assert hooks.run(alias) == 0
     assert seen == [event]
 

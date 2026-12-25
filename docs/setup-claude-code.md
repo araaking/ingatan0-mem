@@ -28,7 +28,10 @@ business = "tokoku"
 agent = "claude-code"
 ```
 
-The hooks read it from the `cwd` field Claude Code sends, walking up to the nearest parent.
+The hooks look for it from the folder Claude Code was opened in (`CLAUDE_PROJECT_DIR`), walking
+up to the nearest parent; that is also where the MCP server finds it. The `cwd` field counts only
+when that folder has no `.ingatan.toml`, because it follows every `cd` of the agent's shell. A
+turn is always stored in the business it was typed in, wherever the shell is when it ends.
 A hook never acts on a `.ingatan.toml` whose choice of business or agent was not reported yet
 (a hook's warnings reach nobody): until one `ingatan` command has been run in that folder
 (for example `ingatan status`), which reports and records the choice, it injects and captures
@@ -162,8 +165,8 @@ What each one does:
 | Event | Command | Effect |
 |---|---|---|
 | SessionStart | `ingatan hook session-start` | Prints `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<ingatan-context>...</ingatan-context>"}}`. On `startup`, `clear` and `fork` the brief ends with up to three episodes to digest. On `compact` and `resume` the brief is injected again without the episodes. On `compact` and `clear` the list of facts already shown restarts from the new brief, since earlier ones may have left the context. The brief is built once, with its budget capped so that the output fits `HOOK_OUTPUT_MAX_CHARS` (9,000 chars); episodes are offered only when they are shown. The ids of facts already shown go to `<data home>/pending/<session_id>.served` (pruned after seven days, like pending prompts). |
-| UserPromptSubmit | `ingatan hook user-prompt` | Strips balanced `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks first, then stores the redacted prompt in `<data home>/pending/<session_id>.json` (or `<session_id>.<prompt_id>.json` when `prompt_id` is present). If `[hooks] inject_recall = true` (opt-in), also returns up to 3 word-index recall hits wrapped in `<ingatan-context>`. Otherwise prints nothing. A prompt that is an explicit memory instruction ("remember: ...", "from now on ...", "ingat bahwa ...") is also saved as a business fact (a proposal under `require_approval`) and the reply names its id and the undo command; `[hooks] directives = false` turns this off. |
-| Stop | `ingatan hook stop` | Pairs the stored prompt (the file of its own `prompt_id` when the payload has one, else the session's file) with `last_assistant_message` (stripped of `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks) and records one episode; per-prompt files of interrupted turns that are more than ten minutes older than the one claimed are removed. Prints nothing. Skipped when `stop_hook_active` is true, no prompt is stored, or the user text is empty after stripping. |
+| UserPromptSubmit | `ingatan hook user-prompt` | Strips balanced `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks first, then stores the redacted prompt in `<data home>/pending/<session_id>.json` (or `<session_id>.<prompt_id>.json` when `prompt_id` is present). If `[hooks] inject_recall = true` (opt-in), also returns up to 3 word-index recall hits wrapped in `<ingatan-context>`. Otherwise prints nothing. A prompt that Claude Code submits itself (`<task-notification>` and similar blocks, a slash command without arguments) is not stored and never an instruction. A prompt that is an explicit memory instruction ("remember: ...", "from now on ...", "ingat bahwa ...") is also saved as a business fact (a proposal under `require_approval`) and the reply names its id and the undo command; `[hooks] directives = false` turns this off. |
+| Stop | `ingatan hook stop` | Pairs the stored prompt (the file of its own `prompt_id` when the payload has one, else the session's file) with `last_assistant_message` (stripped of `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks) and records one episode; per-prompt files of interrupted turns that are more than ten minutes older than the one claimed are removed. The answer to a prompt that Claude Code submitted itself is added to the last turn a person typed in that session. Prints nothing. Skipped when `stop_hook_active` is true, no prompt is stored, or the user text is empty after stripping. |
 | PostToolUse | `ingatan hook post-tool-use` | Shell commands only. Keeps a receipt of a successful test, lint, build or check command (command, exit code; no output). Runs in the background, so a successful call does not wait for it; the receipt of the very last command of a headless run can be lost. |
 | PostToolUseFailure | `ingatan hook post-tool-use-failure` | Shell commands only. Keeps a receipt of the failed command with the redacted end of its error (160 characters). After 3 failures of the same command within 5 shell calls of a session, adds up to 2 matching rules, procedures or other facts as `additionalContext`. |
 | PreCompact | `ingatan hook pre-compact` | Saves the turn in progress as an episode, which Stop then completes. Prints nothing (PreCompact output would become compaction instructions). |
@@ -326,8 +329,8 @@ heading.
 - Whether SessionStart output has a size cap, so a large brief might be cut (Ingatan caps its
   own `SessionStart` output at `HOOK_OUTPUT_MAX_CHARS = 9,000` characters to stay safely below
   the ~10,000-character drop threshold).
-- How to tell a `UserPromptSubmit` that Claude Code started on its own from a typed prompt:
-  such prompts are stored like any other.
+- Whether every prompt that Claude Code starts on its own is recognised: the tags are the ones
+  found in 2.1.358 (`integrations/_prompts.py`); a new kind is stored like a typed prompt.
 - Where settings files live and how hooks merge across them. If both a user and a project file
   declare the hooks, they may run twice; keep them in one place.
 - A payload without `prompt_id` pairs per session id, where a rare mispair is possible if

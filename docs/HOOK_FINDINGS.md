@@ -221,3 +221,25 @@ Subsequent hardening in `integrations/claude_code/` and `integrations/hermes/`:
 - Balanced `<private>`, `<ingatan-context>`, and `<system-reminder>` blocks are stripped in one linear pass before pending-file writes, capture, redaction, and storage; brief and recall/prefetch injections are wrapped in `<ingatan-context>`.
 - `SessionStart` builds the brief once with a budget capped so the output fits `HOOK_OUTPUT_MAX_CHARS` (9,000 chars), `capture-errors.log` is capped at 256 KiB, and `ingatan hooks status` / `ingatan doctor` inspect capture health read-only. The per-session ledger of fact ids already shown is `pending/<session>.served` (pruned after seven days like pending prompts, and not counted as a prompt file).
 - `ingatan ingest --claude-memory` imports `~/.claude/projects/<encoded-cwd>/memory/*.md` (64 KiB cap, YAML frontmatter headings; the folder name encodes every non-ASCII-alphanumeric character of the path as `-`, as Claude Code does).
+
+## Addendum: seen in installed clients (2026-12-25)
+
+Marks: **run** = done with the real program and a throwaway `HOME`; **read** = in documentation
+shipped inside the program.
+
+- **Claude Code 2.1.358.** Writes to `~/.claude.json` and `~/.claude/settings.json` happen under a
+  lock folder `<file>.lock` beside the (unresolved) path. Another writer that makes that folder is
+  waited for; one untouched for 10 seconds is taken over. The file is read again under the lock
+  and rewritten as a whole, with escapes and numbers in JavaScript's spelling (**run**).
+  `CLAUDE_CONFIG_DIR` moves both files into that folder; a non-empty `~/.claude/.config.json` is
+  used instead of `~/.claude.json` (**run**).
+- **Antigravity CLI 1.6.4.** `agy mcp add` writes `~/.gemini/config/mcp_config.json`, and an entry in
+  `~/.gemini/antigravity/mcp_config.json` is not listed (**run**). A server that is off has
+  `"disabled": true`; a plugin that is off is `plugins.<name>.enabled = false` in
+  `~/.gemini/config/config.json` (**run**). `PreInvocation` runs before every model call, not once
+  per prompt, with `invocationNum` counting from 0; hooks are synchronous; output is parsed
+  strictly, unknown keys make it invalid; `cwd` is the agent's working folder and
+  `workspacePaths` the opened ones (**read**).
+- **OpenCode 2.6.6.** The global folder is `$XDG_CONFIG_HOME/opencode`. `mcp.<name>` is still read,
+  `opencode mcp add` writes `mcp.servers.<name>`, and both may stand in one file (**run**).
+- **Codex 0.179.0.** `codex mcp add` replaces `config.toml` in one step and takes no lock (**run**).
