@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from tests.conftest import FrozenClock
+
 from ingatan import facts, proposals
+from ingatan.facts.links import link_facts
 from ingatan.scope import Context
 
 MakeContext = Callable[..., Context]
@@ -78,3 +81,15 @@ def test_history_by_entity_finds_global_affects_without_n_plus_one(
     entries = facts.history(approval_ctx, "Budi")
     assert [e.op for e in entries] == ["approve", "approve", "supersede", "approve"]
     assert entries[-1].fact_id == new
+
+
+def test_entries_of_both_files_keep_their_order_within_one_second(
+    ctx: Context, frozen_clock: FrozenClock
+) -> None:
+    """Ids of global.db are far above those of the business file: they say nothing about time."""
+    shared = facts.remember(ctx, "aturan umum semua toko", tier="global").fact_id
+    local = facts.remember(ctx, "toko ini ikut aturan umum", tier="business").fact_id
+    assert shared is not None and local is not None
+    link_facts(ctx, shared, local)
+    facts.confirm(ctx, shared, "dicek")
+    assert [e.op for e in facts.history(ctx, shared)] == ["create", "link", "confirm"]
