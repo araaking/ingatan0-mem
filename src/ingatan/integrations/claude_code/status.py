@@ -140,19 +140,22 @@ def _inspect_settings(path: Path) -> HookInstallState:
     )
 
 
-def _inspect_episodes(scope: Scope | None, home: Path) -> tuple[str | None, int]:
+def _inspect_episodes(scope: Scope | None, home: Path) -> tuple[str | None, int, str | None]:
+    """`(newest turn, how many wait for digest, why the memory file could not be read)`."""
     if scope is None:
-        return None, 0
+        return None, 0, None
     path = db_path(home, scope.business)
     if not path.is_file():
-        return None, 0
+        return None, 0, None
     try:
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return None, 0
+    except sqlite3.Error as exc:
+        return None, 0, str(exc)
     try:
         # A tool receipt is not a captured turn: it must not hide a Stop hook that fails.
         columns = {str(r[1]) for r in conn.execute("PRAGMA table_info(episodes)")}
+        if not columns:  # a file that was never migrated holds no turn
+            return None, 0, None
         turn = "actor_role NOT IN ('tool', 'tool_error')" if "actor_role" in columns else "1"
         row = conn.execute(
             f"SELECT max(CASE WHEN {turn} THEN created_at END), "
@@ -160,13 +163,9 @@ def _inspect_episodes(scope: Scope | None, home: Path) -> tuple[str | None, int]
             "FROM episodes WHERE agent = ?",
             (scope.agent,),
         ).fetchone()
-        if row is None:
-            return None, 0
-        last_at = str(row[0]) if row[0] is not None else None
-        pending_count = int(row[1] or 0)
-        return last_at, pending_count
-    except sqlite3.Error:
-        return None, 0
+        return (str(row[0]) if row[0] is not None else None), int(row[1] or 0), None
+    except sqlite3.Error as exc:
+        return None, 0, str(exc)
     finally:
         conn.close()
 
@@ -226,7 +225,7 @@ def inspect_capture_health(
     user_home: Path | None = None,
 ) -> CaptureHealth:
     """Read-only report of Claude Code capture hooks, pending prompts, episodes, and errors."""
-    last_ep, pending_eps = _inspect_episodes(scope, home)
+    last_ep, pending_eps, unreadable = _inspect_episodes(scope, home)
     pending_files, oldest_age = _inspect_pending(home)
     recent_errors, last_error_at = _inspect_errors(home)
     proj_state = _inspect_settings((project_dir or Path.cwd()) / SETTINGS_FILE)
@@ -234,6 +233,11 @@ def inspect_capture_health(
     on_path = shutil.which("ingatan") is not None
 
     warnings: list[str] = []
+    if unreadable and scope is not None:
+        warnings.append(
+            f"{db_path(home, scope.business)} cannot be read ({unreadable}), so nothing is known "
+            "about captured turns. Run `ingatan doctor`."
+        )
     if proj_state.has_async_stop:
         warnings.append(
             f'{proj_state.path} still has `"async": true` on the Stop hook '

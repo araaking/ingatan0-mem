@@ -182,10 +182,18 @@ def cli_command(func: F) -> F:
                     err=True,
                 )
             raise typer.Exit(1) from exc
+        except BrokenPipeError:
+            raise  # whoever read the output has gone: no failure to report
         except OSError as exc:
             # A file the user pointed at (an existing file as a backup folder, no permission).
             # Only OSError: anything else is a bug and keeps its traceback.
             typer.echo(f"ingatan: {safe(str(exc))}", err=True)
+            raise typer.Exit(1) from exc
+        except OverflowError as exc:  # `--limit 999999999999999999999`
+            typer.echo(f"ingatan: a number is too large: {safe(str(exc))}", err=True)
+            raise typer.Exit(1) from exc
+        except UnicodeEncodeError as exc:  # an argument that was not UTF-8 to begin with
+            typer.echo("ingatan: an argument or a text is not valid UTF-8.", err=True)
             raise typer.Exit(1) from exc
 
     return wrapper  # type: ignore[return-value]
