@@ -55,7 +55,12 @@ Ingatan stores private memory, so these are treated as security problems:
   All-private turns are silently skipped, and `remember` strips
   `<private>...</private>` spans and reports that private text was not stored.
 - **A project `.ingatan.toml` is untrusted.** A cloned repository may carry one,
-  so it can only tighten settings. It may choose the `[embeddings]` provider
+  so it cannot loosen what protects you. It can choose a business and an agent
+  (limited and reported, see below) and settings of comfort: budgets, time zone,
+  ranking, the similarity cut-offs, the `rate` and `consolidate` tools, and
+  `[stats] record_misses`, which stores redacted search words in your own data
+  folder. A file over 32 KiB, or one that is not valid TOML, is refused with one
+  error. It may choose the `[embeddings]` provider
   `none` or `local` and the `[llm]` provider `none` only; a remote provider,
   `model_dir`, `api_base` and `api_key_env` come only from
   `<INGATAN_HOME>/config.toml` or the environment. It can turn

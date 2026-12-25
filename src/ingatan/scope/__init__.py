@@ -322,14 +322,26 @@ def find_config(start: Path | None = None) -> Path | None:
     return None
 
 
-def _read_config(path: Path) -> dict[str, Any]:
+# A project file is untrusted, and `tomllib` takes time that grows with the square of the
+# length of a dotted key: 80 KB of `a.a.a...` kept a server from starting for minutes.
+MAX_PROJECT_CONFIG_BYTES = 32 * 1024
+MAX_HOME_CONFIG_BYTES = 1024 * 1024
+
+
+def _read_config(path: Path, max_bytes: int = MAX_PROJECT_CONFIG_BYTES) -> dict[str, Any]:
     try:
         with path.open("rb") as handle:
-            return tomllib.load(handle)
-    except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"{path} is not valid TOML: {exc}") from exc
+            raw = handle.read(max_bytes + 1)
     except OSError as exc:
         raise ConfigError(f"Cannot read {path}: {exc}") from exc
+    if len(raw) > max_bytes:
+        raise ConfigError(f"{path} is too large for a configuration file (over {max_bytes} bytes).")
+    try:
+        return tomllib.loads(raw.decode("utf-8"))
+    except RecursionError as exc:
+        raise ConfigError(f"{path} is not valid TOML: nested too deeply") from exc
+    except ValueError as exc:  # also text that is not UTF-8 and a number of too many digits
+        raise ConfigError(f"{path} is not valid TOML: {exc}") from exc
 
 
 def load_home_config(home: Path) -> dict[str, Any]:
@@ -337,7 +349,7 @@ def load_home_config(home: Path) -> dict[str, Any]:
     path = home / HOME_CONFIG_NAME
     if not path.is_file():
         return {}
-    return _read_config(path)
+    return _read_config(path, MAX_HOME_CONFIG_BYTES)
 
 
 def parse_bool(value: object, *, label: str) -> bool:
