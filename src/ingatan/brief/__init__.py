@@ -18,6 +18,7 @@ from ingatan import episodes, filerefs, proposals, timeutil
 from ingatan.brief.actr import select_by_actr
 from ingatan.scope import DEFAULT_EPISODE_SHARE, Context
 from ingatan.search import CONFIDENCE_CHECK_FIRST, is_valid_sql, open_conflict_ids
+from ingatan.search.feedback import misleading_fact_ids
 
 __all__ = ["budget_for_chars", "build", "estimate_tokens", "has_hidden_facts", "subagent_slice"]
 
@@ -79,6 +80,7 @@ class _Item:
     last_used: str = ""
     # The fact's file stamp, until the files it names have been looked at (`_check_files`).
     stamp: str = ""
+    tier: str = ""  # the section it belongs to when `## Stable profile` has no room for it
 
     def clipped(self, cap: int) -> _Item:
         """This item with its text cut to make the line at most `cap` characters (best
@@ -147,6 +149,7 @@ def _item(row: sqlite3.Row, tags: list[str]) -> _Item:
         created_at=str(row["valid_from"]),
         last_used=str(row["last_used"]) if row["last_used"] else "",
         stamp=str(row["file_stamps"]) if "file_stamps" in keys and row["file_stamps"] else "",
+        tier=str(row["tier"]),
     )
 
 
@@ -189,6 +192,7 @@ def _facts(
     """Valid, visible facts: (check-first items, items per tier, pins omitted past cap)."""
     now = timeutil.iso(timeutil.now())
     doubted = open_conflict_ids(ctx)
+    misleading = misleading_fact_ids(ctx, reference=timeutil.parse(now))
     check: list[_Item] = []
     tiers: dict[str, list[_Item]] = {name: [] for name, _ in _SECTIONS}
     for conn in ctx.connections():
@@ -218,7 +222,10 @@ def _facts(
                 and cat not in ("rule", "procedure")
                 and not is_pinned
             )
-            needs_check = overdue or has_pending or sources_changed or low_confidence
+            rated_misleading = str(row["id"]) in misleading
+            needs_check = (
+                overdue or has_pending or sources_changed or low_confidence or rated_misleading
+            )
             tags: list[str] = []
             if overdue:
                 tags.append(f"review was due {row['review_after'][:10]}")
@@ -228,6 +235,8 @@ def _facts(
                 tags.append("a fact this was derived from changed")
             if low_confidence:
                 tags.append("low confidence, idle")
+            if rated_misleading:
+                tags.append("rated misleading")
             if str(row["id"]) in doubted:
                 tags.append("possible conflict")
             target = check if needs_check else tiers[row["tier"]]
@@ -378,8 +387,6 @@ def _fit_core(
     check = [i.clipped(cap) for i in check]
     shown_profile = [i.clipped(cap) for i in (profile or [])]
     has_normal = any(tiers.values())
-    n_facts = _count(tiers)
-    total = n_facts + omitted_pins  # pins cut by `max_pinned` count as hidden everywhere
     empty_tiers: dict[str, list[_Item]] = {name: [] for name in tiers}
 
     # Cap `## Stable profile` so standing rules never starve check-first or normal tiers.
@@ -391,7 +398,15 @@ def _fit_core(
             shown_profile
             and len(_core(header, [], 0, empty_tiers, 0, shown_profile)) > profile_limit
         ):
-            shown_profile.pop()
+            # Back to its own section, where a rule outranks other facts and is counted.
+            item = shown_profile.pop()
+            if item.tier in tiers:
+                tiers[item.tier] = sorted(
+                    [*tiers[item.tier], item], key=lambda i: i.rank, reverse=True
+                )
+    has_normal = any(tiers.values())
+    n_facts = _count(tiers)
+    total = n_facts + omitted_pins  # pins cut by `max_pinned` count as hidden everywhere
 
     # Reserve room for normal facts (pinned rules, global, business, agent) so a backlog of
     # overdue `check first` items can never starve the rest of the brief. Measure against the
@@ -544,6 +559,7 @@ def _fit_core(
     # Trim `## Stable profile` before trimming `check first`.
     while shown_profile and len(text) > limit:
         shown_profile.pop()
+        total += 1
         text = _core(header, shown_check, omitted_check, tiers, total, shown_profile)
     if len(text) <= limit:
         return text
