@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from ingatan.integrations._hooks import codex_exit_code
 from ingatan.integrations._prompts import typed_text
 from ingatan.integrations.claude_code import hooks
 from ingatan.scope import Scope, open_context, remember_project_choice
@@ -248,3 +249,50 @@ def test_the_answer_to_a_notice_after_a_private_prompt_is_not_stored(
     fire("user-prompt", where, prompt=NOTICE)
     fire("stop", where, last_assistant_message="Stok 5.")
     assert _turns(ingatan_home, "toko-a")[-1] == ("Riset stok", "Jalan.\n\nStok 5.")
+
+
+# ---- how a Codex command ended
+
+
+def _codex_session(path: Path, *codes: int | None) -> None:
+    """A session file as Codex 0.179 writes it: one `CommandExecution` item per command."""
+    lines = [{"type": "session_meta", "payload": {"id": "s1"}}]
+    for number, code in enumerate(codes):
+        item = {"type": "CommandExecution", "id": f"call_{number}", "exit_code": code}
+        lines.append({"type": "event_msg", "payload": {"type": "item_completed", "item": item}})
+    text = "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines)
+    path.write_text(text + '{"type":"event_msg","payload":{"item":{"type":"CommandExec', "utf-8")
+
+
+def test_codex_exit_codes_come_from_the_session_file(
+    fire: Fire, shops: dict[str, Path], ingatan_home: Path, tmp_path: Path
+) -> None:
+    """The payload has the output as text and no exit code, so nothing was ever recorded."""
+    session = tmp_path / "rollout.jsonl"
+    _codex_session(session, 2, 0, None, 0)
+    secret = "sk-proj-" + "a1B2" * 12
+    output = "x" * 5000 + f"\nOPENAI_API_KEY={secret}\nE   assert 1 == 2\n"
+    for number, command in enumerate(("pytest -q", "ruff check .", "pytest --slow", "ls")):
+        fire(
+            "post-tool-use",
+            shops["toko-a"],
+            harness="codex",
+            transcript_path=str(session),
+            tool_name="Bash",
+            tool_input={"command": command},
+            tool_response=output,
+            tool_use_id=f"call_{number}",
+        )
+    turns = _turns(ingatan_home, "toko-a")
+    assert [user for user, _ in turns] == ["pytest -q (exit 2)", "ruff check . (exit 0)"]
+    assert turns[0][1].endswith("E   assert 1 == 2")
+    assert "a1B2" not in turns[0][1]
+
+
+@pytest.mark.parametrize("body", ["", "[]\n", '{"payload": null}\n', "\x00\xff" * 50, None])
+def test_an_odd_codex_session_file_says_nothing(tmp_path: Path, body: str | None) -> None:
+    path = tmp_path / "rollout.jsonl"
+    if body is not None:
+        path.write_text(body + '"CommandExecution" call_0\n{"CommandExecution":"call_0"}', "utf-8")
+    assert codex_exit_code(str(path), "call_0") is None
+    assert codex_exit_code(str(path), "") is None

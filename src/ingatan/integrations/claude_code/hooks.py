@@ -59,6 +59,7 @@ from ingatan.integrations._deadline import hook_deadline, resolve_deadline_ms
 from ingatan.integrations._hooks import (
     HOOK_HARNESSES,
     NormalizedHookPayload,
+    codex_exit_code,
     format_hook_output,
     normalize_hook_payload,
     read_transcript_assistant_delta,
@@ -905,6 +906,10 @@ def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) 
         return nothing
     command, _ = strip_blocks(norm.tool_command)
     exit_code = norm.tool_exit_code
+    if exit_code is None and harness == "codex":
+        exit_code = codex_exit_code(norm.transcript_path, norm.tool_use_id)
+        if exit_code:
+            norm = replace(norm, tool_failure_text=_text(payload.get("tool_response")))
     if not command.strip() or exit_code is None:  # no way to tell success from failure
         return nothing
     note: str | None = None
@@ -925,7 +930,7 @@ def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) 
         exit_code != 0 or any(k in lowered for k in episodes.VERIFICATION_KEYWORDS)
     ):
         error = norm.tool_error
-        if event == "post-tool-use-failure":
+        if event == "post-tool-use-failure" or harness == "codex":
             # The end of a long output is what names the failure (not `cap_trace_tail`, so
             # that a single failure does not load the search package).
             stripped, _ = strip_blocks(norm.tool_failure_text)
