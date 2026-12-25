@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -73,7 +73,18 @@ def test_early_years_sort_before_later_ones() -> None:
     assert timeutil.normalize("0999-05-01") < timeutil.normalize("2026-01-01")
 
 
-@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-05:00"])
+@pytest.mark.parametrize(
+    "value",
+    ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-05:00", "9999-12-31T23:59:59-14:00"],
+)
 def test_a_time_outside_the_calendar_is_bad_input_and_not_a_crash(value: str) -> None:
     with pytest.raises(ValidationError, match="is not a date"):
         timeutil.parse(value)
+
+
+@pytest.mark.parametrize("hours", [7, -7])
+def test_the_ends_of_the_calendar_are_usable_as_a_window(hours: int) -> None:
+    zone = timezone(timedelta(hours=hours))
+    start, end = timeutil.local_day_bounds_utc(date(1, 1, 1), date(9999, 12, 31), zone)
+    assert start == ("0001-01-01T00:00:00Z" if hours > 0 else "0001-01-01T07:00:00Z")
+    assert end == ("9999-12-31T16:59:59Z" if hours > 0 else "9999-12-31T23:59:59Z")
