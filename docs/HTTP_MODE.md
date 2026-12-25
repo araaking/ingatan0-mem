@@ -75,8 +75,8 @@ ingatan token revoke <token-id>
 - Missing, malformed or unknown token: `401` with `WWW-Authenticate: Bearer` and a JSON body
   `{"error": "unauthorized"}`. The body does not say which of the three it was. Token lookup
   is by hash, compared with `hmac.compare_digest`.
-- Failed-auth throttling trusts `X-Forwarded-For` from configured proxy IPs
-  (`--forwarded-allow-ips` / `INGATAN_HTTP_FORWARDED_ALLOW_IPS`, defaulting to `127.0.0.1,::1`).
+- Failed-auth throttling trusts `X-Forwarded-For` only from the proxy addresses named with
+  `--forwarded-allow-ips` / `INGATAN_HTTP_FORWARDED_ALLOW_IPS` (none by default).
 - The server accepts at most 200 simultaneous connections by default and answers `503` above
   that (`/healthz` included). Raise or lower it with `INGATAN_HTTP_LIMIT_CONCURRENCY` or
   `[server] http_limit_concurrency = N` in `<INGATAN_HOME>/config.toml` (a positive whole

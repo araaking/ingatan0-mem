@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
@@ -128,6 +129,23 @@ _IGNORED_VARIANT_STEMS = STOPWORDS | frozenset(
 )
 
 
+# FTS5 walks every position of every word of a phrase. A hundred entity names of hundreds of
+# words made one `remember` take 20 seconds. The start of a long name finds the same rows and a
+# few more, and the caller compares whole names afterwards.
+_MAX_PHRASE_WORDS = 8
+
+
+def _phrase_start(name: str) -> str:
+    """`name` up to the end of its `_MAX_PHRASE_WORDS`th word, never inside a word."""
+    for count, match in enumerate(_WORD.finditer(name), start=1):
+        if count == _MAX_PHRASE_WORDS:
+            end = match.end()
+            while end < len(name) and (name[end].isalnum() or unicodedata.combining(name[end])):
+                end += 1
+            return name[:end]
+    return name
+
+
 def _shared_entity_rows(
     ctx: Context, wanted: set[str], topic_tokens: set[str], now: str
 ) -> list[tuple[sqlite3.Connection, sqlite3.Row]]:
@@ -140,7 +158,7 @@ def _shared_entity_rows(
     symbolic = sorted(wanted - set(named))[:MAX_QUERY_TOKENS]
     found: list[tuple[sqlite3.Connection, sqlite3.Row]] = []
     if named:
-        phrases = [_quoted(name) for name in named]
+        phrases = sorted({_quoted(_phrase_start(name)) for name in named})
         ranking = [
             *phrases,
             *(_quoted(token) for token in sorted(topic_tokens)[:MAX_QUERY_TOKENS]),

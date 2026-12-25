@@ -12,6 +12,8 @@ import json
 import unicodedata
 from typing import TYPE_CHECKING, Any
 
+from ingatan.redact.hidden import show_hidden
+
 if TYPE_CHECKING:
     from ingatan.audit import Diff, LogEntry
 
@@ -25,17 +27,20 @@ _BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\
 
 def _escape(char: str) -> str:
     code = ord(char)
+    if code > 0xFFFF:
+        return f"\\U{code:08x}"
     return f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}"
 
 
 def safe(text: str, *, keep_newlines: bool = False) -> str:
-    """`text` with every control character (C0, DEL, C1, ESC included) and every bidi
-    control written as a visible escape such as `\\x1b` or `\\u202e`.
+    """`text` with every control character (C0, DEL, C1, ESC included), every bidi control and
+    every character that is never drawn written as a visible escape such as `\\x1b`, `\\u202e`
+    or `\\u200b`: a reviewer must see all the text that a model would read.
 
     With `keep_newlines`, a line feed stays a line break (for multi-line messages).
     """
     out: list[str] = []
-    for char in text:
+    for char in show_hidden(text, _escape):
         if keep_newlines and char == "\n":
             out.append(char)
         elif char in _BIDI or unicodedata.category(char) == "Cc":

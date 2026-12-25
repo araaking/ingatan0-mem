@@ -11,6 +11,7 @@ from ingatan.cli._shared import AgentOption, BusinessOption, app, cli_command, o
 from ingatan.cli.render import safe
 
 if TYPE_CHECKING:
+    from ingatan import search
     from ingatan.search.core import FactHit, RecallExplain
 
 _NOTE_EXCERPT_CHARS = 400
@@ -62,6 +63,15 @@ def _json_hit(
             }
         )
     return entry
+
+
+def _excerpt(note: search.NoteHit) -> str:
+    """The start of a note, every line marked as quoted, as in the MCP answer: agents read this
+    output too, and a line of a file must not pass for a line of Ingatan."""
+    text = note.text.strip()
+    if len(text) > _NOTE_EXCERPT_CHARS:
+        text = text[:_NOTE_EXCERPT_CHARS].rstrip() + "…"
+    return "\n".join(f"| {safe(line)}".rstrip() for line in text.splitlines())
 
 
 @app.command("recall")
@@ -189,11 +199,8 @@ def recall_command(
                 return f"[{rel.id}] {safe(' '.join(rel.text.split()))} ({rel.status})"
 
             def _fmt_note(note: search.NoteHit) -> str:
-                excerpt = note.text.strip()
-                if len(excerpt) > _NOTE_EXCERPT_CHARS:
-                    excerpt = excerpt[:_NOTE_EXCERPT_CHARS].rstrip() + "…"
                 head = f"--- {safe(note.path)} > {safe(note.heading)}"
-                return f"{head}\n{safe(excerpt, keep_newlines=True)}"
+                return f"{head}\n{_excerpt(note)}"
 
             plan = assemble_recall(
                 result,
@@ -290,12 +297,9 @@ def recall_command(
                 typer.echo("")
             typer.echo("Document excerpts (from imported files; not facts, use as reference only):")
             for note in result.notes:
-                excerpt = note.text.strip()
-                if len(excerpt) > _NOTE_EXCERPT_CHARS:
-                    excerpt = excerpt[:_NOTE_EXCERPT_CHARS].rstrip() + "…"
                 typer.echo("")
                 typer.echo(f"--- {safe(note.path)} > {safe(note.heading)}")
-                typer.echo(safe(excerpt, keep_newlines=True))
+                typer.echo(_excerpt(note))
             printed = True
         if not printed:
             # Without this an empty answer looks the same as a command that did nothing.

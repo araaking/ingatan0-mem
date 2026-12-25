@@ -11,8 +11,9 @@ are built from tag characters.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
-__all__ = ["strip_hidden"]
+__all__ = ["show_hidden", "strip_hidden"]
 
 _FLAGS = "|".join(
     "\U0001f3f4" + "".join(chr(0xE0000 + ord(c)) for c in name) + "\U000e007f"
@@ -38,3 +39,10 @@ def strip_hidden(text: str) -> str:
     if text.isascii():
         return text
     return _HIDDEN.sub(lambda m: m.group("flag") or "", text)
+
+
+def show_hidden(text: str, escape: Callable[[str], str]) -> str:
+    """`text` with the characters that `strip_hidden` removes written with `escape` instead."""
+    if text.isascii():
+        return text
+    return _HIDDEN.sub(lambda m: m.group("flag") or "".join(map(escape, m.group())), text)

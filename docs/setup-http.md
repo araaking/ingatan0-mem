@@ -94,9 +94,9 @@ ingatan serve --http --forwarded-allow-ips 10.0.0.0/8   # trust X-Forwarded-For 
 - Requests without a valid token are throttled per client IP: after 30 of them within a
   minute, the next ones get `429` until the earlier ones are a minute old. A request with a
   valid token is never counted or throttled, so others on the same IP cannot lock a client
-  out. The client IP is the peer address (`X-Forwarded-For` is honored from trusted proxies
-  via `proxy_headers=True`; defaults to loopback `127.0.0.1,::1`, configurable with
-  `--forwarded-allow-ips` or `INGATAN_HTTP_FORWARDED_ALLOW_IPS`).
+  out. The client IP is the peer address. Behind a proxy, name the proxy's address with
+  `--forwarded-allow-ips` or `INGATAN_HTTP_FORWARDED_ALLOW_IPS` (for example `127.0.0.1`):
+  only then is `X-Forwarded-For` used, and only from that address.
 - The server makes no outbound network call, unless a remote embedding provider
   (`ollama`, `openai`, `gemini`) is configured in `[embeddings]`.
 

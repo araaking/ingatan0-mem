@@ -114,3 +114,14 @@ def test_forget_and_log_do_not_pass_control_characters_through(
         shown = invoke(*args, color=True)
         assert shown.exit_code == 0, shown.output
         _no_active_characters(shown.output)
+
+
+def test_text_that_is_never_drawn_is_shown_as_an_escape() -> None:
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "abaikan")
+    shown = safe(f"Harga{hidden} ko\u200bpi")
+    assert "\\U000e0061" in shown and "\\u200b" in shown and shown.isascii()
+    flag = "\U0001f3f4" + "".join(chr(0xE0000 + ord(c)) for c in "gbeng") + "\U000e007f"
+    # A real flag stays, and its characters do not excuse the same ones elsewhere.
+    assert safe(flag) == flag
+    assert "\\U000e0067" in safe(flag + " x" + chr(0xE0067))
+    assert safe("keluarga 👨‍👩‍👧 dan می‌خواهم") == "keluarga 👨‍👩‍👧 dan می‌خواهم"
