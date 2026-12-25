@@ -34,15 +34,19 @@ Ingatan stores private memory, so these are treated as security problems:
   the writing agent, but a downstream model can still be tricked. Do not store
   untrusted third-party text as a fact without review, and treat shared-tier
   facts as untrusted input. Control characters (other than tab and newline) and
-  bidirectional overrides are removed from fact text, entities, keywords and
-  reasons at write time, captured turns are shown on one line in `brief` so they
+  bidirectional overrides are removed from fact text, entities, keywords,
+  reasons and ingested notes at write time, captured turns are shown on one line in `brief` so they
   cannot forge its headings or fact lines, and the CLI prints any control
   character left in stored text as a visible escape, so a reviewer sees the text
   they approve. Injected briefs and per-prompt recall blocks from Claude Code
-  hooks and Hermes are wrapped in `<ingatan-context>...</ingatan-context>`, and
-  `wrap_context` neutralizes any literal `<ingatan-context>` or
-  `</ingatan-context>` inside stored fact text (`[ingatan-context]`) so stored
-  data cannot break out of the wrapper block.
+  hooks and Hermes are wrapped in `<ingatan-context>...</ingatan-context>`. In
+  those blocks and in every MCP answer, a wrapper tag inside stored text is shown
+  in square brackets (`[/system-reminder]`): Ingatan's own tag and those that agent
+  hosts use (`redact/tags.py`), with attributes, spaces or look-alike brackets too.
+  So stored data cannot end the block it stands in and speak as the host. Document
+  excerpts in `recall` come from files that others may have written: every line of
+  them starts with `| `, and a file name or heading stays on one line, so an
+  excerpt cannot show a fact line or a heading of its own.
 - **Private and injected-context blocks are stripped before storage.** Balanced
   `<private>...</private>`, `<ingatan-context>...</ingatan-context>`, and harness
   `<system-reminder>...</system-reminder>` blocks are removed in one linear pass
@@ -51,7 +55,12 @@ Ingatan stores private memory, so these are treated as security problems:
   All-private turns are silently skipped, and `remember` strips
   `<private>...</private>` spans and reports that private text was not stored.
 - **A project `.ingatan.toml` is untrusted.** A cloned repository may carry one,
-  so it can only tighten settings. It may choose the `[embeddings]` provider
+  so it cannot loosen what protects you. It can choose a business and an agent
+  (limited and reported, see below) and settings of comfort: budgets, time zone,
+  ranking, the similarity cut-offs, the `rate` and `consolidate` tools, and
+  `[stats] record_misses`, which stores redacted search words in your own data
+  folder. A file over 32 KiB, or one that is not valid TOML, is refused with one
+  error. It may choose the `[embeddings]` provider
   `none` or `local` and the `[llm]` provider `none` only; a remote provider,
   `model_dir`, `api_base` and `api_key_env` come only from
   `<INGATAN_HOME>/config.toml` or the environment. It can turn
@@ -106,20 +115,33 @@ Ingatan stores private memory, so these are treated as security problems:
   listens on 127.0.0.1, and a caller trusts `run/embed.json` only when it is a
   regular, non-symlink file owned by and private to the user, in a folder only
   the user can write. Unauthenticated connections are limited to a few at a time
-  and cannot make it exit. A caller starts it with Ingatan's own environment
+  and cannot make it exit; when they hold every slot, the oldest silent one is
+  closed for the next caller. A caller starts it with Ingatan's own environment
   variables and what an interpreter needs, not its whole environment (a host
   application's API keys stay out), in the data folder rather than the caller's
   project folder.
-- **Redaction is pattern matching, not a guarantee.** It covers common
-  assignment and provider-key shapes (including space-separated values with a
-  digit and Indonesian keys such as `kunci`, `pin` and `rahasia` as whole
-  words), passwords in URLs, `Authorization: Bearer`/`Basic`, PEM and PGP
-  private key blocks, and token prefixes such as Ingatan's own `igt_`, `npm_`
-  and SendGrid keys. `kode` counts as a key only with a secret qualifier
-  (`kode akses`, `kode OTP`, …), so `kode pos 40115` is kept. Every pattern runs
-  in linear time, and every MCP tool argument has a length limit. It cannot
-  detect a secret split across lines, base64-encoded, or a value with no digit
-  introduced only by a space. Never rely on it as the sole control for highly
+- **Redaction is pattern matching, not a guarantee.** It covers
+  - about 90 key and token formats that name their issuer (`redact/providers.py`:
+    cloud, source control, chat, payment, AI, hosting and developer services),
+    JWTs, PEM, PGP and PuTTY private keys, and password hashes;
+  - assignments (`password: ...`, `API_KEY=...`, `"token": "..."`, `OPENAI_KEY=...`,
+    `<password>...</password>`, the line below `Password:`), also with full-width
+    signs or Markdown emphasis;
+  - spoken forms in English and Indonesian with a digit in the value (`password
+    hunter2`, `passwordnya Kopi123`, `kata sandi wifi kantor adalah Kopi123`, `PIN
+    ATM saya 482913`, `kode OTP-nya 482913`);
+  - passwords in URLs, signed links, webhook addresses, `Authorization` and `Cookie`
+    headers, and `curl -u`, `sshpass -p`, `mysql -p...`.
+
+  `kode` counts as a key only with a secret qualifier (`kode akses`, `kode OTP`, …),
+  so `kode pos 40115` is kept, and prices, dates and measures are not values
+  (`Token listrik 50.000`). Characters that are not drawn (zero-width spaces, tag
+  characters, runs of variation selectors) are removed first: one of them inside a
+  key would hide it, and text written in tag characters is read by a model but not
+  by the person who reviews a fact. Every pattern runs in linear time, and every MCP
+  tool argument has a length limit. It cannot detect a secret split across lines,
+  base64-encoded, with no known format and no key word near it, or a value with no
+  digit introduced only by a space. Never rely on it as the sole control for highly
   sensitive material.
 - **Read-only tokens and read-only server.** `ingatan token add --read-only`
   records `"read_only": true`. Whenever any read-only token exists, `tokens.json`
@@ -150,7 +172,17 @@ Ingatan stores private memory, so these are treated as security problems:
 - **HTTP mode.** Only requests without a valid token count toward, and are
   refused by, the limit of 30 failed attempts per minute per client address, so
   a page that sends requests to the local port cannot lock out a valid token. A
-  broken home config answers 503, not 401.
+  broken home config answers 503, not 401. Connections that are open without a
+  request in progress may take at most half of the connection limit; past that the
+  oldest of them is closed, so a client without a token cannot use up the
+  connections of the others by opening many and sending nothing. A request body
+  that is not complete after 30 seconds is answered with 408.
+- **Studio (`ingatan studio`) has no login.** It is read-only and binds a loopback
+  address unless `--allow-non-loopback` is given. Whoever can connect to the port
+  can read the memory of that business and agent: on a shared machine that is every
+  local user. A web page cannot: a `Host` header that is not an IP address,
+  `localhost`, this machine's name or the `--host` value is refused (DNS
+  rebinding), and so is a request that a browser marks as made by another site.
 - **At rest and WAL durability.** Database files, `tokens.json`, and Claude Code `pending/` turn
   files are owner-readable only (`0600`, directories `0700`) on POSIX. Windows
   relies on the profile ACL. Read-write WAL connections use

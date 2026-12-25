@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,19 @@ def test_run_http_disables_proxy_headers_by_default(
     http_mod.run_http(forwarded_allow_ips="127.0.0.1")
     assert configs[-1]["proxy_headers"] is True
     assert configs[-1]["forwarded_allow_ips"] == "127.0.0.1"
+
+
+def test_failed_auth_with_many_addresses_costs_the_same_each(tmp_path: Path) -> None:
+    """Past the cap, every refused request used to walk the whole table."""
+    app = http_mod.build_app(tmp_path)
+    for i in range(http_mod.MAX_THROTTLED_ADDRESSES):
+        app._note_failed_auth({"client": (f"2001:db8::{i:x}", 1)})  # pyright: ignore[reportPrivateUsage]
+    started = time.perf_counter()
+    for i in range(5_000):
+        app._note_failed_auth({"client": (f"2001:db8:1::{i:x}", 1)})  # pyright: ignore[reportPrivateUsage]
+    assert time.perf_counter() - started < 1.0  # it was about 5 s
+    assert len(app._failed_auth) == http_mod.MAX_THROTTLED_ADDRESSES  # pyright: ignore[reportPrivateUsage]
+    assert "2001:db8::0" not in app._failed_auth  # pyright: ignore[reportPrivateUsage]
 
 
 def test_failed_auth_evicts_expired_entries_before_active(tmp_path: Path) -> None:

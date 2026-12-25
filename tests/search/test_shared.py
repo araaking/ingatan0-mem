@@ -681,6 +681,27 @@ def test_callers_that_never_prove_the_token_are_held_to_a_few_at_a_time(
     running.stop()
 
 
+@pytest.mark.parametrize("cap", ["MAX_PENDING_HANDSHAKES", "MAX_ACTIVE_CONNECTIONS"])
+def test_silent_connections_do_not_keep_a_caller_waiting(
+    model: list[list[str]], monkeypatch: pytest.MonkeyPatch, cap: str
+) -> None:
+    """Another user of the machine can connect to the port, and could hold every slot."""
+    monkeypatch.setattr(shared, cap, 3)
+    running = Process().start()
+    state = shared._read_state()  # pyright: ignore[reportPrivateUsage]
+    assert state is not None
+    silent = [socket.create_connection(("127.0.0.1", state.port)) for _ in range(6)]
+    try:
+        time.sleep(0.1)
+        started = time.monotonic()
+        assert shared.request(["a"], **{**CALL, "timeout": 4.0}) == [[1.0, 1.0]]
+        assert time.monotonic() - started < 3.0  # a silent one may stay for 5 seconds
+    finally:
+        for sock in silent:
+            sock.close()
+        running.stop()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX owners and modes")
 @pytest.mark.parametrize("problem", ["readable by others", "folder writable by others", "symlink"])
 def test_a_state_file_another_user_could_have_written_is_not_trusted(

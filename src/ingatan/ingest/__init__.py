@@ -18,16 +18,16 @@ import re
 import sqlite3
 import stat
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from ingatan import audit, timeutil
 from ingatan.db import scrub, transaction
 from ingatan.errors import NotFoundError
+from ingatan.facts._util import clean_text
 from ingatan.ingest.chunking import NoteChunk, chunk_section
 from ingatan.ingest.markdown import extract_wikilinks, split_sections
-from ingatan.redact import redact
 from ingatan.scope import Context
 from ingatan.search import embed as embed_store
 from ingatan.search._fence import DELETE_FENCE, conn_fence_key
@@ -50,7 +50,9 @@ __all__ = [
 # Bump when chunking, heading or date-token output changes: files stored under an older
 # version are then read again instead of being skipped as "unchanged". It is part of the
 # stored `file_hash` (`<version>:<mode>:<sha256>`), so no schema change is needed.
-CHUNKER_VERSION = "4"
+# 5: control and invisible characters are removed, titles have a limit, and redaction knows
+# more secrets, so a file read before is read again and loses what it should not have kept.
+CHUNKER_VERSION = "5"
 
 
 def _stored_hash(mode: str, digest: str) -> str:
@@ -100,6 +102,9 @@ MAX_INGEST_BYTES = 10 * 1024 * 1024
 # Files one run writes notes for. An unchanged file does not count, so a run after a full
 # one goes on where it stopped instead of reading the same first files again.
 MAX_INGEST_FILES = 1_000
+# Notes one file may become. A 10 MiB file of prose gives fewer than 10,000; one made of
+# nothing but tiny sections would grow a hundredfold in the database.
+MAX_FILE_NOTES = 20_000
 
 _NOTE_ID = re.compile(r"n_([1-9][0-9]{0,18})")
 _TOO_LARGE = "too large (over 10 MiB, skipped)"
@@ -233,11 +238,14 @@ def ingest_path(
         if hashes == {digest} and not force:
             skipped.append(Skipped(stored, "unchanged"))
             continue
-        chunks: list[NoteChunk] = [
-            chunk
-            for section in split_sections(content, file.name)
-            for chunk in chunk_section(redact(section.heading), redact(section.text))
-        ]
+        chunks: list[NoteChunk] = []
+        for section in split_sections(content, file.name):
+            chunks += chunk_section(clean_text(section.heading), clean_text(section.text))
+            if len(chunks) > MAX_FILE_NOTES:
+                break
+        if len(chunks) > MAX_FILE_NOTES:
+            skipped.append(Skipped(stored, f"more than {MAX_FILE_NOTES} sections"))
+            continue
         if not chunks and not hashes:
             # Nothing to store, and no older notes of this file to remove: say so, or the
             # file would be counted and then show up nowhere in the report.
@@ -427,89 +435,82 @@ def ingest_path(
 # ---- wikilink resolution ----------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class _NoteIndexEntry:
-    id: int
-    norm_path: str
-    norm_path_no_ext: str
-    filename: str
-    stem: str
-    full_heading: str
-    leaf_heading: str
+# A link is matched to the end of a path by at most this many of its last parts.
+_MAX_SUFFIX_PARTS = 16
 
 
-def _match_note_file(target_part: str, entries: list[_NoteIndexEntry]) -> list[_NoteIndexEntry]:
-    t = target_part.strip().replace("\\", "/").casefold()
-    if not t:
-        return []
-    exact = [e for e in entries if e.norm_path == t or e.norm_path_no_ext == t]
-    if exact:
-        return exact
-    t_rel = t.lstrip("/")
-    if "/" in t and t_rel:
-        suffix = "/" + t_rel
-        suffixed = [
-            e
-            for e in entries
-            if e.norm_path.endswith(suffix) or e.norm_path_no_ext.endswith(suffix)
-        ]
-        if suffixed:
-            return suffixed
-    by_filename = [e for e in entries if e.filename == t_rel]
-    if by_filename:
-        return by_filename
-    return [e for e in entries if e.stem == t_rel]
+class _NoteIndex:
+    """Where a wikilink can point, in tables with one entry per name.
+
+    Every table maps a name to what it means, or to None when it means more than one thing:
+    an ambiguous link stays unresolved. A lookup costs the same however many notes there
+    are, so a file with a hundred thousand links does not keep `ingest` busy for hours.
+    """
+
+    def __init__(self, rows: Iterable[sqlite3.Row]) -> None:
+        self.first: dict[str, int] = {}  # path -> its first note
+        self.path_of: dict[int, str] = {}
+        # Tried in this order; the first table that knows the name decides.
+        self.exact: dict[str, str | None] = {}
+        self.suffix: dict[str, str | None] = {}
+        self.filename: dict[str, str | None] = {}
+        self.stem: dict[str, str | None] = {}
+        self.headings: dict[tuple[str, str], int | None] = {}  # (path or "", heading) -> note
+        for row in rows:
+            note_id = int(row["id"])
+            raw_path = str(row["path"]).replace("\\", "/")
+            path = raw_path.casefold()
+            self.path_of[note_id] = path
+            if path not in self.first:
+                self.first[path] = note_id
+                self._add_path(PurePosixPath(raw_path), path)
+            heading = str(row["heading"])
+            for name in {heading.casefold(), heading.rsplit(" > ", 1)[-1].casefold()}:
+                for scope in (path, ""):
+                    if self.headings.setdefault((scope, name), note_id) != note_id:
+                        self.headings[scope, name] = None
+
+    def _add_path(self, posix: PurePosixPath, path: str) -> None:
+        no_extension = posix.with_suffix("").as_posix().casefold()
+        names = [(self.filename, posix.name.casefold()), (self.stem, posix.stem.casefold())]
+        for full in (path, no_extension):
+            names.append((self.exact, full))
+            parts = full.rsplit("/", _MAX_SUFFIX_PARTS)
+            names += [(self.suffix, "/".join(parts[i:])) for i in range(1, len(parts))]
+        for table, name in names:
+            if table.setdefault(name, path) != path:
+                table[name] = None
+
+    def file(self, target: str) -> tuple[bool, str | None]:
+        """`(known, path)` of the file `target` names; `(True, None)` when several match."""
+        name = target.strip().replace("\\", "/").casefold()
+        relative = name.lstrip("/")
+        lookups = [(self.exact, name)]
+        if "/" in name:
+            lookups.append((self.suffix, relative))
+        lookups += [(self.filename, relative), (self.stem, relative)]
+        for table, key in lookups:
+            if key and key in table:
+                return True, table[key]
+        return False, None
 
 
-def _resolve_one_wikilink(
-    source_note_id: int,
-    raw: str,
-    entries: list[_NoteIndexEntry],
-    by_id: dict[int, _NoteIndexEntry],
-) -> int | None:
-    base = raw.split("|", 1)[0].strip()
-    if not base:
-        return None
-    target_part, has_hash, heading_part = base.partition("#")
-    target_clean = target_part.strip()
-    heading_clean = heading_part.strip().casefold()
-
-    resolved_id: int | None = None
-    if target_clean and has_hash and heading_clean:
-        file_cands = _match_note_file(target_clean, entries)
-        if file_cands and len({e.norm_path for e in file_cands}) == 1:
-            heading_cands = [
-                e
-                for e in file_cands
-                if e.full_heading == heading_clean or e.leaf_heading == heading_clean
-            ]
-            if len(heading_cands) == 1:
-                resolved_id = heading_cands[0].id
-    elif target_clean:
-        file_cands = _match_note_file(target_clean, entries)
-        if file_cands:
-            if len({e.norm_path for e in file_cands}) == 1:
-                resolved_id = file_cands[0].id
+def _resolve_one_wikilink(source_note_id: int, raw: str, index: _NoteIndex) -> int | None:
+    target, has_hash, heading = raw.split("|", 1)[0].strip().partition("#")
+    target = target.strip()
+    heading = heading.strip().casefold()
+    resolved: int | None = None
+    if target:
+        known, path = index.file(target)
+        if has_hash and heading:
+            resolved = index.headings.get((path, heading)) if path else None
+        elif known:
+            resolved = index.first[path] if path else None
         else:
-            t_fold = target_clean.casefold()
-            heading_cands = [
-                e for e in entries if e.full_heading == t_fold or e.leaf_heading == t_fold
-            ]
-            if len(heading_cands) == 1:
-                resolved_id = heading_cands[0].id
-    elif has_hash and heading_clean:
-        src = by_id.get(source_note_id)
-        if src is not None:
-            same_file_cands = [
-                e
-                for e in entries
-                if e.norm_path == src.norm_path
-                and (e.full_heading == heading_clean or e.leaf_heading == heading_clean)
-            ]
-            if len(same_file_cands) == 1:
-                resolved_id = same_file_cands[0].id
-
-    return None if resolved_id == source_note_id else resolved_id
+            resolved = index.headings.get(("", target.casefold()))
+    elif has_hash and heading and source_note_id in index.path_of:
+        resolved = index.headings.get((index.path_of[source_note_id], heading))
+    return None if resolved == source_note_id else resolved
 
 
 def resolve_note_links(conn: sqlite3.Connection) -> int:
@@ -528,29 +529,7 @@ def resolve_note_links(conn: sqlite3.Connection) -> int:
     if not pending:
         return 0
 
-    note_rows = conn.execute("SELECT id, path, heading FROM notes ORDER BY id ASC").fetchall()
-    entries: list[_NoteIndexEntry] = []
-    by_id: dict[int, _NoteIndexEntry] = {}
-    for row in note_rows:
-        nid = int(row["id"])
-        raw_path = str(row["path"]).replace("\\", "/")
-        posix = PurePosixPath(raw_path)
-        norm_path = raw_path.casefold()
-        norm_path_no_ext = posix.with_suffix("").as_posix().casefold()
-        raw_heading = str(row["heading"])
-        full_heading = raw_heading.casefold()
-        leaf_heading = raw_heading.rsplit(" > ", 1)[-1].casefold()
-        entry = _NoteIndexEntry(
-            id=nid,
-            norm_path=norm_path,
-            norm_path_no_ext=norm_path_no_ext,
-            filename=posix.name.casefold(),
-            stem=posix.stem.casefold(),
-            full_heading=full_heading,
-            leaf_heading=leaf_heading,
-        )
-        entries.append(entry)
-        by_id[nid] = entry
+    index = _NoteIndex(conn.execute("SELECT id, path, heading FROM notes ORDER BY id ASC"))
 
     updates: list[tuple[int | None, int, str]] = []
     resolved = 0
@@ -558,7 +537,7 @@ def resolve_note_links(conn: sqlite3.Connection) -> int:
         src_id = int(prow["note_id"])
         raw_link = str(prow["raw"])
         old_target = int(prow["target_id"]) if prow["target_id"] is not None else None
-        new_target = _resolve_one_wikilink(src_id, raw_link, entries, by_id)
+        new_target = _resolve_one_wikilink(src_id, raw_link, index)
         if new_target is not None:
             resolved += 1
         if new_target != old_target:

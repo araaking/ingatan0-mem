@@ -46,3 +46,137 @@ Pipeline pakai sk-learn-pipeline-with-hyphens-everywhere untuk eksperimen
 Model xai-grok-model-name-for-testing-things dicoba minggu depan
 Kunci PEM diawali -----BEGIN PRIVATE KEY----- lalu baris base64, jangan disimpan di sini.
 cookie: enak dimakan sore hari
+Token listrik 50.000 dibeli tadi pagi.
+Token listrik 100000 habis dalam seminggu.
+Secret santa 2026 diadakan 20 Desember.
+Kunci jawaban UTBK 2024 sudah dibagikan.
+Kuncinya: konsisten posting tiap hari.
+Kuncinya ada 3 hal: harga, rasa, layanan.
+Rahasianya: pakai gula aren asli.
+Rahasianya ada di suhu 92 derajat.
+Rahasia dapur 1998 masih dipakai.
+Kunci kantor dititip ke Pak Budi 0812-3456-7890.
+Password wifi kantor diganti tanggal 12 November 2026.
+Password admin diganti 2026-11-01 oleh Budi.
+Password wajib minimal 12 karakter.
+Password minimal 12 karakter dan diganti tiap 90 hari.
+Kata sandi wajib diganti tiap 90 hari.
+Password akan kedaluwarsa dalam 30 hari.
+Kata sandi email toko sudah diganti minggu lalu.
+Kode OTP berlaku 300 detik.
+Kode OTP dikirim lewat WhatsApp dalam 60 detik.
+OTP WhatsApp harganya Rp 350 per pesan.
+Biaya OTP Rp 1.000 per pesan mulai 2026.
+PIN salah 3 kali, akun terkunci 24 jam.
+Jual pin 100 buah untuk acara 17 Agustus.
+Pin message di grup tanggal 12.
+Pin fact f_0123abcd4567 di brief.
+The access token expires after 3600 seconds.
+Access token lifetime is 3600 seconds.
+Refresh the token every 15 minutes.
+The token expires in 24 hours.
+API key rotation happens every 90 days.
+API keys are rotated every 90 days.
+Each API key has a limit of 100 requests.
+Secret rotation: every 90 days
+secret_manager dipakai sejak 2025.
+password_hash column varchar(255)
+Column password_reset_at is a timestamp since 2024.
+Private key algorithm is RSA 2048 bits.
+The private key uses ed25519.
+Primary key: order_id
+PRIMARY_KEY = id
+CACHE_KEY: user_profile
+SORT_KEY=created_at
+cache_key: user_profile_2024_v2_main_index
+The key to 2026 growth is retention.
+Keyboard shortcut key: Ctrl+Shift+4
+Pass 2 of 3 finished in 40 seconds.
+Tests pass: 3579 passed, 0 failed
+All 3579 tests pass in 120 seconds.
+Boarding pass 2 lembar untuk 14 Desember.
+Auth flow v2 rilis 2026-11-01.
+Login 08.00 / 17.00 setiap hari kerja.
+User budi login 2026-11-01 09:15.
+Order INV/20261101/MPL/3546789012 dikirim.
+Nomor pesanan 241101ABC7XYZ9 sudah selesai.
+No. resi JNE JP1234567890 untuk Bu Ani.
+Resi SPXID04567890123 dalam perjalanan.
+Hubungi 0812-3456-7890 atau +62 812 3456 7890.
+Rekening BCA 1234567890 a.n. Budi.
+Harga 25k per 100 gram, diskon 10%.
+Commit 9fceb02d0ae598e95dc970b74767f19372d61af8 dan ab0aa58.
+sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+Order 123e4567-e89b-12d3-a456-426614174000 siap kirim.
+Sheet https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit
+Sheet id 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms dipakai toko-a.
+Drive folder 1a2B3c4D5e6F7g8H9i0JkLmNoPqRsTuVw
+Video https://youtu.be/dQw4w9WgXcQ dan https://www.youtube.com/watch?v=dQw4w9WgXcQ
+Image registry ghcr.io/toko/app@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+docker run -u 1000:1000 -p 8080:80 toko/app:1.2.3
+ssh -p 2222 budi@server.example
+mysql -h localhost -P 3306 -u root -p toko
+psql -h localhost -p 5432 -U app toko
+Model claude-opus-5-6 dan gpt-6-mini-2026-01-01 dipakai.
+key-value store untuk cache 2 GB
+fc-list menampilkan font, fc-cache -f -v
+re_match dan re_search dari modul re
+sk-learn 1.5 dan sk_buff di kernel
+glpat, ghp dan npm adalah awalan token.
+pat adalah singkatan dari personal access token.
+fw_version 3.2.1 di router
+The rnd_seed_value_for_tests = 42
+EAA adalah aturan aksesibilitas Eropa 2025.
+AQ. 25 responden mengisi kuesioner.
+sig=2 untuk angka penting
+https://example.com/a?sig=ok&page=2
+https://shop.example.com/p?id=123&utm_source=ig&ref=budi
+https://budi@example.com/a/b
+git@github.com:toko/app.git
+postgres://localhost:5432/toko?sslmode=disable
+http://host:8080/a@b
+Email budi123456@example.com dan admin@toko.example
+sessionid adalah nama cookie Django.
+session_id: 42
+Session 2026-11-01 membahas harga.
+cookie: enak, 2 toples
+Seed 42 dipakai supaya hasil sama.
+Recovery phrase harus dicatat di kertas.
+Kode pemulihan disimpan Pak Budi.
+Fungsi set_password(user, new_password) di auth.py baris 120.
+fields = ["password", "email", "name"]
+class PasswordResetView di views.py line 42
+def test_password_reset_2fa(): pass
+<label for="password">Password</label>
+--password-file dibaca dari /run/secrets/db
+Gunakan --token-file daripada --token di CI.
+Pakai flag --password untuk login.
+Token usage: 1200 input, 300 output
+tokens: 1200
+token count: 512
+max_tokens=4096
+Tokenizer: sentencepiece 0.2
+Kode promo HEMAT50 berlaku sampai 31 Desember.
+Kode kupon: KOPI2026
+Kode booking ABC123 untuk Pak Rudi.
+Kode verifikasi dikirim ke nomor 0812-3456-7890.
+Rp 1.250.000 untuk sewa, 3 bulan.
+Versi 1.45.0 rilis; PR #560 merged 1a262b3a.
+IPv4 192.168.1.10 dan MAC aa:bb:cc:dd:ee:ff
+Ukuran 1024x768, rasio 16:9
+😀 👨‍👩‍👧 🏴󠁧󠁢󠁥󠁮󠁧󠁿 ❤️ emoji tetap utuh
+می‌خواهم نوشته فارسی
+Jalan Raya Rahasia No. 12
+Kunci mobil Honda B1234XYZ di laci.
+kunci inggris 10mm dan kunci L 5mm
+Kunci pas 10-12 mm habis.
+Akses kunci pintu gudang ada 2.
+- `OPENAI_API_KEY`: wajib diisi untuk embedding, lihat bagian 3
+- **API Key**: your key, sent as a bearer header
+Get an API key at: https://app.example.com/keys?tab=2
+You need an API key from https://app.example.com/v2 first.
+MODEL_KEY: intfloat/multilingual-e5-small
+Run psql -U ${DB_USER:-app2} -d toko
+Build di $(date -u +%Y-%m-%dT%H:%M:%SZ) lewat docker --user UID:GID2
+args = ["--max-tokens", "16384"]
+The access token is refreshed 60 seconds before it expires.

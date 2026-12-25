@@ -14,12 +14,27 @@ User=ingatan
 Group=ingatan
 WorkingDirectory=/srv/ingatan
 Environment="INGATAN_HOME=/srv/ingatan/data"
-ExecStart=/usr/local/bin/ingatan serve --http --host 127.0.0.1 --port 8765
+# --forwarded-allow-ips: take the client address from the proxy on this machine, so failed
+# attempts are counted per client and not for the proxy as a whole.
+ExecStart=/usr/local/bin/ingatan serve --http --host 127.0.0.1 --port 8765 --forwarded-allow-ips 127.0.0.1
 Restart=on-failure
 RestartSec=3
 # No shell, no root; the data folder is owner-only (0700/0600) by Ingatan itself.
+UMask=0077
 CapabilityBoundingSet=
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# The server makes no outbound call, and only the proxy on this machine talks to it. Remove
+# these two lines if you configure a remote embedding or LLM provider.
+IPAddressDeny=any
+IPAddressAllow=localhost
 ProtectSystem=strict
 ProtectHome=read-only
 # WritablePaths must match INGATAN_HOME; add the path if you move the data folder.

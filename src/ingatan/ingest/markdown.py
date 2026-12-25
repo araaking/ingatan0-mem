@@ -5,10 +5,19 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-__all__ = ["HEADING_SEPARATOR", "Section", "extract_wikilinks", "split_sections"]
+__all__ = [
+    "HEADING_SEPARATOR",
+    "MAX_TITLE_CHARS",
+    "Section",
+    "extract_wikilinks",
+    "split_sections",
+]
 
 # Joins the headings of a section's ancestors: `Toko B > Ongkir`.
 HEADING_SEPARATOR = " > "
+# A title is repeated in the heading of every section below it. Without a limit a file of
+# 100 KB (one long title, thousands of short sections) grows to gigabytes of headings.
+MAX_TITLE_CHARS = 200
 
 _HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -26,6 +35,14 @@ def _strip_closing_hashes(title: str) -> str:
     if without_hashes[-1] in (" ", "\t"):
         return without_hashes.rstrip(" \t")
     return stripped
+
+
+def _title(text: str) -> str:
+    """A title on one line, at most `MAX_TITLE_CHARS` long."""
+    flat = " ".join(text.split())
+    if len(flat) <= MAX_TITLE_CHARS:
+        return flat
+    return flat[: MAX_TITLE_CHARS - 1].rstrip() + "…"
 
 
 def extract_wikilinks(text: str) -> list[str]:
@@ -54,8 +71,9 @@ def split_sections(markdown: str, fallback_heading: str) -> list[Section]:
     the same name, and a parent that has no text of its own would otherwise leave no trace.
 
     `#` lines inside fenced code blocks are not headings. Sections whose body is empty
-    are left out.
+    are left out. A title longer than `MAX_TITLE_CHARS` is cut.
     """
+    fallback_heading = _title(fallback_heading)
     sections: list[Section] = []
     heading = fallback_heading
     trail: list[tuple[int, str]] = []  # (level, title) of the headings above this point
@@ -91,7 +109,7 @@ def split_sections(markdown: str, fallback_heading: str) -> list[Section]:
         heading_match = _HEADING.match(line)
         if heading_match:
             flush()
-            title = _strip_closing_hashes(heading_match.group(2) or "")
+            title = _title(_strip_closing_hashes(heading_match.group(2) or ""))
             level = len(heading_match.group(1))
             while trail and trail[-1][0] >= level:
                 trail.pop()

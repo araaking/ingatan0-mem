@@ -64,7 +64,7 @@ def _result(*notes: NoteHit) -> RecallResult:
 
 def test_a_lone_note_keeps_the_single_line_header() -> None:
     text = server._recall_text("q", _result(_note(1, "docs/ongkir.md", "Tarif")), False)  # pyright: ignore[reportPrivateUsage]
-    assert "--- docs/ongkir.md > Tarif\nisi" in text
+    assert "--- docs/ongkir.md > Tarif\n| isi" in text
 
 
 def test_consecutive_notes_of_one_file_print_the_path_once() -> None:
@@ -75,7 +75,9 @@ def test_consecutive_notes_of_one_file_print_the_path_once() -> None:
     )
     text = server._recall_text("q", _result(*notes), False)  # pyright: ignore[reportPrivateUsage]
     assert text.count("docs/ongkir.md") == 1
-    assert "--- docs/ongkir.md (3 excerpts)\n> Tarif\nsatu\n> Kurir\ndua\n> Syarat\ntiga" in text
+    assert (
+        "--- docs/ongkir.md (3 excerpts)\n> Tarif\n| satu\n> Kurir\n| dua\n> Syarat\n| tiga" in text
+    )
 
 
 def test_notes_of_other_files_between_start_a_new_group_and_keep_their_order() -> None:
