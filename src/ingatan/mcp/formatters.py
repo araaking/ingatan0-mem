@@ -114,6 +114,8 @@ def _format_hit_full(hit: search.FactHit, *, remote: bool) -> str:
         date_meta = f"event_date: {', '.join(hit.event_dates)} | recorded: {hit.date}"
     else:
         date_meta = f"date: {hit.date}"
+    if hit.valid_until:
+        date_meta += f" | valid until: {hit.valid_until}"
     return (
         f"[{hit.id}] {_flat(hit.text)}{_replaces_note(hit)}\n"
         f"  status: {hit.status}{changed_note} | tier: {hit.tier}{role_tag}{pin_tag}{slot_tag}"
@@ -130,6 +132,8 @@ def _format_hit_compact(hit: search.FactHit) -> str:
         if hit.event_dates and any(d[:10] != hit.date for d in hit.event_dates)
         else ""
     )
+    if hit.valid_until:
+        event_tag += f" | until {hit.valid_until}"
     return (
         f"[{hit.id}] {_flat(hit.text)} "
         f"({hit.status}{changed_note}{role_tag}{pin_tag}{event_tag}){_replaces_note(hit)}"

@@ -95,6 +95,7 @@ from ingatan.mcp.schemas import (
     TextArg,
     TierArg,
     UserTextArg,
+    ValidUntilArg,
     _param,
     _ToolSpec,
 )
@@ -420,6 +421,7 @@ def _exec_remember(
     part_of: list[str] | None = None,
     derived_from: list[str] | None = None,
     slot: str | None = None,
+    valid_until: str | None = None,
     *,
     session: str | None = None,
     ledger: RecallLedger | None = None,
@@ -441,6 +443,7 @@ def _exec_remember(
         part_of=part_of,
         derived_from=derived_from,
         slot=slot,
+        valid_until=valid_until,
         source={"session": session} if session else None,
     )
     reply = _remember_text(result)
@@ -574,6 +577,7 @@ TOOL_SPECS: tuple[_ToolSpec, ...] = (
             _param("part_of", PartOfArg, None),
             _param("derived_from", DerivedFromArg, None),
             _param("slot", SlotArg, None),
+            _param("valid_until", ValidUntilArg, None),
             _param("dedup", DedupArg, True),
         ),
         writes=True,

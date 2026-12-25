@@ -778,19 +778,28 @@ def _score_rrf_signals(
     scores: dict[str, float],
     record_fn: Callable[[str, str, int | None, float, float, float], None],
 ) -> None:
-    """Accumulate RRF scores for lexical, semantic, and semantic-PRF signals."""
+    """Accumulate RRF scores for lexical, semantic, and semantic-PRF signals.
+
+    A fact that another process forgot after a signal found it is no longer in `scores`.
+    """
     for bm, weight, name in signal_weights:
         for fact_id, rank in _competition_ranks(bm).items():
+            if fact_id not in scores:
+                continue
             delta = weight / (RRF_K + rank)
             scores[fact_id] += delta
             record_fn(fact_id, name, rank, bm[fact_id], weight, delta)
     if sem_scores:
         for fact_id, rank in _competition_ranks(sem_scores).items():
+            if fact_id not in scores:
+                continue
             delta = SEMANTIC_WEIGHT / (RRF_K + rank)
             scores[fact_id] += delta
             record_fn(fact_id, "semantic", rank, sem_scores[fact_id], SEMANTIC_WEIGHT, delta)
     if prf_scores:
         for fact_id, rank in _competition_ranks(prf_scores).items():
+            if fact_id not in scores:
+                continue
             delta = SEMANTIC_PRF_WEIGHT / (RRF_K + rank)
             scores[fact_id] += delta
             record_fn(

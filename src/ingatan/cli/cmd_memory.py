@@ -68,6 +68,10 @@ def remember(
     review_after: Annotated[
         str | None, typer.Option(help="Date (YYYY-MM-DD) after which it needs checking.")
     ] = None,
+    valid_until: Annotated[
+        str | None,
+        typer.Option(help="Last day (YYYY-MM-DD) the fact holds; after it the fact expires."),
+    ] = None,
     related_to: Annotated[
         list[str] | None, typer.Option("--related-to", help="Fact id to link; repeatable.")
     ] = None,
@@ -119,6 +123,7 @@ def remember(
             category=category,
             pinned=pin,
             review_after=review_after,
+            valid_until=valid_until,
             related_to=related_to,
             part_of=part_of,
             derived_from=derived_from,

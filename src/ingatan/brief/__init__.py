@@ -18,6 +18,7 @@ from ingatan import episodes, filerefs, proposals, timeutil
 from ingatan.brief.actr import select_by_actr
 from ingatan.scope import DEFAULT_EPISODE_SHARE, Context
 from ingatan.search import CONFIDENCE_CHECK_FIRST, is_valid_sql, open_conflict_ids
+from ingatan.search.dates import shown_date
 from ingatan.search.feedback import misleading_fact_ids
 
 __all__ = ["budget_for_chars", "build", "estimate_tokens", "has_hidden_facts", "subagent_slice"]
@@ -229,6 +230,9 @@ def _facts(
             tags: list[str] = []
             if overdue:
                 tags.append(f"review was due {row['review_after'][:10]}")
+            if row["valid_to"] is not None:
+                ends = shown_date(str(row["valid_to"]), None, tz_name=ctx.scope.timezone)
+                tags.append(f"valid until {ends}")
             if has_pending:
                 tags.append("a change is waiting for the user's approval")
             if sources_changed:

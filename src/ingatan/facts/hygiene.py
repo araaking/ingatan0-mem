@@ -17,6 +17,7 @@ from ingatan.db import transaction
 from ingatan.facts._util import is_closed
 from ingatan.facts.forget import purge_freed_bytes
 from ingatan.facts.overdue import OverdueFact
+from ingatan.redact import MARKER, redact
 from ingatan.scope import Context
 from ingatan.search import is_valid_sql
 from ingatan.search.core import RECALL_MISS_RETENTION_DAYS
@@ -58,6 +59,8 @@ class HygieneReport:
     left_out_episodes: int = 0
     left_out_notes: int = 0
     tiers_over_pin_cap: dict[str, int] = field(default_factory=lambda: {})
+    # Facts saved before `redact` knew the secret they hold. Ids only, never the text.
+    facts_with_secrets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,21 @@ def _closed_map(ctx: Context, ids: set[str]) -> dict[str, bool]:
         for row in rows:
             closed_by_id[str(row["id"])] = is_closed(row)
     return closed_by_id
+
+
+def _facts_with_secrets(ctx: Context) -> tuple[str, ...]:
+    """Visible facts, closed ones too, in which `redact` now finds something it once missed."""
+    found: list[str] = []
+    for conn in ctx.connections():
+        for row in conn.execute(
+            f"SELECT id, text, entities, keywords FROM facts WHERE {ctx.visible_sql(conn)} "
+            "ORDER BY id",
+            ctx.params,
+        ):
+            parts = (str(row["text"]), str(row["entities"]), str(row["keywords"]))
+            if any(redact(part).count(MARKER) > part.count(MARKER) for part in parts):
+                found.append(str(row["id"]))
+    return tuple(found)
 
 
 def inspect_hygiene(ctx: Context) -> HygieneReport:
@@ -178,6 +196,7 @@ def inspect_hygiene(ctx: Context) -> HygieneReport:
         left_out_episodes=int(left_out_episodes),
         left_out_notes=int(left_out_notes),
         tiers_over_pin_cap=tiers_over_pin_cap,
+        facts_with_secrets=_facts_with_secrets(ctx),
     )
 
 

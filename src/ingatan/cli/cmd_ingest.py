@@ -343,6 +343,7 @@ class _ImportRecord:
     derived_from: list[str]
     basis: str | None = None
     slot: str | None = None
+    valid_until: str | None = None
 
     @property
     def is_retracted(self) -> bool:
@@ -585,6 +586,8 @@ def _validate_import_records(
                 derived_from=relations["derived_from"],
                 basis=str(raw_basis) if raw_basis is not None else None,
                 slot=validated_slot,
+                # As written: `remember` reads a date without a time as that whole day.
+                valid_until=str(rec["valid_to"]) if valid_to is not None else None,
             )
         )
     return prepared
@@ -1121,6 +1124,7 @@ def import_facts(
                         basis=rec.basis,
                         slot=rec.slot,
                         dedup=rec.dedup,
+                        valid_until=rec.valid_until,
                     )
                 except Exception as exc:
                     message = exc.message if isinstance(exc, IngatanError) else f"{exc}"
@@ -1253,6 +1257,7 @@ def move(
                 basis=data.get("basis"),
                 slot=data.get("slot"),
                 dedup=False,
+                valid_until=data.get("valid_to"),
             )
         if saved.fact_id is None:
             # The destination saved nothing (it holds a retracted tombstone of this text).

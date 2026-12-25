@@ -621,7 +621,7 @@ def _undo_confirm(
     # A repeated `remember` also merged keywords and entities and may have pinned the fact,
     # given it a slot or another review interval (its entry holds what it changed);
     # `apply_decay` logs `confidence` and `confirm` logs `evidence`.
-    plain = ("slot", "review_interval_days")
+    plain = ("slot", "review_interval_days", "valid_to")
     restore = [
         key
         for key in ("keywords", "entities", "pinned", "confidence", "evidence", *plain)

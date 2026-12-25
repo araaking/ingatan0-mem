@@ -622,7 +622,8 @@ def _check_hygiene(scope: Scope | None, home: Path) -> Check:
         f"{report.overdue_facts} overdue facts, "
         f"{report.retracted_tombstones} retracted tombstones, "
         f"{report.left_out_episodes} left-out episodes, "
-        f"{report.left_out_notes} left-out notes"
+        f"{report.left_out_notes} left-out notes, "
+        f"{len(report.facts_with_secrets)} fact(s) that may hold a secret"
     )
     hygiene_notes = [
         "Clean up with `ingatan gc`, `ingatan conflicts prune`, "
@@ -635,6 +636,14 @@ def _check_hygiene(scope: Scope | None, home: Path) -> Check:
         )
         hygiene_notes.append(
             f"Tiers over [brief] max_pinned: {over}. Unpin extras with `ingatan unpin <id>`."
+        )
+    if report.facts_with_secrets:
+        named = ", ".join(report.facts_with_secrets[:10])
+        more = len(report.facts_with_secrets) - 10
+        hygiene_notes.append(
+            f"Saved before Ingatan recognised it, these look like they hold a password or key: "
+            f"{named}{f' and {more} more' if more > 0 else ''}. Look with `ingatan history <id>`, "
+            "save the fact again without it, then `ingatan forget <id>`."
         )
     return Check(
         "hygiene",

@@ -17,6 +17,7 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ingatan import brief, search, timeutil
+from ingatan.db import was_replaced
 from ingatan.errors import ConfigError
 from ingatan.scope import Context, is_loopback_host
 
@@ -392,6 +393,9 @@ def serve_studio(
                 self.end_headers()
                 return
             params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            if any(was_replaced(conn) for conn in ctx.connections()):
+                self._refuse("The memory file was moved or replaced. Start Studio again.\n")
+                return
             q = params.get("q", [""])[0]
             filt = params.get("filter", ["all"])[0]
             with ctx.lock:

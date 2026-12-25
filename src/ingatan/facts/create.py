@@ -47,6 +47,7 @@ from ingatan.search import (
     status_of,
 )
 from ingatan.search import embed as embed_store
+from ingatan.search.dates import day_end
 from ingatan.search.stopwords import extract_auto_keywords
 from ingatan.search.trust import apply_outcome
 
@@ -183,6 +184,13 @@ def create_fact(
         "source_session": source_session_val,
         "source_seq": source_seq_val,
     }
+    valid_to = fields.get("valid_to")
+    if valid_to is not None:
+        if str(valid_to) <= max(now, valid_from):
+            raise ValidationError(
+                f"This fact holds until {str(valid_to)[:10]}, which is over, so it is not saved."
+            )
+        row["valid_to"] = str(valid_to)
     names = ", ".join(row)
     marks = ", ".join(f":{k}" for k in row)
     has_session_cols = True
@@ -580,12 +588,13 @@ def _refresh_duplicate(
     slot: str | None = None,
     review_after: str | None = None,
     interval: int | None = None,
+    valid_to: str | None = None,
 ) -> RememberResult | None:
     """If an open fact already says `clean_text`, refresh it and return the result; else None.
 
     What the caller asks for beyond the text is applied, not dropped: more keywords, a pin, a
-    slot for a fact without one (with the conflict pairs `remember` opens for a slot), and an
-    explicit review date for a volatile fact.
+    slot for a fact without one (with the conflict pairs `remember` opens for a slot), an
+    explicit review date for a volatile fact, and an end date.
 
     The repeat is looked up under the write lock, so a fact another process saved or closed
     a moment ago is seen as it is now, and the refresh, its log entry and the links the
@@ -635,7 +644,7 @@ def _refresh_duplicate(
             new_pinned = bool(pinned or existing["pinned"])
         conn.execute(
             "UPDATE facts SET review_after = ?, review_interval_days = ?, last_used = ?, "
-            "keywords = ?, pinned = ?, slot = ? WHERE id = ?",
+            "keywords = ?, pinned = ?, slot = ?, valid_to = ? WHERE id = ?",
             (
                 new_review,
                 new_interval,
@@ -643,6 +652,7 @@ def _refresh_duplicate(
                 json.dumps(merged_kw, ensure_ascii=False),
                 1 if new_pinned else 0,
                 new_slot,
+                valid_to or existing["valid_to"],
                 fact_id,
             ),
         )
@@ -663,6 +673,8 @@ def _refresh_duplicate(
         if new_interval != existing["review_interval_days"]:
             before["review_interval_days"] = existing["review_interval_days"]
             after["review_interval_days"] = new_interval
+        if valid_to is not None and valid_to != existing["valid_to"]:
+            before["valid_to"], after["valid_to"] = existing["valid_to"], valid_to
         if new_slot != existing["slot"]:
             before["slot"], after["slot"] = existing["slot"], new_slot
             after["conflicts_with"] = record_conflicts(ctx, fact_id, slot_mates)
@@ -735,6 +747,7 @@ class _Prepared:
     auto_entities: tuple[str, ...] = ()
     redacted: bool = False  # cleaning replaced part of the text with the redaction marker
     had_private: bool = False  # balanced <private>...</private> blocks were stripped
+    valid_to: str | None = None
 
     @property
     def redaction_note(self) -> str:
@@ -775,6 +788,8 @@ class _Prepared:
             content["slot"] = self.slot
         if self.valid_from is not None:
             content["valid_from"] = self.valid_from
+        if self.valid_to is not None:
+            content["valid_to"] = self.valid_to
         if with_links and self.links:
             # A proposal is not a fact yet, so nothing can be linked to it. The links wait
             # in the payload and `proposals.approve` makes them.
@@ -874,6 +889,7 @@ def _prepare(
     derived_from: Sequence[str] | None = None,
     basis: str | None = None,
     slot: str | None = None,
+    valid_until: str | None = None,
     as_proposal: bool,
 ) -> _Prepared:
     """Check every argument of `remember` and put it in its stored form."""
@@ -932,6 +948,12 @@ def _prepare(
         resolved_valid_from = normalize_future_temporal_bounds(
             clean_text, valid_from=resolved_valid_from, reference=timeutil.now()
         )
+    valid_to = day_end(valid_until, tz_name=ctx.scope.timezone) if valid_until else None
+    if valid_to is not None and valid_to <= max(now_iso(), resolved_valid_from or ""):
+        raise ValidationError(
+            f"valid_until {valid_until} is over or lies before the fact starts. "
+            "Give the last day on which the fact holds."
+        )
     interval = _review_interval(resolved_kind, explicit_review, review_interval_days)
     _check_episode(ctx, episode)
     resolved_source = _source(ctx, source, episode)
@@ -975,6 +997,7 @@ def _prepare(
         # More markers than the caller sent: cleaning added one (the text is never echoed).
         redacted=clean_text.count(MARKER) > strip_controls(stripped_text).count(MARKER),
         had_private=had_private,
+        valid_to=valid_to,
     )
 
 
@@ -1029,6 +1052,7 @@ def _refresh_for(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> Rem
         slot=prep.slot,
         review_after=prep.review_after,
         interval=prep.interval,
+        valid_to=prep.valid_to,
     )
 
 
@@ -1469,12 +1493,16 @@ def remember(
     slot: str | None = None,
     dedup: bool = True,
     as_proposal: bool = False,
+    valid_until: str | None = None,
 ) -> RememberResult:
     """Save a fact immediately (write-then-undo), or queue a proposal if approval is required.
 
     `as_proposal` queues a proposal for the business or global tier whatever
     `require_approval` says. It is how something that is not yet known to be true (a fact a
     model extracted) reaches the user instead of the store.
+
+    `valid_until` is the last day (or the moment) the fact holds. After it the fact is closed by
+    itself: recall and the brief no longer show it, and `include_closed` calls it expired.
 
     `related_to` and `part_of` name existing facts to link the new one to. A fact that is
     saved is linked at once; a proposal carries the links and they are made when it is
@@ -1510,6 +1538,7 @@ def remember(
         derived_from=derived_from,
         basis=basis,
         slot=slot,
+        valid_until=valid_until,
         as_proposal=as_proposal,
     )
     needs_approval = as_proposal or (tier != "agent" and ctx.scope.require_approval)

@@ -304,6 +304,7 @@ class FactHit:
     abstract: str = ""
     relation: str | None = None
     event_dates: tuple[str, ...] = ()
+    valid_until: str = ""  # the last day it holds, for an open fact with an end date
 
 
 @dataclass(frozen=True)
@@ -351,7 +352,9 @@ def file_reason(
     record: Any = row
     if "file_stamps" not in (record.keys() if keys is None else keys):
         return ""
-    if record["superseded_by"] is not None or record["valid_to"] is not None:
+    if record["superseded_by"] is not None or (
+        record["valid_to"] is not None and str(record["valid_to"]) <= _now()
+    ):
         return ""
     return stale_reason(ctx.scope.project_dir, record["file_stamps"])
 
@@ -483,6 +486,11 @@ def _hit(
         abstract=abstract,
         relation=relation,
         event_dates=event_dates,
+        valid_until=(
+            shown_date(str(row["valid_to"]), None, tz_name=ctx.scope.timezone)
+            if as_of is None and row["valid_to"] is not None and str(row["valid_to"]) > _now()
+            else ""
+        ),
     )
 
 

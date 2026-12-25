@@ -250,6 +250,13 @@ ReviewAfterArg = Annotated[
         max_length=MAX_DATE_CHARS,
     ),
 ]
+ValidUntilArg = Annotated[
+    str | None,
+    Field(
+        description="Last day (YYYY-MM-DD) the fact holds (a leave, a promo); then it expires.",
+        max_length=MAX_DATE_CHARS,
+    ),
+]
 EpisodeArg = Annotated[
     int | None,
     Field(

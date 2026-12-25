@@ -22,6 +22,7 @@ __all__ = [
     "DateWindow",
     "TemporalHints",
     "as_of_moment",
+    "day_end",
     "extract_fact_dates",
     "parse_between",
     "parse_query_date_window",
@@ -377,17 +378,26 @@ def _between_bound(raw: str, zone: tzinfo, *, is_end: bool) -> tuple[str, str]:
     return stamp, timeutil.parse(stamp).astimezone(zone).date().isoformat()
 
 
+def day_end(value: str, *, tz_name: str = "") -> str:
+    """The last second of a bare date in the user's zone; a full timestamp as it is."""
+    raw = value.strip()
+    if not _BARE_DATE_RE.match(raw):
+        return timeutil.normalize(raw)
+    day = timeutil.parse(raw).date()
+    return timeutil.local_day_bounds_utc(day, day, timeutil.resolve_timezone(tz_name))[1]
+
+
 def as_of_moment(value: str, *, tz_name: str = "") -> str:
     """The moment that recall `as_of` looks at, as a stored stamp.
 
     A bare date means the whole local day: what was known when it ended, or now while it is
     still going on. Its first second would hide everything saved during that day.
     """
-    raw = value.strip()
-    if not _BARE_DATE_RE.match(raw):
-        return timeutil.normalize(raw)
-    day = timeutil.parse(raw).date()
-    start, end = timeutil.local_day_bounds_utc(day, day, timeutil.resolve_timezone(tz_name))
+    end = day_end(value, tz_name=tz_name)
+    if not _BARE_DATE_RE.match(value.strip()):
+        return end
+    day = timeutil.parse(value).date()
+    start, _ = timeutil.local_day_bounds_utc(day, day, timeutil.resolve_timezone(tz_name))
     now = timeutil.iso(timeutil.now())
     return now if start <= now <= end else end
 
