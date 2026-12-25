@@ -15,6 +15,7 @@ from ingatan.facts import backfill
 from ingatan.facts._util import (
     clean_list,
     clean_text,
+    closing_columns,
     fact_dict,
     is_closed,
     loads_list,
@@ -56,7 +57,9 @@ MAX_REASON_CHARS = 2_000
 class SupersedeResult:
     old_id: str
     new_id: str
-    closed: bool  # False when the change waits in the proposal queue (FR-59)
+    # False when the change waits in the proposal queue (FR-59). True for a replacement that
+    # starts later too: the old fact then has its end date, and `message` names it.
+    closed: bool
     proposal_id: str | None
     message: str
 
@@ -272,16 +275,23 @@ def _promote_and_supersede(
             )
         elif embeddings_on:
             backfill.enqueue(old_conn, promoted_id, check_conflicts=False)
+        closed, logged = closing_columns(
+            old_row, promoted_id, str(fields.get("valid_from") or now), now
+        )
         old_conn.execute(
             "UPDATE facts SET valid_to = ?, superseded_by = ?, pending_proposal = NULL "
             "WHERE id = ?",
-            (now, promoted_id, old_row["id"]),
+            (closed["valid_to"], closed["superseded_by"], old_row["id"]),
         )
         resolved = resolve_conflicts(ctx, old_row["id"], "supersede")
-        derived = mark_derived_sources_changed(ctx, old_row["id"], now)
+        derived = mark_derived_sources_changed(
+            ctx,
+            old_row["id"],
+            closed["valid_to"],
+            replaced_by=(promoted_id, str(source_row["id"])),
+        )
         after_entry: dict[str, Any] = {
-            "valid_to": now,
-            "superseded_by": promoted_id,
+            **logged,
             "promoted_from": source_row["id"],
             "affects": [promoted_id],
             "resolved_conflicts": resolved,
@@ -313,10 +323,21 @@ def _promote_and_supersede(
         promoted_id,
         True,
         None,
-        f"{old_row['id']} is closed and replaced by promoted {old_row['tier']} fact {promoted_id}."
+        (
+            _scheduled_message(old_row["id"], promoted_id, logged)
+            or f"{old_row['id']} is closed and replaced by promoted {old_row['tier']} fact "
+            f"{promoted_id}."
+        )
         + pin_note
         + derived_note,
     )
+
+
+def _scheduled_message(old_id: str, new_id: str, logged: dict[str, Any]) -> str:
+    """What the caller is told when the replacement starts later, else ""."""
+    if not logged.get("scheduled"):
+        return ""
+    return f"{old_id} stays valid until {str(logged['valid_to'])[:10]}, when {new_id} replaces it."
 
 
 def _close_old(
@@ -331,19 +352,18 @@ def _close_old(
         # Read again under the write lock: another process may have closed either fact since
         # `supersede` looked, and the log entry must hold what is replaced now.
         old = reload_open(conn, str(old["id"]))
-        reload_open(new_conn, new_id)
+        new = reload_open(new_conn, new_id)
+        closed, logged = closing_columns(old, new_id, str(new["valid_from"]), now)
         conn.execute(
             "UPDATE facts SET valid_to = ?, superseded_by = ?, pending_proposal = NULL "
             "WHERE id = ?",
-            (now, new_id, old["id"]),
+            (closed["valid_to"], closed["superseded_by"], old["id"]),
         )
         resolved = resolve_conflicts(ctx, old["id"], "supersede")
-        derived = mark_derived_sources_changed(ctx, old["id"], now)
-        after_entry: dict[str, Any] = {
-            "valid_to": now,
-            "superseded_by": new_id,
-            "resolved_conflicts": resolved,
-        }
+        derived = mark_derived_sources_changed(
+            ctx, old["id"], closed["valid_to"], replaced_by=(new_id,)
+        )
+        after_entry: dict[str, Any] = {**logged, "resolved_conflicts": resolved}
         after_entry.update(derived.fields)
         audit.write(
             conn,
@@ -369,7 +389,11 @@ def _close_old(
         new_id,
         True,
         None,
-        f"{old['id']} is closed and now points to {new_id}." + derived_note,
+        (
+            _scheduled_message(old["id"], new_id, logged)
+            or f"{old['id']} is closed and now points to {new_id}."
+        )
+        + derived_note,
     )
 
 

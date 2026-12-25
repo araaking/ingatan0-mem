@@ -911,8 +911,10 @@ def apply_decay(ctx: Context) -> int:
     """Decay `facts.confidence` x0.85 for idle, non-rule facts across business & global DBs.
 
     A fact is idle when it was not accessed for 30+ days
-    (`COALESCE(last_accessed_at, last_used, created_at)`). Rules, procedures, and pinned
-    facts are never decayed. Only facts visible to `ctx` are touched and each update is
+    (`COALESCE(last_accessed_at, last_used, created_at)`), and it decays once per 30 idle
+    days however often this runs: with `auto_sleep` a cycle follows every turn. A decay that
+    was undone counts too, so an undo is not reversed by the next cycle. Rules, procedures,
+    and pinned facts are never decayed. Only facts visible to `ctx` are touched and each update is
     written to the audit log with `op="decay"`. Bounded to `MAX_DECAY_PER_PASS` per pass.
     Fail-open when `confidence` or `last_accessed_at` columns are absent (pre-0020 open).
     """
@@ -961,6 +963,8 @@ def _select_decay_candidates(
         "AND pinned = 0 "
         "AND superseded_by IS NULL AND valid_to IS NULL AND retracted_at IS NULL "
         f"AND {ctx.visible_sql(conn)} "
+        "AND NOT EXISTS (SELECT 1 FROM log l WHERE l.fact_id = facts.id AND l.op = 'decay' "
+        "AND julianday(:now) - julianday(l.ts) < 30) "
     )
     params: dict[str, Any] = {"now": now, "limit": limit, **ctx.params}
     try:
@@ -1022,6 +1026,10 @@ _NEVER_SUPERSEDED = (
 )
 
 
+# The text of a summary `fold_day_notes` wrote.
+_FOLD_TEXT = "[____-__-__ | % notes)] %"
+
+
 def _finish_folds(ctx: Context, now: str) -> None:
     """Supersede the notes that an interrupted fold left open beside their summary."""
     from ingatan.facts.change import supersede as _supersede
@@ -1029,7 +1037,7 @@ def _finish_folds(ctx: Context, now: str) -> None:
     rows = ctx.business.execute(
         "SELECT s.id AS summary, m.id AS member, m.tier AS tier, m.confidence AS confidence, "
         "m.evidence AS evidence FROM "
-        f"(SELECT * FROM facts WHERE text LIKE '[____-__-__ | % notes)] %' AND {is_valid_sql()} "
+        f"(SELECT * FROM facts WHERE text LIKE '{_FOLD_TEXT}' AND {is_valid_sql()} "
         f"AND {ctx.visible_sql(ctx.business)}) s "
         "JOIN edges e ON e.src_id = s.id AND e.relation = 'derived_from' "
         f"JOIN (SELECT * FROM facts WHERE {is_valid_sql()} AND {ctx.visible_sql(ctx.business)}) m "
@@ -1104,7 +1112,9 @@ def _finish_distillations(ctx: Context, now: str) -> None:
 def fold_day_notes(ctx: Context, date: str) -> int:
     """Losslessly fold same-day volatile episodic facts into topic-coherent summaries (G9).
 
-    Excludes open-conflict facts, facts with slots, and facts lacking a non-generic entity.
+    Excludes open-conflict facts, facts with slots, and facts lacking a non-generic entity;
+    also summaries of an earlier fold, and notes that were replaced once and are open again:
+    the user undid that.
     Within each `(tier, owner)`, greedily clusters facts sharing >= 1 specific entity,
     content-token Jaccard >= `FOLD_MIN_JACCARD`, and no conflicting SKU/variant codes.
     Splits large clusters into 3..6 item chunks, joins unique snippets losslessly (skipping
@@ -1124,6 +1134,8 @@ def fold_day_notes(ctx: Context, date: str) -> int:
             f"WHERE substr(valid_from, 1, 10) = :date AND {is_valid_sql()} "
             f"AND {ctx.visible_sql(ctx.business)} "
             "AND category = 'fact' AND kind = 'volatile' AND pinned = 0 AND slot IS NULL "
+            f"AND text NOT LIKE '{_FOLD_TEXT}' AND NOT EXISTS "
+            "(SELECT 1 FROM log l WHERE l.op = 'supersede' AND l.fact_id = facts.id) "
             "ORDER BY seq ASC LIMIT 200",
             {"date": date, "now": now, **ctx.params},
         ).fetchall()

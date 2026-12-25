@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from ingatan import facts, timeutil
+from ingatan import audit, facts, search, timeutil
 from ingatan.facts.consolidate import FOLD_MAX_CHARS, fold_day_notes
 from ingatan.scope import Context
 
@@ -230,3 +230,54 @@ def test_fold_day_notes_respects_jaccard_and_variant_veto(ctx: Context) -> None:
     assert all(disjoint_ids)
 
     assert fold_day_notes(ctx, today) == 0
+
+
+def _notes(ctx: Context, *when: str) -> list[str]:
+    ids: list[str] = []
+    for part in when:
+        result = facts.remember(
+            ctx,
+            f"Budi mencatat stok beras gudang utama kloter {part}.",
+            entities=["Budi"],
+            check_conflicts=False,
+        )
+        assert result.fact_id is not None
+        ids.append(result.fact_id)
+    return ids
+
+
+def _open_texts(ctx: Context) -> list[str]:
+    rows = ctx.business.execute("SELECT text FROM facts WHERE superseded_by IS NULL ORDER BY seq")
+    return [str(r["text"]) for r in rows]
+
+
+def test_a_summary_is_not_doubted_because_of_the_notes_it_replaces(ctx: Context) -> None:
+    timeutil.set_now(datetime(2026, 11, 11, 9, 0, 0, tzinfo=timezone.utc))
+    _notes(ctx, "pagi", "siang", "sore")
+    assert fold_day_notes(ctx, _today_str()) == 1
+    (hit,) = search.recall(ctx, "stok beras Budi", touch=False).facts
+    assert "3 notes" in hit.text and hit.status == "valid"
+
+
+def test_a_later_cycle_folds_only_what_is_new(ctx: Context) -> None:
+    timeutil.set_now(datetime(2026, 11, 11, 9, 0, 0, tzinfo=timezone.utc))
+    _notes(ctx, "pagi", "siang", "sore")
+    assert fold_day_notes(ctx, _today_str()) == 1
+    first = _open_texts(ctx)
+    _notes(ctx, "malam", "larut")
+    assert fold_day_notes(ctx, _today_str()) == 0  # two notes are not enough for a summary
+    _notes(ctx, "subuh")
+    assert fold_day_notes(ctx, _today_str()) == 1
+    assert _open_texts(ctx)[0] == first[0]
+    assert all(text.count("notes)]") == 1 for text in _open_texts(ctx))
+
+
+def test_a_fold_the_user_undid_is_not_made_again(ctx: Context) -> None:
+    timeutil.set_now(datetime(2026, 11, 11, 9, 0, 0, tzinfo=timezone.utc))
+    ids = _notes(ctx, "pagi", "siang", "sore")
+    assert fold_day_notes(ctx, _today_str()) == 1
+    for entry in audit.entries(ctx, newest_first=True)[:4]:  # three supersedes and the create
+        audit.undo(ctx, entry.id)
+    assert fold_day_notes(ctx, _today_str()) == 0
+    rows = ctx.business.execute("SELECT id FROM facts WHERE valid_to IS NULL ORDER BY seq")
+    assert [r["id"] for r in rows] == ids

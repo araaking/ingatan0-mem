@@ -9,6 +9,8 @@ import shutil
 import sqlite3
 import threading
 import time
+import unicodedata
+import weakref
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -18,7 +20,7 @@ from pathlib import Path
 from ingatan import timeutil
 from ingatan.db import health, lock, scrub
 from ingatan.db._dates import extract_fact_dates
-from ingatan.errors import ConfigError, SchemaError
+from ingatan.errors import ConfigError, SchemaError, StoreReplacedError
 
 __all__ = [
     "GLOBAL_LOG_OFFSET",
@@ -31,9 +33,11 @@ __all__ = [
     "load_migrations",
     "migrate",
     "normalize_fact_text",
+    "release_replaced",
     "sweep_leftovers",
     "transaction",
     "transaction_group",
+    "was_replaced",
 ]
 
 # Log ids are AUTOINCREMENT per file, and an entry can come from the business file or
@@ -276,12 +280,15 @@ def conversation_session(session: object) -> str:
 
 def normalize_fact_text(text: str) -> str:
     """`text` without the differences that do not make it another statement: case, runs of
-    whitespace, and trailing punctuation. Nothing else: "<" and ">" or "5" and "-5" still
-    differ, because a sign or a comparison is part of what a fact says."""
+    whitespace, trailing punctuation, and how Unicode spells a letter ("é" as one character or
+    as "e" plus an accent). Nothing else: "<" and ">" or "5" and "-5" still differ, because a
+    sign or a comparison is part of what a fact says."""
     # After the collapse the only whitespace left is " ", so `rstrip` with this set removes
     # exactly what the old `[.!?,;:\s]+$` regex did, in one pass (the regex retried from every
-    # dot of a long run of punctuation). Stored `text_key` values depend on this result.
-    return _WHITESPACE.sub(" ", text).strip().rstrip(_TRAILING_CHARS).casefold()
+    # dot of a long run of punctuation). Stored `text_key` values depend on this result: a
+    # change here needs a new step in `_ensure_derived`.
+    composed = unicodedata.normalize("NFC", text)
+    return _WHITESPACE.sub(" ", composed).strip().rstrip(_TRAILING_CHARS).casefold()
 
 
 def fact_text_key(text: str) -> str:
@@ -322,7 +329,7 @@ def backfill_fact_dates(conn: sqlite3.Connection, batch: int = 500) -> int:
     tz = timeutil.resolve_timezone("")
     while True:
         # Read and insert inside one write transaction (joining any outer transaction from
-        # `_ensure_fact_dates`) so two concurrent openers cannot observe the same unbackfilled
+        # `_ensure_derived`) so two concurrent openers cannot observe the same unbackfilled
         # rows and insert duplicates into `fact_dates`.
         with transaction(conn):
             rows = conn.execute(
@@ -354,19 +361,35 @@ def backfill_fact_dates(conn: sqlite3.Connection, batch: int = 500) -> int:
                 inserted += len(to_insert)
 
 
-# Marker in the SQLite header (`PRAGMA application_id`, otherwise unused by Ingatan) written only
-# after the `fact_dates` backfill finished, so a process that died halfway retries it.
+# Markers in the SQLite header (`PRAGMA application_id`, otherwise unused by Ingatan), written
+# only after the backfill they name finished, so a process that died halfway retries it.
 _FACT_DATES_DONE = 0x49474401
+_COMPOSED_KEYS_DONE = 0x49474402  # and the dates
 
 
-def _ensure_fact_dates(conn: sqlite3.Connection) -> None:
-    if int(conn.execute("PRAGMA application_id").fetchone()[0]) == _FACT_DATES_DONE:
+def _rekey_composed(conn: sqlite3.Connection) -> None:
+    """Renew the `text_key` of facts stored before the key composed its text (NFC). In a
+    transaction. Only a text that is not composed has another key now: almost none is."""
+    stale = [
+        (fact_text_key(str(row[1])), row[0])
+        for row in conn.execute("SELECT seq, text FROM facts")
+        if not unicodedata.is_normalized("NFC", str(row[1]))
+    ]
+    conn.executemany("UPDATE facts SET text_key = ? WHERE seq = ?", stale)
+
+
+def _ensure_derived(conn: sqlite3.Connection) -> None:
+    """Bring what is computed from the fact texts up to date, once per database."""
+    if int(conn.execute("PRAGMA application_id").fetchone()[0]) == _COMPOSED_KEYS_DONE:
         return
     with transaction(conn):
-        if int(conn.execute("PRAGMA application_id").fetchone()[0]) == _FACT_DATES_DONE:
+        done = int(conn.execute("PRAGMA application_id").fetchone()[0])
+        if done == _COMPOSED_KEYS_DONE:
             return
-        backfill_fact_dates(conn)
-        conn.execute(f"PRAGMA application_id = {_FACT_DATES_DONE}")
+        if done != _FACT_DATES_DONE:
+            backfill_fact_dates(conn)
+        _rekey_composed(conn)
+        conn.execute(f"PRAGMA application_id = {_COMPOSED_KEYS_DONE}")
 
 
 def _harden_file(path: Path) -> None:
@@ -419,16 +442,115 @@ def _tune_connection(conn: sqlite3.Connection, *, read_write: bool) -> None:
         conn.execute(f"PRAGMA mmap_size = {_MMAP_SIZE_BYTES}")
 
 
+_FileId = tuple[int, int]
+
+
 class _Connection(sqlite3.Connection):
-    """A connection that releases its hold on the store lock when closed."""
+    """A connection that releases its hold on the store lock when closed, and knows which
+    file it opened."""
 
     release: Callable[[], None] | None = None
+    # The path given to `connect` and the one of its write-ahead log, each with the file found
+    # there when the connection was opened. `wal` is None while there is no log to lose.
+    file: tuple[str, _FileId] | None = None
+    wal: tuple[str, _FileId] | None = None
+    given_up = False  # closed by `release_replaced`
 
     def close(self) -> None:
         super().close()
+        with _OPEN_GUARD:
+            _OPEN_CONNECTIONS.discard(self)
         release, self.release = self.release, None
         if release is not None:
             release()
+
+
+# The connections of this process to files of a store (see `_refuse_lost_wal`).
+_OPEN_CONNECTIONS: weakref.WeakSet[_Connection] = weakref.WeakSet()
+_OPEN_GUARD = threading.Lock()
+
+
+def _file_id(path: str) -> _FileId | None:
+    """Which file `path` names now, or None when it names none.
+
+    `os.stat` on the path only: opening a database file here would drop SQLite's locks.
+    """
+    try:
+        state = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return state.st_dev, state.st_ino
+
+
+def _still_there(seen: tuple[str, _FileId] | None) -> bool:
+    if seen is None:
+        return True
+    try:
+        return _file_id(seen[0]) == seen[1]
+    except OSError:
+        return True  # the folder cannot be read just now: that says nothing about the file
+
+
+def was_replaced(conn: sqlite3.Connection) -> bool:
+    """Whether the path `conn` was opened with names another file now, or none.
+
+    A `mv`, a sync tool or a restore by hand can put another file in place while a server
+    runs. SQLite goes on reading and writing the old one: its answers are out of date, and
+    what it saves is in a file nobody opens again. The same goes for a deleted `-wal`. Costs
+    two `os.stat` calls, so it is asked on every tool call and before every commit.
+
+    Never true on Windows: SQLite opens its files without the right to delete them, so an open
+    file can be neither renamed nor removed there. A copy written over the same file (`cp`)
+    cannot be told from SQLite's own writes.
+    """
+    if os.name == "nt" or not isinstance(conn, _Connection):
+        return False
+    return conn.given_up or not (_still_there(conn.file) and _still_there(conn.wal))
+
+
+def release_replaced(conn: sqlite3.Connection) -> None:
+    """Close a connection for which `was_replaced` holds, after saving what can be saved.
+
+    Commits not yet copied into the database file live in the `-wal`. Two cases are safe to
+    settle, because nobody else has written since:
+
+    - The database was moved without its `-wal`, which now lies beside a file it does not belong
+      to: SQLite would replay it into that file. It is copied into the old file and emptied.
+    - Only the `-wal` was deleted: it is copied into the database, which would lose it.
+
+    When both are new nothing is touched. When another process already started a new log for the
+    same database, the two logs cannot be merged: the commits of one of them are lost (the
+    other process's, unless it still runs).
+    """
+    if not isinstance(conn, _Connection) or conn.given_up:
+        return
+    with suppress(OSError, sqlite3.Error):
+        if conn.file is not None and conn.wal is not None:
+            same_file = _still_there(conn.file)
+            same_wal = _still_there(conn.wal)
+            if (same_wal and not same_file) or (same_file and _file_id(conn.wal[0]) is None):
+                conn.execute("PRAGMA busy_timeout = 1000")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    conn.close()
+    conn.given_up = True
+
+
+def _refuse_lost_wal(found: _FileId | None) -> None:
+    """Raise while this process holds the file `found` open with a `-wal` that was deleted.
+
+    SQLite keeps one index of the log per file and process. A new connection would share the
+    index of the deleted log and use the new log with it: reads fail, and this process and
+    another one can both hold the write lock. The old connections have to close first.
+    """
+    with _OPEN_GUARD:
+        mine = list(_OPEN_CONNECTIONS)
+    for conn in mine:
+        if conn.file is not None and conn.file[1] == found and not _still_there(conn.wal):
+            name = Path(conn.file[0]).name
+            raise StoreReplacedError(
+                f"The write-ahead log of {name} was deleted while this process had the file "
+                "open. Try again in a moment. If this stays, restart the Ingatan server."
+            )
 
 
 def _snapshot(conn: sqlite3.Connection, target: Path, version: int) -> Path:
@@ -511,7 +633,7 @@ def _upgrade(conn: sqlite3.Connection, target: Path) -> None:
     try:
         migrate(conn)
         _fill_text_keys(conn)
-        _ensure_fact_dates(conn)
+        _ensure_derived(conn)
     except Exception as exc:
         if snapshot is None:
             raise
@@ -552,14 +674,7 @@ def connect(
     """
     check_capabilities()
     target = Path(path)
-    if track:
-        health.check_not_lost(target)
     if read_only:
-        if not target.is_file():
-            raise ConfigError(
-                f"Database {target.name} does not exist yet. Run any `ingatan` command once "
-                "before starting in read-only mode."
-            )
         conn = _open(target, track=track)
         try:
             conn.row_factory = sqlite3.Row
@@ -578,6 +693,7 @@ def connect(
                     f"This database is at schema version {current}, but this Ingatan only knows "
                     f"version {LATEST_VERSION}. Upgrade Ingatan."
                 )
+            _watch_wal(conn)
         except BaseException as exc:
             conn.close()
             if track:
@@ -605,7 +721,7 @@ def connect(
             if current == 0:
                 migrate(conn)
                 _fill_text_keys(conn)
-                _ensure_fact_dates(conn)
+                _ensure_derived(conn)
                 if target.stem == "global":
                     _seed_global_log_ids(conn)
             elif current == LATEST_VERSION and target.stem == "global":
@@ -618,6 +734,7 @@ def connect(
             if track:
                 sweep_leftovers(target.parent)
         _harden_db_files(target)
+        _watch_wal(conn)
     except BaseException as exc:
         conn.close()
         if track:
@@ -628,15 +745,38 @@ def connect(
     return conn
 
 
+def _watch_wal(conn: sqlite3.Connection) -> None:
+    """Remember which `-wal` this connection uses. SQLite has opened it by now."""
+    if isinstance(conn, _Connection) and conn.file is not None:
+        path = os.path.realpath(conn.file[0]) + "-wal"  # SQLite follows a link of the file too
+        found = _file_id(path)
+        conn.wal = None if found is None else (path, found)
+
+
 def _open(target: Path, *, track: bool, create: bool = False) -> sqlite3.Connection:
     release = lock.hold_shared(target.parent) if track and target.parent.is_dir() else None
     try:
+        if track:
+            # Under the lock: `restore` and `repair` take the file away for a moment.
+            health.check_not_lost(target)
         if create:
             _ensure_private_file(target)
+        elif not target.is_file():
+            raise ConfigError(
+                f"Database {target.name} does not exist yet. Run any `ingatan` command once "
+                "before starting in read-only mode."
+            )
+        # Before the open: a file put in place in between is then noticed, not taken for ours.
+        found = _file_id(str(target)) if track else None
+        _refuse_lost_wal(found)
         conn = sqlite3.connect(
             str(target), isolation_level=None, check_same_thread=False, factory=_Connection
         )
         conn.release = release
+        if found is not None:
+            conn.file = (str(target), found)
+            with _OPEN_GUARD:
+                _OPEN_CONNECTIONS.add(conn)
     except BaseException as exc:
         if release is not None:
             release()
@@ -646,12 +786,23 @@ def _open(target: Path, *, track: bool, create: bool = False) -> sqlite3.Connect
     return conn
 
 
+def _refuse_replaced(conn: sqlite3.Connection) -> None:
+    """Raise instead of committing to a file that is no longer the memory (`was_replaced`)."""
+    if was_replaced(conn):
+        name = Path(conn.file[0]).name if isinstance(conn, _Connection) and conn.file else ""
+        raise StoreReplacedError(
+            f"The memory file {name} was moved or replaced while it was open, so this was not "
+            "saved. Try again: the file that is there now is opened then."
+        )
+
+
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """`BEGIN IMMEDIATE` ... `COMMIT`, rolled back if the block raises.
 
     If the connection is already inside a transaction, the block joins it and the
-    outer `transaction` decides the outcome.
+    outer `transaction` decides the outcome. Nothing is committed to a database file that was
+    replaced meanwhile: that raises `StoreReplacedError`.
     """
     if conn.in_transaction:
         yield conn
@@ -659,6 +810,7 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
+        _refuse_replaced(conn)
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -687,6 +839,8 @@ def transaction_group(
                 conn.execute("BEGIN IMMEDIATE")
                 mine.append(conn)
         yield
+        for conn in mine:
+            _refuse_replaced(conn)
         for conn in sorted(mine, key=lambda c: c is last):
             conn.execute("COMMIT")
     except BaseException:

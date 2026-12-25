@@ -329,6 +329,13 @@ def _undo_create(
     return ({"valid_to": row["valid_to"]}, undo_after)
 
 
+def _closed_row(after: dict[str, Any]) -> dict[str, Any]:
+    """What a closed fact's row holds, from the `after` that closed it. A fact that ends when
+    its replacement starts (`scheduled`) has the end date and no `superseded_by` yet."""
+    by = None if after.get("scheduled") else after.get("superseded_by")
+    return {"valid_to": after.get("valid_to"), "superseded_by": by}
+
+
 def _undo_approve(
     ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -349,8 +356,8 @@ def _undo_approve(
         target = conn.execute("SELECT * FROM facts WHERE id = ?", (target_id,)).fetchone()
         if target is not None:
             expected: dict[str, Any] = closed.get("after") or {}  # pyright: ignore[reportUnknownMemberType]
-            for key in ("valid_to", "superseded_by"):
-                if target[key] != expected.get(key):
+            for key, value in _closed_row(expected).items():
+                if target[key] != value:
                     raise ValidationError(
                         f"Fact {target_id} changed since the approval, so it cannot be reopened."
                     )
@@ -377,6 +384,12 @@ def _undo_approve(
     conn.execute(
         "UPDATE proposals SET status = 'pending', decided_at = NULL WHERE id = ?", (proposal_id,)
     )
+    if after.get("unmarked"):
+        # The fact it was to replace had been closed before; it only lost its mark.
+        conn.execute(
+            "UPDATE facts SET pending_proposal = ? WHERE id = ? AND pending_proposal IS NULL",
+            (proposal_id, str(after["unmarked"])),
+        )
     resolved = [] if retire_only else _resolve_pairs(ctx, entry.fact_id, now)
     undo_after: dict[str, Any] = {
         "proposal_id": proposal_id,
@@ -408,9 +421,7 @@ def _undo_supersede(
     row = _fact(conn, entry.fact_id)
     if "pending_proposal" in after:
         return _undo_queued_supersede(conn, row, before, after)
-    if row["valid_to"] != after.get("valid_to") or row["superseded_by"] != after.get(
-        "superseded_by"
-    ):
+    if any(row[key] != value for key, value in _closed_row(after).items()):
         raise ValidationError(
             f"Fact {row['id']} changed since the supersede, so it cannot be undone."
         )
@@ -424,6 +435,9 @@ def _undo_supersede(
         promoted_before_valid_to = promoted_row["valid_to"]
         _close(conn, promoted_row, "supersede", now)
         promoted_resolved = _resolve_pairs(ctx, promoted_id, now)
+        # The sources the promotion gave the copy, as undoing a create removes its links. Any
+        # later link of the copy would have stopped this undo.
+        ctx.business.execute("DELETE FROM edges WHERE src_id = ?", (promoted_id,))
     # The supersede also cleared the fact's `check first` mark. It comes back only while
     # the proposal it named still waits: a decided proposal has nothing left to mark.
     pending_mark = row["pending_proposal"]
@@ -496,37 +510,106 @@ def _undo_queued_supersede(
     )
 
 
-def _restore_agent_trust(conn: sqlite3.Connection, trust_before: Any) -> bool:
-    """Restore `agent_trust` from a pre-mutation snapshot (plain SQL, fail-open on pre-0019)."""
+def _trust_half_lives(start: str, end: str) -> float:
+    """What is left of a trust score's distance from 0.5 after the time between two stamps."""
+    days = (timeutil.parse(end) - timeutil.parse(start)).total_seconds() / 86400
+    return 0.5 ** (max(days, 0.0) / 30)
+
+
+def _restore_agent_trust(
+    conn: sqlite3.Connection, trust_before: Any, *, positive: bool, ts: str
+) -> bool:
+    """Take one outcome out of `agent_trust` (plain SQL, fail-open on pre-0019).
+
+    `trust_before` is the row before the entry being undone, `positive` and `ts` what that
+    entry did and when. While nothing was recorded since, the row goes back to it exactly.
+    Otherwise the later outcomes stay. Every step of `search.trust` is linear in the score
+    (0.12 of the way to 1, 0.20 of the way to 0, a 30-day half-life towards 0.5), so what this
+    outcome still adds to the score is its own step times the slopes of what came after.
+    """
     if not isinstance(trust_before, dict):
         return False
     agent = trust_before.get("agent")
     category = trust_before.get("category")
     if not agent or not category:
         return False
+    key = (str(agent), str(category))
+    existed = bool(trust_before.get("existed"))
+    verified = int(trust_before["verified"]) if existed else 0
+    failures = int(trust_before["failures"]) if existed else 0
     try:
-        if not trust_before.get("existed"):
+        row = conn.execute(
+            "SELECT * FROM agent_trust WHERE agent = ? AND category = ?", key
+        ).fetchone()
+        if row is None:
+            return False  # every outcome it held was taken out already
+        ups = int(row["verified"]) - verified - int(positive)
+        downs = int(row["failures"]) - failures - int(not positive)
+        if ups or downs:
+            old = 0.5
+            if existed:
+                old += (float(trust_before["score"]) - 0.5) * _trust_half_lives(
+                    str(trust_before["updated_at"]), ts
+                )
+            step = 0.12 * (1 - old) if positive else -0.20 * old
+            slope = 0.88 ** max(ups, 0) * 0.80 ** max(downs, 0)
+            slope *= _trust_half_lives(ts, str(row["updated_at"]))
+            left = (int(row["verified"]) - int(positive), int(row["failures"]) - int(not positive))
             conn.execute(
-                "DELETE FROM agent_trust WHERE agent = ? AND category = ?",
-                (str(agent), str(category)),
+                "UPDATE agent_trust SET score = ?, verified = ?, failures = ? "
+                "WHERE agent = ? AND category = ?",
+                (
+                    min(max(float(row["score"]) - step * slope, 0.05), 0.98),
+                    max(left[0], 0),
+                    max(left[1], 0),
+                    *key,
+                ),
             )
-        else:
+        elif existed:
             conn.execute(
                 "INSERT OR REPLACE INTO agent_trust "
                 "(agent, category, score, verified, failures, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (
-                    str(agent),
-                    str(category),
+                    *key,
                     float(trust_before["score"]),
-                    int(trust_before["verified"]),
-                    int(trust_before["failures"]),
+                    verified,
+                    failures,
                     str(trust_before["updated_at"]),
                 ),
             )
+        conn.execute(
+            "DELETE FROM agent_trust WHERE agent = ? AND category = ? "
+            "AND ((verified = 0 AND failures = 0) OR ?)",
+            (*key, not existed and not ups and not downs),
+        )
     except sqlite3.OperationalError:
         return False
     return True
+
+
+def _source_came_back(ctx: Context, fact_id: str, stamp: Any) -> bool:
+    """Whether the change that set `sources_changed_at = stamp` on `fact_id` was undone since.
+
+    The undo clears the mark it finds; one that a `confirm` had cleared before is only in the
+    log entry of that confirm, which must not bring it back.
+    """
+    for conn in ctx.connections():
+        rows = conn.execute(
+            "SELECT id, json_extract(change, '$.after') AS after FROM log "
+            "WHERE op IN ('supersede', 'retract', 'approve') AND change IS NOT NULL "
+            "AND instr(change, '\"marked_derived') > 0",
+        ).fetchall()
+        for row in rows:
+            after: dict[str, Any] = json.loads(row["after"] or "{}")
+            closed = after.get("closed")
+            marks: dict[str, Any] = closed.get("after") or {} if isinstance(closed, dict) else after  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            named = fact_id in (marks.get("marked_derived") or []) or audit.digest_id(fact_id) in (
+                marks.get("marked_derived_hidden") or []
+            )
+            if named and marks.get("valid_to") == stamp and _undone_by(ctx, row["id"]) is not None:
+                return True
+    return False
 
 
 def _undo_confirm(
@@ -535,10 +618,14 @@ def _undo_confirm(
     assert entry.fact_id is not None
     row = _fact(conn, entry.fact_id)
     changed = row["review_after"] != after.get("review_after")
-    # A repeated `remember` also merged keywords and entities and may have pinned the fact
-    # (its entry holds them); `apply_decay` logs `confidence` and `confirm` logs `evidence`.
+    # A repeated `remember` also merged keywords and entities and may have pinned the fact,
+    # given it a slot or another review interval (its entry holds what it changed);
+    # `apply_decay` logs `confidence` and `confirm` logs `evidence`.
+    plain = ("slot", "review_interval_days")
     restore = [
-        key for key in ("keywords", "entities", "pinned", "confidence", "evidence") if key in before
+        key
+        for key in ("keywords", "entities", "pinned", "confidence", "evidence", *plain)
+        if key in before
     ]
     for key in restore:
         if key == "pinned":
@@ -555,6 +642,8 @@ def _undo_confirm(
                 changed = True
         elif key == "evidence":
             changed = changed or str(row[key]) != after.get(key)
+        elif key in plain:
+            changed = changed or row[key] != after.get(key)
         else:
             changed = changed or json.loads(row[key]) != after.get(key)
     if changed:
@@ -576,7 +665,9 @@ def _undo_confirm(
         "UPDATE facts SET review_after = ?, pending_proposal = ? WHERE id = ?",
         (before.get("review_after"), pending_mark, row["id"]),
     )
-    if "sources_changed_at" in before:
+    if before.get("sources_changed_at") and not _source_came_back(
+        ctx, str(row["id"]), before["sources_changed_at"]
+    ):
         conn.execute(
             "UPDATE facts SET sources_changed_at = ? WHERE id = ?",
             (before["sources_changed_at"], row["id"]),
@@ -614,16 +705,20 @@ def _undo_confirm(
             stored = float(value)
         elif key == "evidence":
             stored = str(value)
+        elif key in plain:
+            stored = value
         else:
             stored = json.dumps(value, ensure_ascii=False)
         conn.execute(f"UPDATE facts SET {key} = ? WHERE id = ?", (stored, row["id"]))
         undo_before[key] = after.get(key)
         undo_after[key] = value
-    if _restore_agent_trust(conn, before.get("agent_trust")):
+    if _restore_agent_trust(conn, before.get("agent_trust"), positive=True, ts=entry.ts):
         undo_after["agent_trust_restored"] = True
     undo_after["reopened_conflicts"] = _reopen_pairs(
         ctx, after.get("resolved_conflicts"), "confirm"
     )
+    if after.get("conflicts_with"):  # opened because the fact got a slot
+        undo_after["resolved_conflicts"] = _resolve_opened(ctx, entry.fact_id, after)
     return undo_before, undo_after
 
 
@@ -713,6 +808,14 @@ def _undo_conflict(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Resolve the pairs this entry opened (and no other pair of the fact)."""
     assert entry.fact_id is not None
+    return (
+        {"resolved_conflicts": []},
+        {"resolved_conflicts": _resolve_opened(ctx, entry.fact_id, after)},
+    )
+
+
+def _resolve_opened(ctx: Context, fact_id: str, after: Any) -> list[int]:
+    """Resolve the still open pairs of `fact_id` that an entry names in `conflicts_with`."""
     now = timeutil.iso(timeutil.now())
     others = after.get("conflicts_with")
     resolved: list[int] = []
@@ -720,7 +823,7 @@ def _undo_conflict(
         rows = ctx.business.execute(
             "SELECT id FROM conflicts WHERE resolved_at IS NULL AND "
             "((fact_a = :id AND fact_b = :other) OR (fact_a = :other AND fact_b = :id))",
-            {"id": entry.fact_id, "other": str(other)},
+            {"id": fact_id, "other": str(other)},
         ).fetchall()
         for row in rows:
             ctx.business.execute(
@@ -728,7 +831,7 @@ def _undo_conflict(
                 (now, row["id"]),
             )
             resolved.append(int(row["id"]))
-    return ({"resolved_conflicts": []}, {"resolved_conflicts": resolved})
+    return resolved
 
 
 def _undo_retract(
@@ -757,7 +860,7 @@ def _undo_retract(
             "UPDATE proposals SET status = 'pending', decided_at = NULL WHERE id = ?",
             (proposal_id,),
         )
-        mark = proposal_id
+        mark = before.get("pending_proposal", proposal_id)  # None once a confirm had cleared it
     conn.execute(
         "UPDATE facts SET valid_to = ?, retracted_at = NULL, retract_reason = NULL, "
         "pending_proposal = ? WHERE id = ?",
@@ -765,7 +868,9 @@ def _undo_retract(
     )
     reopened = _reopen_pairs(ctx, after.get("resolved_conflicts"), "retract")
     cleared_derived = _clear_derived_marks(ctx, str(row["id"]), after, after.get("retracted_at"))
-    trust_restored = _restore_agent_trust(conn, before.get("agent_trust"))
+    trust_restored = _restore_agent_trust(
+        conn, before.get("agent_trust"), positive=False, ts=entry.ts
+    )
     undo_before: dict[str, Any] = {
         "valid_to": row["valid_to"],
         "retracted_at": row["retracted_at"],
@@ -800,7 +905,7 @@ def _undo_rate(
     if cur.rowcount == 0:
         raise ValidationError(f"Feedback #{fb_id} is already gone, so it cannot be undone.")
     undo_after: dict[str, Any] = {"removed_feedback_id": int(fb_id)}
-    if _restore_agent_trust(conn, before.get("agent_trust")):
+    if _restore_agent_trust(conn, before.get("agent_trust"), positive=False, ts=entry.ts):
         undo_after["agent_trust_restored"] = True
     return (
         {"feedback_id": int(fb_id), "outcome": after.get("outcome")},

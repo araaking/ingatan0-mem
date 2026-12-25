@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ingatan import facts
+from ingatan import audit, facts, search
 from ingatan.episodes.sleep import try_acquire_lease
 from ingatan.facts.consolidate import apply_decay
 
@@ -47,3 +47,28 @@ def test_rule_never_decays(ctx) -> None:
     apply_decay(ctx)
     row = ctx.business.execute("SELECT confidence FROM facts WHERE id = ?", (fid,)).fetchone()
     assert row["confidence"] == 1.0
+
+
+def test_an_idle_fact_decays_once_per_thirty_days_however_often_the_cycle_runs(
+    ctx, frozen_clock
+) -> None:
+    fid = facts.remember(ctx, "Alamat gudang di Jalan Melati 7.", kind="stable").fact_id
+    assert fid
+
+    def confidence() -> float:
+        row = ctx.business.execute("SELECT confidence FROM facts WHERE id = ?", (fid,)).fetchone()
+        return round(row["confidence"], 4)
+
+    frozen_clock.advance(days=31)
+    for _ in range(10):  # `auto_sleep` runs a cycle after every turn
+        apply_decay(ctx)
+        frozen_clock.advance(minutes=5)
+    assert confidence() == 0.85
+    assert search.recall(ctx, "alamat gudang", touch=False).facts[0].status == "valid"
+
+    frozen_clock.advance(days=30)
+    assert apply_decay(ctx) == 1 and confidence() == round(0.85**2, 4)
+
+    last = next(e for e in audit.entries(ctx, newest_first=True) if e.op == "decay")
+    audit.undo(ctx, last.id)
+    assert apply_decay(ctx) == 0 and confidence() == 0.85

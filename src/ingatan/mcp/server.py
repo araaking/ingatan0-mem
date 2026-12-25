@@ -25,7 +25,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from ingatan import brief, episodes, facts, search
+from ingatan import brief, db, episodes, facts, search
 from ingatan.db import health
 from ingatan.errors import ConfigError, IngatanError, StoreDamagedError
 from ingatan.facts import backfill
@@ -241,8 +241,30 @@ def damaged_context(scope: Scope) -> Context:
 
 def _reopen(ctx: Context) -> None:
     live = _open_with_retry(ctx.scope)  # raises while the store is still damaged
+    old = ctx.connections()
     ctx.close()
     ctx.business, ctx.glob = live.business, live.glob
+    for conn in old:
+        search.drop_connection_caches(conn)
+
+
+def _follow_store(ctx: Context) -> None:
+    """Open the files again when the ones `ctx` holds are no longer the ones at their paths.
+
+    Without this a server whose store was replaced under it (`mv`, a sync tool, a restore by
+    hand) would answer from the old copy and report as saved what nobody can read again.
+    """
+    replaced = [conn for conn in ctx.connections() if db.was_replaced(conn)]
+    if not replaced:
+        return
+    for conn in replaced:
+        db.release_replaced(conn)
+    _reopen(ctx)
+    print(
+        "ingatan: a memory file was moved or replaced while the server had it open. The one "
+        "that is there now was opened.",
+        file=sys.stderr,
+    )
 
 
 async def _run_ctx(
@@ -766,6 +788,8 @@ def build_server(
         if pending[0]:
             _reopen(ctx)
             pending[0] = False
+        else:
+            _follow_store(ctx)
         return fn(ctx)
 
     async def invoke(_business: str | None, fn: Callable[[Context], str]) -> str:
@@ -862,6 +886,7 @@ def build_multi_server(
         def _call() -> T:
             ctx = get_ctx(business)
             with ctx.lock:
+                _follow_store(ctx)
                 return fn(ctx)
 
         try:

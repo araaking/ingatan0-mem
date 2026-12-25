@@ -16,13 +16,14 @@ from ingatan.db import scrub, transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.facts import RELATIONS, backfill, create_fact
 from ingatan.facts._util import (
+    closing_columns,
     is_closed,
     mark_derived_sources_changed,
     new_id,
     now_iso,
     resolve_conflicts,
 )
-from ingatan.facts.create import _find_duplicate, _find_withdrawn
+from ingatan.facts.create import _find_duplicate, _find_withdrawn, _same_slot_rows
 from ingatan.facts.forget import purge_freed_bytes
 from ingatan.facts.links import pinned_in_tier
 from ingatan.facts.retract import apply_retraction
@@ -123,10 +124,14 @@ def _close_target(
     conn: sqlite3.Connection,
     proposal: Proposal,
     replacement: str,
+    starts: str,
     now: str,
     extra: dict[str, Any],
 ) -> None:
     """Close the fact `proposal` supersedes, in favour of `replacement`. In a transaction.
+
+    `starts` is the `valid_from` of the replacement: when it lies ahead the fact stays valid
+    until then (`closing_columns`).
 
     A target that is still open is closed and its open conflicts resolved; `extra` (the
     `approve` log entry's `after`) gets `closed` with what undo needs and `affects`. A target
@@ -145,24 +150,30 @@ def _close_target(
             "superseded_by": old["superseded_by"],
             "pending_proposal": old["pending_proposal"],
         }
+        closed, logged = closing_columns(old, replacement, starts, now)
         conn.execute(
             "UPDATE facts SET valid_to = ?, superseded_by = ?, pending_proposal = NULL "
             "WHERE id = ?",
-            (now, replacement, target),
+            (closed["valid_to"], closed["superseded_by"], target),
         )
         closed_after: dict[str, Any] = {
-            "valid_to": now,
-            "superseded_by": replacement,
+            **logged,
             "pending_proposal": None,
             "resolved_conflicts": resolve_conflicts(ctx, target, "supersede"),
         }
         # Facts derived from the closed one need a second look, as when an agent closes a
         # fact directly. What undo needs (`marked_derived`, ...) is kept next to the rest.
-        closed_after.update(mark_derived_sources_changed(ctx, target, now).fields)
+        copied_from = str(proposal.payload.get("origin_fact") or "")
+        closed_after.update(
+            mark_derived_sources_changed(
+                ctx, target, closed["valid_to"], replaced_by=(replacement, copied_from)
+            ).fields
+        )
         extra["closed"] = {"fact_id": target, "before": before, "after": closed_after}
         extra["affects"] = [target]
     elif old["pending_proposal"] == proposal.id:
         conn.execute("UPDATE facts SET pending_proposal = NULL WHERE id = ?", (target,))
+        extra["unmarked"] = target
 
 
 def _split_links(
@@ -257,8 +268,14 @@ def approve(ctx: Context, proposal_id: str) -> str:
             )
             if h.id != proposal.supersedes
         ]
-        if delta:
-            merged_similar = list(dict.fromkeys([*delta, *merged_similar]))
+        # A fact that took the slot while the proposal waited (another proposal, often) says
+        # something else about the same thing, in words that need not be alike.
+        slot_mates = [
+            str(r["id"])
+            for r in _same_slot_rows(ctx, conn, proposal.tier, proposal.payload.get("slot"))
+            if r["id"] != proposal.supersedes
+        ]
+        merged_similar = list(dict.fromkeys([*slot_mates, *delta, *merged_similar]))
         fields: dict[str, Any] = dict(proposal.payload)
         fields.pop("origin_fact", None)
         fields.pop("links", None)
@@ -270,7 +287,8 @@ def approve(ctx: Context, proposal_id: str) -> str:
         extra: dict[str, Any] = {"proposal_id": proposal_id}
         new_fact_id = new_id("f_")
         fields["id"] = new_fact_id
-        _close_target(ctx, conn, proposal, new_fact_id, now, extra)
+        starts = str(proposal.payload.get("valid_from") or now)
+        _close_target(ctx, conn, proposal, new_fact_id, starts, now, extra)
         # Split links *inside* the write transaction after closing `supersedes`, so any
         # target closed or forgotten since queuing is skipped instead of failing approve.
         wanted_links, skipped_links = _split_links(ctx, proposal, merged_similar, extracted)
@@ -409,7 +427,7 @@ def _approve_retire(
                 f"which {state}. Reject it with `ingatan proposals reject {proposal.id}`."
             )
         extra: dict[str, Any] = {"proposal_id": proposal.id, "retire_only": True, "id": retire_to}
-        _close_target(ctx, conn, proposal, retire_to, now, extra)
+        _close_target(ctx, conn, proposal, retire_to, str(keep["valid_from"]), now, extra)
         audit.write(
             conn,
             agent=ctx.scope.agent,

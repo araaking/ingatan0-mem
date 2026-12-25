@@ -12,6 +12,7 @@ import contextlib
 import json
 import sqlite3
 import time
+import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -23,6 +24,7 @@ __all__ = [
     "drop_waiting_turns",
     "mark",
     "pending_error",
+    "quotes_sql",
     "scrub",
 ]
 
@@ -103,6 +105,24 @@ def pending_error(what: str) -> ScrubPendingError:
     )
 
 
+def _spellings(text: str) -> list[str]:
+    """`text` as it is and in both Unicode forms: turns and facts saved before letters were
+    composed at write time hold what the client sent."""
+    forms = (text, unicodedata.normalize("NFC", text), unicodedata.normalize("NFD", text))
+    return list(dict.fromkeys(forms))
+
+
+def quotes_sql(text: str) -> tuple[str, dict[str, str]]:
+    """SQL (and its parameters) for the rows of `episodes` that quote `text` word for word."""
+    params = {f"quote{n}": form for n, form in enumerate(_spellings(text))}
+    tests = [
+        f"instr({column}, :{name}) > 0"
+        for name in params
+        for column in ("user_text", "assistant_text")
+    ]
+    return " OR ".join(tests), params
+
+
 def drop_waiting_turns(home: Path, text: str, *, agent: str | None = None) -> None:
     """Delete the hooks' waiting turns (`<home>/pending/`) that quote `text` word for word.
 
@@ -116,7 +136,8 @@ def drop_waiting_turns(home: Path, text: str, *, agent: str | None = None) -> No
                 body = json.loads(path.read_text(encoding="utf-8"))
                 if agent is not None and body.get("agent") not in (None, agent):
                     continue
-                if any(text in str(body.get(key) or "") for key in ("prompt", "reply")):
+                turn = [str(body.get(key) or "") for key in ("prompt", "reply")]
+                if any(form in part for form in _spellings(text) for part in turn):
                     path.unlink()
             except (OSError, ValueError, AttributeError):
                 continue

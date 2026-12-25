@@ -20,6 +20,7 @@ from ingatan.facts import backfill
 from ingatan.facts._util import (
     DEFAULT_REVIEW_DAYS,
     clean_list,
+    entity_set,
     fact_dict,
     is_closed,
     loads_list,
@@ -32,7 +33,7 @@ from ingatan.facts._util import clean_text as _clean_text
 from ingatan.facts.entities_auto import auto_extract_entities
 from ingatan.facts.links import link_facts, pin_cap_message, pinned_in_tier
 from ingatan.filerefs import make_stamp
-from ingatan.redact import MARKER, is_poisoning
+from ingatan.redact import MARKER, is_poisoning, redact
 from ingatan.redact.tags import strip_private
 from ingatan.scope import Context, find_fact
 from ingatan.search import (
@@ -73,6 +74,12 @@ def validate_slot(slot: str | None) -> str | None:
     cleaned = slot.strip()
     if not cleaned:
         return None
+    if redact(cleaned) != cleaned:
+        # A slot is stored and logged as it is. The answer does not repeat it either.
+        raise ValidationError(
+            "The slot looks like a secret, so nothing was saved. If it is only a name, write it "
+            "with '-' instead of ':' (password-reset, not password:reset)."
+        )
     if not SLOT_PATTERN.match(cleaned):
         raise ValidationError(
             f"Invalid slot '{slot}'. Use 1-80 lowercase characters from [a-z0-9:_-]."
@@ -416,12 +423,12 @@ def _find_duplicate(
     metadata, not truth conditions, and an extracted fact with omitted or extra tags must
     not resurrect a retracted statement.
     """
-    ent_set = {e.casefold() for e in entities}
+    ent_set = entity_set(entities)
     for row in same_text_rows(
         ctx, conn, tier=tier, category=category, clean_text=clean_text, state=state
     ):
         if state != "retracted":
-            row_ents = {e.casefold() for e in loads_list(str(row["entities"]))}
+            row_ents = entity_set(loads_list(str(row["entities"])))
             if row_ents != ent_set:
                 continue
         return row
@@ -570,8 +577,15 @@ def _refresh_duplicate(
     episode: int | None,
     mark_episode: bool,
     links: Sequence[tuple[str, str]],
+    slot: str | None = None,
+    review_after: str | None = None,
+    interval: int | None = None,
 ) -> RememberResult | None:
     """If an open fact already says `clean_text`, refresh it and return the result; else None.
+
+    What the caller asks for beyond the text is applied, not dropped: more keywords, a pin, a
+    slot for a fact without one (with the conflict pairs `remember` opens for a slot), and an
+    explicit review date for a volatile fact.
 
     The repeat is looked up under the write lock, so a fact another process saved or closed
     a moment ago is seen as it is now, and the refresh, its log entry and the links the
@@ -588,8 +602,23 @@ def _refresh_duplicate(
         fact_id = str(existing["id"])
         now = now_iso()
         new_review = existing["review_after"]
-        if existing["kind"] == "volatile" and existing["review_interval_days"]:
-            new_review = next_review(int(existing["review_interval_days"]))
+        new_interval = existing["review_interval_days"]
+        if existing["kind"] == "volatile" and review_after is not None:
+            new_review, new_interval = review_after, interval
+        elif existing["kind"] == "volatile" and new_interval:
+            new_review = next_review(int(new_interval))
+        slot_mates: list[str] = []
+        slot_note = ""
+        if slot is not None and existing["slot"] is None:
+            slot_mates = [str(r["id"]) for r in _same_slot_rows(ctx, conn, tier, slot)]
+            if slot_mates:
+                slot_note = (
+                    f" Same slot '{slot}' is already held by {', '.join(slot_mates)} "
+                    "(same slot: call supersede(old, new) to replace it)."
+                )
+        elif slot is not None and existing["slot"] != slot:
+            slot_note = f" It keeps its slot '{existing['slot']}'."
+        new_slot = existing["slot"] or slot
         old_kw = loads_list(str(existing["keywords"]))
         merged_kw = clean_list([*old_kw, *keywords])[:MAX_FIELDS_PER_CALL]
         pin_note = ""
@@ -605,16 +634,38 @@ def _refresh_duplicate(
         else:
             new_pinned = bool(pinned or existing["pinned"])
         conn.execute(
-            "UPDATE facts SET review_after = ?, last_used = ?, keywords = ?, "
-            "pinned = ? WHERE id = ?",
+            "UPDATE facts SET review_after = ?, review_interval_days = ?, last_used = ?, "
+            "keywords = ?, pinned = ?, slot = ? WHERE id = ?",
             (
                 new_review,
+                new_interval,
                 now,
                 json.dumps(merged_kw, ensure_ascii=False),
                 1 if new_pinned else 0,
+                new_slot,
                 fact_id,
             ),
         )
+        before: dict[str, Any] = {
+            "review_after": existing["review_after"],
+            "pending_proposal": existing["pending_proposal"],
+            "keywords": old_kw,
+            "pinned": bool(existing["pinned"]),
+        }
+        after: dict[str, Any] = {
+            "review_after": new_review,
+            "pending_proposal": existing["pending_proposal"],
+            "keywords": merged_kw,
+            "pinned": new_pinned,
+            "reason": "dedup: the same text was remembered again",
+            "resolved_conflicts": [],
+        }
+        if new_interval != existing["review_interval_days"]:
+            before["review_interval_days"] = existing["review_interval_days"]
+            after["review_interval_days"] = new_interval
+        if new_slot != existing["slot"]:
+            before["slot"], after["slot"] = existing["slot"], new_slot
+            after["conflicts_with"] = record_conflicts(ctx, fact_id, slot_mates)
         audit.write(
             conn,
             agent=ctx.scope.agent,
@@ -623,20 +674,8 @@ def _refresh_duplicate(
             fact_id=fact_id,
             tier=str(existing["tier"]),
             owner=str(existing["agent"]),
-            before={
-                "review_after": existing["review_after"],
-                "pending_proposal": existing["pending_proposal"],
-                "keywords": old_kw,
-                "pinned": bool(existing["pinned"]),
-            },
-            after={
-                "review_after": new_review,
-                "pending_proposal": existing["pending_proposal"],
-                "keywords": merged_kw,
-                "pinned": new_pinned,
-                "reason": "dedup: the same text was remembered again",
-                "resolved_conflicts": [],
-            },
+            before=before,
+            after=after,
         )
         for tid, relation in links:
             if tid != fact_id:
@@ -644,7 +683,10 @@ def _refresh_duplicate(
         if mark_episode:
             _mark_episode(ctx, episode)
     return RememberResult(
-        fact_id, None, [], f"Already remembered as {fact_id} (refreshed)." + pin_note
+        fact_id,
+        None,
+        [],
+        f"Already remembered as {fact_id} (refreshed)." + pin_note + slot_note,
     )
 
 
@@ -984,6 +1026,9 @@ def _refresh_for(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> Rem
         episode=prep.episode,
         mark_episode=prep.mark_episode,
         links=prep.links,
+        slot=prep.slot,
+        review_after=prep.review_after,
+        interval=prep.interval,
     )
 
 
@@ -1022,11 +1067,11 @@ def _entity_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> sql
     A twin the caller linked the new fact to is skipped (it says they belong together); the
     first unlinked one is returned, else None.
     """
-    ent_set = {e.casefold() for e in prep.entities}
+    ent_set = entity_set(prep.entities)
     for row in same_text_rows(
         ctx, conn, tier=prep.tier, category=prep.category, clean_text=prep.clean_text
     ):
-        if {e.casefold() for e in loads_list(str(row["entities"]))} == ent_set:
+        if entity_set(loads_list(str(row["entities"]))) == ent_set:
             continue
         if str(row["id"]) in prep.linked_ids:
             continue
@@ -1238,7 +1283,7 @@ def _pending_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> st
     for two different entities is not collapsed into one proposal.
     """
     norm = normalize_fact_text(prep.clean_text)
-    ent_set = {e.casefold() for e in prep.entities}
+    ent_set = entity_set(prep.entities)
     rows = conn.execute(
         "SELECT id, json_extract(payload, '$.text') AS text, "
         "json_extract(payload, '$.category') AS category, "
@@ -1253,7 +1298,7 @@ def _pending_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> st
             and (p["category"] or "fact") == prep.category
             and normalize_fact_text(p["text"]) == norm
         ):
-            p_ents = {e.casefold() for e in loads_list(str(p["entities"] or "[]"))}
+            p_ents = entity_set(loads_list(str(p["entities"] or "[]")))
             if p_ents == ent_set:
                 return str(p["id"])
     return None

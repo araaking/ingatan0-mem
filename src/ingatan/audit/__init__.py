@@ -249,11 +249,16 @@ def entries(
     *,
     fact_id: str | None = None,
     fact_ids: list[str] | None = None,
+    affecting: bool = False,
     pass_id: int | None = None,
     limit: int | None = None,
     newest_first: bool = False,
 ) -> list[LogEntry]:
-    """Log entries the caller may see, from both files, ordered by time then id."""
+    """Log entries the caller may see, from both files, in the order they were written.
+
+    With `affecting`, the entries that name one of the facts in `affects` belong to it too: an
+    approval is logged for the new fact, but it also closed the old one.
+    """
     wanted: list[str] | None = None
     if fact_id is not None or fact_ids is not None:
         wanted = ([fact_id] if fact_id is not None else []) + list(fact_ids or [])
@@ -264,7 +269,14 @@ def entries(
         params: dict[str, Any] = dict(ctx.params)
         sql = f"SELECT * FROM log WHERE {where}"
         if wanted is not None:
-            sql += " AND fact_id IN (SELECT value FROM json_each(:ids))"
+            mine = "fact_id IN (SELECT value FROM json_each(:ids))"
+            if affecting:
+                mine = (
+                    f"({mine} OR (change IS NOT NULL AND instr(change, '\"affects\"') > 0 "
+                    "AND EXISTS (SELECT 1 FROM json_each(json_extract(change, '$.after.affects')) "
+                    "WHERE value IN (SELECT value FROM json_each(:ids)))))"
+                )
+            sql += f" AND {mine}"
             params["ids"] = json.dumps(wanted)
         if pass_id is not None:
             sql += f" AND {_pass_sql(conn is ctx.glob)}"

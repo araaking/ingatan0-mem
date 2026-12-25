@@ -59,7 +59,8 @@ def set_now(dt: datetime | None) -> None:
 
 def iso(dt: datetime) -> str:
     """`YYYY-MM-DDTHH:MM:SSZ`. These strings sort correctly as text."""
-    return _as_utc(dt).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Not `strftime`: its `%Y` writes the year 999 with three digits, which sorts after 2026.
+    return _as_utc(dt).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
 
 
 def parse(value: str) -> datetime:
@@ -69,7 +70,7 @@ def parse(value: str) -> datetime:
         text = text[:-1] + "+00:00"
     try:
         return _as_utc(datetime.fromisoformat(text))
-    except ValueError:
+    except (ValueError, OverflowError):  # an offset can push year 1 or 9999 out of range
         raise ValidationError(
             f"'{value}' is not a date. Use YYYY-MM-DD or a full ISO timestamp."
         ) from None
@@ -146,8 +147,20 @@ def resolve_timezone(name: str = "") -> tzinfo:
 
 
 def local_day_bounds_utc(start_day: date, end_day: date, tz: tzinfo) -> tuple[str, str]:
-    """Convert inclusive local calendar dates `[start_day, end_day]` into UTC ISO bounds."""
+    """Convert inclusive local calendar dates `[start_day, end_day]` into UTC ISO bounds.
+
+    The first and the last day of the calendar can lie partly outside it in UTC: the bound is
+    then the end of the calendar.
+    """
     start_dt = datetime.combine(start_day, time(0, 0, 0), tzinfo=tz)
     # `fold=1` selects the later occurrence if `end_day` falls back across 23:00-23:59.
     end_dt = datetime.combine(end_day, time(23, 59, 59), tzinfo=tz).replace(fold=1)
-    return iso(start_dt), iso(end_dt)
+    return _iso_in_calendar(start_dt), _iso_in_calendar(end_dt)
+
+
+def _iso_in_calendar(dt: datetime) -> str:
+    try:
+        return iso(dt)
+    except OverflowError:
+        edge = datetime.min if dt.year == 1 else datetime.max
+        return iso(edge.replace(tzinfo=timezone.utc))

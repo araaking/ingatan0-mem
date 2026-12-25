@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import re
-import sqlite3
 
 from ingatan import audit
 from ingatan.errors import NotFoundError
@@ -37,20 +35,6 @@ def _own_proposal(ctx: Context, proposal_id: str) -> bool:
     )
 
 
-def _log_entry(row: sqlite3.Row) -> audit.LogEntry:
-    raw = row["change"]
-    return audit.LogEntry(
-        id=int(row["id"]),
-        ts=str(row["ts"]),
-        agent=str(row["agent"]),
-        op=str(row["op"]),
-        fact_id=row["fact_id"],
-        tier=row["tier"],
-        owner=row["owner"],
-        change=None if raw is None else json.loads(raw),
-    )
-
-
 def _entries_by_fact_ids(
     ctx: Context, ids: list[str], *, require_some: bool = False
 ) -> list[audit.LogEntry]:
@@ -59,26 +43,10 @@ def _entries_by_fact_ids(
     Approval and rejection entries belong to the proposal or the new fact, but they also
     changed this fact (closed it, cleared its pending mark): they include it in `affects`.
     """
-    if not ids:
-        if require_some:
-            raise NotFoundError(f"No history for {ids[0] if ids else ''}.")
-        return []
-    found = {e.id: e for e in audit.entries(ctx, fact_ids=ids)}
-    for conn in ctx.connections():
-        rows = conn.execute(
-            f"SELECT * FROM log WHERE {ctx.visible_sql(conn, owner_column='owner')} "
-            "AND change IS NOT NULL AND instr(change, '\"affects\"') > 0 "
-            "AND EXISTS (SELECT 1 FROM json_each(json_extract(change, '$.after.affects')) "
-            "WHERE value IN (SELECT value FROM json_each(:ids)))",
-            {"ids": json.dumps(ids), **ctx.params},
-        ).fetchall()
-        for r in rows:
-            entry_id = int(r["id"])
-            if entry_id not in found:  # an entry already found is not read a second time
-                found[entry_id] = _log_entry(r)
+    found = audit.entries(ctx, fact_ids=ids, affecting=True) if ids else []
     if require_some and not found:
-        raise NotFoundError(f"No history for {ids[0]}.")
-    return sorted(found.values(), key=lambda e: (e.ts, e.id))
+        raise NotFoundError(f"No history for {ids[0] if ids else ''}.")
+    return found
 
 
 def _quoted(text: str) -> str:

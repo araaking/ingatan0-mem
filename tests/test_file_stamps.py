@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -207,3 +208,27 @@ def test_a_file_without_the_column_keeps_working(ingatan_home, project) -> None:
         assert shown(ctx).status == "valid"
         assert "check first" not in brief.build(ctx)
         facts.confirm(ctx, fact_id, "Checked.")
+
+
+@pytest.mark.parametrize("piece", ["[", "]", "(", ")", "+", "[/", "a[", "(a", "a)/", "~", "a/"])
+def test_looking_for_file_names_takes_one_pass(piece: str) -> None:
+    """8,000 brackets took 1.7 seconds and 64,000 would have taken minutes."""
+    text = piece * (64_000 // len(piece))
+    started = time.perf_counter()
+    assert filerefs.file_mentions(text) == []
+    assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("ubah (app.py) dulu", ["app.py"]),
+        ("lihat [app.py](src/app.py)", ["[app.py](src/app.py"]),
+        ("di [C:/toko/app.py]", ["C:/toko/app.py"]),
+        ("di (C:/toko/app.py)", ["C:/toko/app.py"]),
+        ("halaman app/[id]/page.tsx dan ([slug].tsx)", ["app/[id]/page.tsx", "[slug].tsx"]),
+        ("app/(grup)/page.tsx, lib/util.ts.", ["app/(grup)/page.tsx", "lib/util.ts"]),
+    ],
+)
+def test_file_names_beside_brackets_are_found(text: str, found: list[str]) -> None:
+    assert filerefs.file_mentions(text) == found

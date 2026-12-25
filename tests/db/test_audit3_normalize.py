@@ -1,11 +1,13 @@
-"""`normalize_fact_text` keeps its exact result (stored `text_key` values depend on it) and
-no longer backtracks on a long run of punctuation."""
+"""`normalize_fact_text` keeps its exact result (stored `text_key` values depend on it), apart
+from composing letters first (see `tests/facts/test_unicode_forms.py`), and no longer
+backtracks on a long run of punctuation."""
 
 from __future__ import annotations
 
 import hashlib
 import random
 import re
+import unicodedata
 
 from ingatan.db import fact_text_key, normalize_fact_text
 
@@ -14,6 +16,7 @@ _OLD_TRAILING = re.compile(r"[.!?,;:\s]+$")
 
 
 def _old(text: str) -> str:
+    text = unicodedata.normalize("NFC", text)
     return _OLD_TRAILING.sub("", _OLD_WHITESPACE.sub(" ", text).strip()).casefold()
 
 

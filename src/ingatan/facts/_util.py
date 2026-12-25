@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,8 +29,11 @@ _LINE_BREAKS = re.compile("\r\n?")
 
 
 def strip_controls(text: str) -> str:
-    """`text` without control characters: CRLF and a lone CR become LF, tab and LF stay."""
-    return _CONTROLS.sub("", _LINE_BREAKS.sub("\n", text))
+    """`text` without control characters: CRLF and a lone CR become LF, tab and LF stay.
+
+    Letters come out composed (NFC). macOS and some input methods write "é" as "e" plus an
+    accent: the same text to a reader, but another string to every comparison."""
+    return unicodedata.normalize("NFC", _CONTROLS.sub("", _LINE_BREAKS.sub("\n", text)))
 
 
 def clean_text(text: str) -> str:
@@ -57,6 +61,12 @@ def clean_list(items: Iterable[str] | None) -> list[str]:
             seen.add(key)
             out.append(value)
     return out
+
+
+def entity_set(entities: Iterable[str]) -> set[str]:
+    """`entities` for a comparison: without case, and composed (rows from before letters were
+    composed at write time may not be)."""
+    return {unicodedata.normalize("NFC", e).casefold() for e in entities}
 
 
 def loads_list(raw: str) -> list[str]:
@@ -186,6 +196,28 @@ def is_closed(row: sqlite3.Row) -> bool:
     )
 
 
+def closing_columns(
+    old: sqlite3.Row, new_id_: str, new_valid_from: str, now: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """How `old` ends when `new_id_` replaces it: (values for its row, keys for the log entry).
+
+    A replacement that is already valid closes `old` now. One that starts later leaves `old`
+    valid until that day: the row gets only the end date, because `superseded_by` means
+    "closed now" to every reader, and the log entry names the replacement with `scheduled`.
+    An `old` that would not have started before its replacement is closed now as well.
+    """
+    if new_valid_from <= now or str(old["valid_from"]) >= new_valid_from:
+        closed = {"valid_to": now, "superseded_by": new_id_}
+        return closed, dict(closed)
+    end = new_valid_from
+    if old["valid_to"] is not None:
+        end = min(end, str(old["valid_to"]))
+    return (
+        {"valid_to": end, "superseded_by": None},
+        {"valid_to": end, "superseded_by": new_id_, "scheduled": True},
+    )
+
+
 def reload_open(conn: sqlite3.Connection, fact_id: str, what: str = "Fact") -> sqlite3.Row:
     """The fact row as it is now. Called inside the caller's write transaction on `conn`.
 
@@ -217,9 +249,15 @@ class DerivedMarks:
     fields: dict[str, Any]
 
 
-def mark_derived_sources_changed(ctx: Context, source_id: str, now: str) -> DerivedMarks:
+def mark_derived_sources_changed(
+    ctx: Context, source_id: str, now: str, *, replaced_by: Collection[str] = ()
+) -> DerivedMarks:
     """Mark every direct open dependant (`src_id --derived_from--> source_id`) with
     `sources_changed_at = now` (if not already marked), whoever owns it.
+
+    `replaced_by` names the fact that takes the place of the source, which is often derived
+    from it (a summary of the notes it closes, a corrected copy): the change is no news to it,
+    so it is not marked.
 
     Call it inside the caller's write transaction on the business file and on `global.db`
     (business first, the repo's lock order): a dependant in the global file is written
@@ -235,7 +273,7 @@ def mark_derived_sources_changed(ctx: Context, source_id: str, now: str) -> Deri
     marked: list[str] = []
     hidden: list[str] = []
     visible: list[str] = []
-    seen: set[str] = set()
+    seen: set[str] = set(replaced_by)
     for edge in rows:
         dep_id = str(edge["src_id"])
         if dep_id in seen:

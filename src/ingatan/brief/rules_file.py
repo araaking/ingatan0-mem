@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ingatan.scope import Context
 from ingatan.search import is_valid_sql, open_conflict_ids
+from ingatan.search.feedback import misleading_fact_ids
 
 __all__ = ["MAX_BYTES", "MAX_LINES", "render_rules", "rules_path", "sync_rules_file"]
 
@@ -32,15 +33,15 @@ def rules_path(ctx: Context) -> Path:
 def render_rules(ctx: Context) -> str:
     """Render stable rule/preference facts visible to `ctx`, bounded.
 
-    Facts that are currently doubted (open conflict, pending proposal, or
-    changed sources) are left out so unverified rules are not promoted as
+    Facts that are currently doubted (open conflict, pending proposal, changed
+    sources, or rated misleading) are left out so unverified rules are not promoted as
     standing rules. Duplicate rule texts are deduplicated case-insensitively
     (first wins).
     """
     from ingatan import timeutil
 
     stamp = timeutil.iso(timeutil.now())
-    doubted = open_conflict_ids(ctx)
+    doubted = open_conflict_ids(ctx) | misleading_fact_ids(ctx, reference=timeutil.parse(stamp))
     lines: list[str] = [HEADER.rstrip()]
     seen_texts: set[str] = set()
     for conn in ctx.connections():

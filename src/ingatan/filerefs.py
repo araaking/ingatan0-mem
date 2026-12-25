@@ -289,10 +289,16 @@ def _look(root: str, rel: str) -> tuple[int, int, str | None] | None:
 # text may name it by the end of its path only. Pure string work, also for paths such as
 # `app/[id]/page.tsx` that `named_files`, which looks a name up on disk, cuts short.
 
-# A token that ends in a file extension, with any directories written before it.
+# A token that ends in a file extension, with any directories written before it. It is tried
+# once per run of path characters, where the run starts, so a long run that holds no file costs
+# one pass. Two starts inside a run are needed besides: a base name after a parenthesis, which
+# cannot be part of one (`(app.py)`), and a drive letter (`[C:/toko/app.py]`).
+_DIRECTORIES = r"(?:[\w.@~+\-\[\]()]*[/\\])*"
+_BASE_NAME = r"[\w.@+\-\[\]]*[\w\]]\.[A-Za-z][A-Za-z0-9]{0,9}(?![\w/\\-]|\.\w)"
 _MENTION_RE = re.compile(
-    r"(?<![\w.@~/\\-])((?:[A-Za-z]:)?(?:[\w.@~+\-\[\]()]*[/\\])*[\w.@+\-\[\]]*[\w\]]"
-    r"\.[A-Za-z][A-Za-z0-9]{0,9})(?![\w/\\-]|\.\w)"
+    rf"(?<![\w.@~+\-\[\]()/\\])(?:[A-Za-z]:)?{_DIRECTORIES}{_BASE_NAME}"
+    rf"|(?<=[()]){_BASE_NAME}"
+    rf"|(?<=[+\[\]()])[A-Za-z]:{_DIRECTORIES}{_BASE_NAME}"
 )
 # Base names that many folders or projects have: one alone says nothing about which file.
 _STEM_WORDS = (
@@ -307,7 +313,7 @@ _GENERIC_STEMS = frozenset(_STEM_WORDS.split())
 
 def file_mentions(text: str) -> list[str]:
     """The file names and paths written in `text`, with `/` separators, in order."""
-    found = (m.group(1).replace("\\", "/") for m in _MENTION_RE.finditer(text))
+    found = (m.group().replace("\\", "/") for m in _MENTION_RE.finditer(text))
     return list(dict.fromkeys(found))
 
 

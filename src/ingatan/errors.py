@@ -40,5 +40,9 @@ class StoreDamagedError(IngatanError):
         self.lost = lost
 
 
+class StoreReplacedError(IngatanError):
+    """The memory file was moved or replaced while this process had it open."""
+
+
 class ScrubPendingError(IngatanError):
     """Rows were deleted, but their bytes could not be erased from the WAL yet."""
