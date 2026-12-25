@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
 
 from ingatan import facts, search, timeutil
 from ingatan.errors import ValidationError
-from ingatan.search.dates import as_of_moment
+from ingatan.mcp.formatters import _recall_text
+from ingatan.search.dates import as_of_moment, shown_date
+
+
+@pytest.fixture(autouse=True)
+def _utc(ctx):
+    """The machine's own zone must not decide what a day is here."""
+    ctx.scope = replace(ctx.scope, timezone="UTC")
 
 
 @pytest.fixture
@@ -71,3 +79,26 @@ def test_nothing_found_in_the_past_is_not_reported_as_never_stored(ctx, clock) -
     past = search.recall(ctx, "kopi", as_of="2026-12-01", gap_words=True, touch=False)
     assert now.unmatched == ("kulkas",)
     assert past.facts == [] and past.unmatched == ()
+
+
+@pytest.mark.parametrize(
+    ("valid_from", "stated", "zone", "wanted"),
+    [
+        ("2026-12-24T23:30:00Z", "2026-12-24", "Asia/Jakarta", "2026-12-25"),
+        ("2026-12-25T01:00:00Z", "2026-12-25", "America/Los_Angeles", "2026-12-24"),
+        ("2026-12-24T23:30:00Z", None, "UTC", "2026-12-24"),
+        ("2026-12-24T23:30:00Z", "2025-01-31", "Asia/Jakarta", "2025-01-31"),  # an import says so
+        ("2026-12-25T00:00:00Z", "2026-12-25", "America/Los_Angeles", "2026-12-25"),  # a date
+    ],
+)
+def test_shown_date(valid_from, stated, zone, wanted) -> None:
+    assert shown_date(valid_from, stated, tz_name=zone) == wanted
+
+
+def test_a_fact_saved_early_in_the_morning_shows_the_local_day(ctx, clock) -> None:
+    ctx.scope = replace(ctx.scope, timezone="Asia/Jakarta")
+    clock("2026-12-24T23:30:00")  # 06:30 in Jakarta on the 25th
+    facts.remember(ctx, "Rapat vendor kemasan hari ini jam 10", tier="business")
+    hit = search.recall(ctx, "rapat vendor", touch=False).facts[0]
+    assert hit.date == "2026-12-25"
+    assert "recorded" not in _recall_text("rapat vendor", search.recall(ctx, "rapat vendor"), False)

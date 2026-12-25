@@ -82,6 +82,7 @@ from ingatan.search.dates import (
     parse_between,
     parse_query_date_window,
     parse_temporal_hints,
+    shown_date,
 )
 from ingatan.search.entity_graph import (
     BRIDGE_MAX_IN_POOL_TEXT_CHARS,
@@ -466,7 +467,7 @@ def _hit(
         text=row["text"],
         tier=row["tier"],
         source=source,
-        date=str(source.get("date") or row["valid_from"][:10]),
+        date=shown_date(row["valid_from"], source.get("date"), tz_name=ctx.scope.timezone),
         status=status,
         entities=cand.entities,
         keywords=cand.keywords,

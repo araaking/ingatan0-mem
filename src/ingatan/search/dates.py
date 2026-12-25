@@ -26,6 +26,7 @@ __all__ = [
     "parse_between",
     "parse_query_date_window",
     "parse_temporal_hints",
+    "shown_date",
     "temporal_alignment_score",
 ]
 
@@ -389,6 +390,25 @@ def as_of_moment(value: str, *, tz_name: str = "") -> str:
     start, end = timeutil.local_day_bounds_utc(day, day, timeutil.resolve_timezone(tz_name))
     now = timeutil.iso(timeutil.now())
     return now if start <= now <= end else end
+
+
+def shown_date(valid_from: str, stated: object, *, tz_name: str = "") -> str:
+    """The date shown for a fact: the one its source states, else the local day it was saved.
+
+    A fact gets the UTC day as its `source.date`, which is yesterday for one saved at 06:30 in
+    Jakarta. Only the shown date is converted: the stored one also orders facts. A stamp at
+    exactly midnight UTC came from a date without a time and is that date everywhere.
+    """
+    day = valid_from[:10]
+    if isinstance(stated, str) and stated and stated != day:
+        return stated
+    if not valid_from or valid_from.endswith("T00:00:00Z"):
+        return day
+    try:
+        saved = timeutil.parse(valid_from)
+        return saved.astimezone(timeutil.resolve_timezone(tz_name)).date().isoformat()
+    except (ValidationError, OverflowError):
+        return day
 
 
 def parse_between(between: Sequence[str], *, tz_name: str = "") -> DateWindow:
