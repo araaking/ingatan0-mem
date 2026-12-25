@@ -323,3 +323,13 @@ def test_a_busy_file_does_not_keep_the_other_files_from_being_purged(
     with pytest.raises(IngatanError, match="busy"):
         facts.forget(ctx, fact_id, by_user=True)
     assert ctx.glob in purged and ctx.business in purged
+
+
+def test_forget_removes_a_half_rendered_rules_file(ctx: Context) -> None:
+    """A process killed while it rendered the standing rules leaves its temporary file."""
+    fact_id = facts.remember(ctx, "selalu kirim memakai asuransi", tier="global").fact_id
+    assert fact_id is not None
+    left = ctx.scope.home / ".AGENTS.x1y2z3.tmp"
+    left.write_text(f"- [{fact_id}] selalu kirim memakai asuransi\n", encoding="utf-8")
+    facts.forget(ctx, fact_id, by_user=True)
+    assert not left.exists()

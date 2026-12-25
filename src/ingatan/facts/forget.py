@@ -93,6 +93,7 @@ def forget(ctx: Context, fact_id: str, *, by_user: bool = False) -> ForgetResult
         else [ctx.scope.home / f"{ctx.scope.business}.AGENTS.md"]
     )
     rules_files.append(ctx.scope.home / "AGENTS.md")
+    rules_files += ctx.scope.home.glob(".AGENTS.*.tmp")  # of a process killed while rendering
     # Before the delete, so a process that dies in it leaves no rendered copy behind, and
     # again after it, in case one was rendered in between.
     _remove(rules_files)
