@@ -329,6 +329,13 @@ def _undo_create(
     return ({"valid_to": row["valid_to"]}, undo_after)
 
 
+def _closed_row(after: dict[str, Any]) -> dict[str, Any]:
+    """What a closed fact's row holds, from the `after` that closed it. A fact that ends when
+    its replacement starts (`scheduled`) has the end date and no `superseded_by` yet."""
+    by = None if after.get("scheduled") else after.get("superseded_by")
+    return {"valid_to": after.get("valid_to"), "superseded_by": by}
+
+
 def _undo_approve(
     ctx: Context, conn: sqlite3.Connection, entry: audit.LogEntry, before: Any, after: Any
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -349,8 +356,8 @@ def _undo_approve(
         target = conn.execute("SELECT * FROM facts WHERE id = ?", (target_id,)).fetchone()
         if target is not None:
             expected: dict[str, Any] = closed.get("after") or {}  # pyright: ignore[reportUnknownMemberType]
-            for key in ("valid_to", "superseded_by"):
-                if target[key] != expected.get(key):
+            for key, value in _closed_row(expected).items():
+                if target[key] != value:
                     raise ValidationError(
                         f"Fact {target_id} changed since the approval, so it cannot be reopened."
                     )
@@ -408,9 +415,7 @@ def _undo_supersede(
     row = _fact(conn, entry.fact_id)
     if "pending_proposal" in after:
         return _undo_queued_supersede(conn, row, before, after)
-    if row["valid_to"] != after.get("valid_to") or row["superseded_by"] != after.get(
-        "superseded_by"
-    ):
+    if any(row[key] != value for key, value in _closed_row(after).items()):
         raise ValidationError(
             f"Fact {row['id']} changed since the supersede, so it cannot be undone."
         )

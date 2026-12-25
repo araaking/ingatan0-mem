@@ -126,7 +126,26 @@ def retract(
             f" {len(siblings)} other open fact(s) state the same: {', '.join(siblings)}. "
             "Retract them too if they are wrong."
         )
+    for ending in _waiting_for(ctx, conn, fact_id):
+        message += (
+            f" {ending['id']} was to be replaced by it and still ends on "
+            f"{str(ending['valid_to'])[:10]}: if it stays true, the user keeps it with "
+            f"`ingatan undo {ending['entry']}`."
+        )
     return RetractResult(fact_id, True, None, message)
+
+
+def _waiting_for(ctx: Context, conn: sqlite3.Connection, fact_id: str) -> list[sqlite3.Row]:
+    """The visible facts that end when `fact_id`, their scheduled replacement, would start."""
+    return conn.execute(
+        "SELECT f.id, f.valid_to, l.id AS entry FROM facts f "
+        "JOIN log l ON l.fact_id = f.id AND l.op = 'supersede' "
+        "WHERE f.valid_to > :now AND f.superseded_by IS NULL AND f.retracted_at IS NULL "
+        f"AND {ctx.visible_sql(conn, alias='f')} "
+        "AND json_extract(l.change, '$.after.scheduled') "
+        "AND json_extract(l.change, '$.after.superseded_by') = :id ORDER BY l.id",
+        {"now": now_iso(), "id": fact_id, **ctx.params},
+    ).fetchall()
 
 
 def apply_retraction(

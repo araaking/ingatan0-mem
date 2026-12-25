@@ -432,6 +432,8 @@ def _logged_state(entries: list[tuple[str, object]], columns: set[str]) -> dict[
         try:
             after: Any = json.loads(str(change))["after"]
             fields: dict[str, Any] = {k: v for k, v in after.items() if k in columns}
+            if after.get("scheduled"):
+                fields["superseded_by"] = None  # it stays open until its replacement starts
         except (ValueError, TypeError, KeyError, AttributeError):
             continue  # a scrubbed entry, or one without a new state
         if fields.keys() >= _FACT_REQUIRED:
