@@ -171,3 +171,12 @@ Kunci mobil Honda B1234XYZ di laci.
 kunci inggris 10mm dan kunci L 5mm
 Kunci pas 10-12 mm habis.
 Akses kunci pintu gudang ada 2.
+- `OPENAI_API_KEY`: wajib diisi untuk embedding, lihat bagian 3
+- **API Key**: your key, sent as a bearer header
+Get an API key at: https://app.example.com/keys?tab=2
+You need an API key from https://app.example.com/v2 first.
+MODEL_KEY: intfloat/multilingual-e5-small
+Run psql -U ${DB_USER:-app2} -d toko
+Build di $(date -u +%Y-%m-%dT%H:%M:%SZ) lewat docker --user UID:GID2
+args = ["--max-tokens", "16384"]
+The access token is refreshed 60 seconds before it expires.

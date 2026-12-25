@@ -137,9 +137,9 @@ _BEARER = LazyPattern(
 # A space, also the ones that text copied from a web page or a chat holds.
 _SP = r"[ \t\u00a0\u2007\u202f\u3000]"
 # What may stand between a key and its value: `:` or `=`, also full width or percent-encoded,
-# after closing quotes or Markdown emphasis (`"key":`, `\\"key\\":`, `**key**:`).
-_CLOSERS = r"[\\\"'`*_]{0,4}"
-_SEP = _CLOSERS + _SP + r"*(?:[:=：＝]|%3[ADad])" + _SP + r"*"
+# after closing quotes (`"key":`, `\\"key\\":`) or Markdown emphasis (`**key**:`).
+_SIGN = _SP + r"*(?:[:=：＝]|%3[ADad])" + _SP + r"*"
+_SEP = r"[\\\"'*]{0,4}" + _SIGN
 
 # `Authorization: Basic <base64 user:password>`. Only after an Authorization header name,
 # so prose such as "basic plan 2024" is left alone. The scheme name stays.
@@ -197,9 +197,10 @@ _COOKIE = LazyPattern(
 # -ppassword`, the `login ... password ...` of a .netrc file, `user budi pass Kopi123`. A
 # numeric pair after `-u` is a user and a group id (`docker run -u 1000:1000`).
 _COMMAND = LazyPattern(
-    r"(\B(?:-u|--user|--proxy-user)[ \t=]+[\"']?(?!\d+:\d+\b)[^\s:\"'/]{1,128}:)[^\s\"']{3,}"
-    r"|(\bsshpass[ \t]+-p[ \t]*[\"']?)[^\s\"']+"
-    r"|(\b(?:mysql|mariadb)(?:dump|admin)?(?:[ \t]+(?!-p)[^\s]{1,64}){0,8}[ \t]+-p)[^\s\"']{3,}"
+    r"(\B(?:(?-i:-u)|--user|--proxy-user)[ \t=]+[\"']?(?!\d+:\d+\b|UID:)[^\s:\"'/+${]{1,128}:)"
+    r"(?![$%{-])[^\s\"']{3,}"
+    r"|(\bsshpass[ \t]+-p[ \t]*[\"']?)[^\s\"'`,]+"
+    r"|(\b(?:mysql|mariadb)(?:dump|admin)?(?:[ \t]+(?!-p)[^\s]{1,64}){0,8}[ \t]+-p)[^\s\"'`,]{3,}"
     r"|(\blogin[ \t]+[^\s]{1,128}[ \t]+password[ \t]+)[^\s]+"
     r"|(\b(?:user(?:name)?|login)[ \t:=]+[^\s,:;/]{1,64}[ \t,;/]+(?:pass|pwd|pw)[ \t:=]+)"
     r"(?=[^\s]{0,200}\d)[^\s]{4,}",
@@ -212,14 +213,17 @@ _COMMAND = LazyPattern(
 _TOKEN_WORD = r"token(?![ \t_-]*(?:budget|limit|count|usage|window|listrik|pln)\b)"
 _SURE_KEYS = r"password|passwd|passcode|sandi"
 _LONG_KEYS = (
-    _SURE_KEYS + r"|secret|" + _TOKEN_WORD + r"|(?:api|access|private)[ _-]?key|"
+    _SURE_KEYS + r"|secret|" + _TOKEN_WORD + r"|(?:api|access|private)[_-]?key|"
     r"credential|storage[_-]?key|account[_-]?key|signing[_-]?key|encryption[_-]?key|"
     r"master[_-]?key|preshared[_-]?key|mnemonic|(?:seed|recovery)[ _-]phrase"
 )
 # What may follow a key word in the same identifier: `SECRET_KEY`, `secretKey`,
 # `secret_key_base`, `TOKEN_ID` (Django, Rails and Flask settings).
 _KEY_TAIL = r"(?:[_-]?(?:key|base|value|id)){0,2}"
-_LONG_SPACE_KEYS = _SURE_KEYS + r"|(?:api|access|private)[ _-]?key"
+_LONG_SPACE_KEYS = _SURE_KEYS + r"|(?:api|access|private)[_-]?key"
+# Written as two words these are ordinary prose ("Get an API key at ...", "API key: sent as a
+# header"), so what follows must look like a key itself.
+_SPACED_KEYS = r"(?:api|access|private|secret) key"
 # Everyday words: only as a word of their own (start of a word, after `_`, `.` or `-`, or
 # a camelCase hump), so `spin 2000` is not a PIN. `kode` (code) only with a word that makes
 # it a secret: `kode akses 884211`, not `kode pos 40115` or `kode produk KP-12`.
@@ -262,10 +266,11 @@ _ASSIGNMENT = LazyPattern(
 )
 
 # `OPENAI_KEY=...`, `WEBHOOK_KEY: ...`: a setting in capitals whose name ends in KEY. Only with
-# a long value that has a digit, so `PRIMARY_KEY = id` is left alone.
+# a long value that looks random, so `PRIMARY_KEY = id` and `MODEL_KEY: e5-small-v2` stay.
 _CAPITAL_KEY = LazyPattern(
     r"((?<=[A-Z0-9])_KEY[\"']?[ \t]*[:=][ \t]*[\"']?)"
-    r"(?=[^\s\"',;]{0,200}\d)[^\s\"',;]{16,}"
+    r"(?:[0-9a-f]{32,}(?![\w-])|(?=[^\s\"',;]{0,200}\d)(?=[^\s\"',;]{0,200}[a-z])"
+    r"(?=[^\s\"',;]{0,200}[A-Z])[^\s\"',;]{16,})"
 )
 
 # `pwd`, `pass` and `auth` are everyday words, so only in a config or query-string shape:
@@ -286,7 +291,8 @@ _SHORT_ASSIGNMENT = LazyPattern(
 # Not a secret although it has a digit: a price, a date, a time, a measure, the name of an
 # algorithm, an id of Ingatan's own. Nor what is already redacted.
 _PLAIN_VALUE = (
-    r"(?:Rp[ .]?\d|\d{1,3}(?:[.,]\d{3})+(?![\w-])|\d{4}-\d\d-\d\d|\d{1,2}[/.:]\d{1,2}(?!\w)"
+    r"(?:(?:https?:)?//|Rp[ .]?\d|\d{1,3}(?:[.,]\d{3})+(?![\w-])|\d{4}-\d\d-\d\d"
+    r"|\d{1,2}[/.:]\d{1,2}(?!\w)"
     r"|\d{1,2}/\d{1,2}/\d{2,4}"
     r"|\d+(?:[.,-]\d+)? ?(?:mm|cm|m|kg|g|ml|gb|mb|x|rb|ribu|jt|juta|k|%)(?!\w)"
     r"|(?:ed25519|x25519|secp256k1|oauth2|base64|(?:rsa|aes|sha|hs|rs|es)-?\d{1,4})(?!\w)"
@@ -300,8 +306,11 @@ _YEAR = r"(?:19|20)\d\d(?!\w)"
 # 4 chars, so `Kata kunci pencarian: kopi` and `Kode gudang 77` are left alone. The digit is
 # in that first token, or the text is quoted: `Secret rotation: every 90 days` names no secret.
 _ASSIGNMENT_WORDY = LazyPattern(
-    r"(?P<key>" + _KEY_WORDS + r"(?:[ \t]+[\w.-]+){1,3})"
-    r"(?P<sep>" + _SEP + r")"
+    r"(?P<key>" + _KEY_WORDS + r"(?:[ \t]+[\w.-]+){1,3}"
+    # The same test for two-word keys and for a name in code marks (`` `API_KEY`: ... ``),
+    # which a description follows as often as a value.
+    r"|" + _SPACED_KEYS + r"(?:[ \t]+[\w.-]+){0,3}|" + _KEY_WORDS + _KEY_TAIL + r"(?=`))"
+    r"(?P<sep>[\\\"'`*]{0,4}" + _SIGN + r"[`*]{0,3})"
     r"(?P<value>(?=(?:"
     + _QUOTED_DQ
     + r"|"
@@ -355,7 +364,7 @@ _FILLERS = rf"(?:{_SP}+{_FILLER}){{0,6}}"
 # other would be tried in every split.
 _MAYBE_SIGN = rf"{_SP}{{0,4}}[:=]?{_SP}{{0,4}}"
 _SPOKEN = LazyPattern(
-    rf"(?P<key>(?:{_SURE_KEYS}|(?:api|access|private)[ _-]?key|{_TOKEN_WORD}"
+    rf"(?P<key>(?:{_SURE_KEYS}|{_SPACED_KEYS}|(?:api|access|private)[_-]?key|{_TOKEN_WORD}"
     rf"|{_OWN_WORD}(?:kunci|rahasia|pw)){_NYA}"
     # `pass` and `pwd` have other meanings: only with one of the words right after them.
     rf"|(?<![\w.-])(?:pass|pwd)(?={_SP}+{_FILLER}))"
@@ -391,7 +400,7 @@ _NEXT_LINE = LazyPattern(
 
 # `<password>value</password>`, and a key and a value as two strings of a call
 # (`define('DB_PASSWORD', 'value')`). Names have a limit, so each start scans a fixed stretch.
-_NAMED = r"[\w:.-]{0,64}?(?:" + _SURE_KEYS + r"|secret|token|api[_-]?key)[\w:.-]{0,32}"
+_NAMED = r"[\w:.-]{0,64}?(?:" + _SURE_KEYS + r"|secret|token(?!s)|api[_-]?key)[\w:.-]{0,32}"
 _XML = LazyPattern(rf"(<{_NAMED}(?:\s[^<>\n]{{0,200}})?>)[^<>\n]{{1,1024}}(?=</)", re.IGNORECASE)
 _PAIR = LazyPattern(
     rf"([\"']{_NAMED}[\"'][ \t]*,[ \t]*[\"'])(?=[^\"'\n]{{0,200}}\d)[^\"'\n]{{4,1024}}(?=[\"'])",
