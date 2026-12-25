@@ -41,6 +41,7 @@ __all__ = [
     "merge_json_file",
     "merge_managed_markdown",
     "merge_toml_sections",
+    "repair_launcher",
     "resolve_ingatan_command",
     "shell_command",
     "write_change",
@@ -283,6 +284,18 @@ def shell_command(cmd: str, *args: str, is_windows: bool | None = None) -> str:
     return " ".join([shlex.quote(cmd), *(shlex.quote(a) for a in args)])
 
 
+_FIRST_WORD = re.compile(r"""\s*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\])+""")
+
+
+def _program_of(command: str, is_line: bool) -> str:
+    program = command.strip()
+    if is_line and (match := _FIRST_WORD.match(program)):
+        program = match.group()
+        with contextlib.suppress(ValueError):
+            program = "".join(shlex.split(program, posix=os.name != "nt")).strip('"')
+    return program
+
+
 def launcher_problem(command: str, *, is_line: bool = False) -> str | None:
     """What is wrong with the program a config file starts, or None. Nothing is started.
 
@@ -290,15 +303,39 @@ def launcher_problem(command: str, *, is_line: bool = False) -> str | None:
     can be judged: it is what an uninstalled or moved Ingatan leaves behind in the files of
     other programs. A bare name is looked up in the other program's PATH, not in this one.
     """
-    program = command.strip()
-    if is_line:
-        with contextlib.suppress(ValueError):
-            words = shlex.split(program, posix=os.name != "nt")
-            program = words[0].strip('"') if words else ""
+    program = _program_of(command, is_line)
     path = Path(program).expanduser() if program else None
     if path is None or not path.is_absolute() or path.is_file():
         return None
     return f"starts {program}, which does not exist"
+
+
+def repair_launcher(entry: dict[str, Any], cmd: str, *, is_line: bool = False) -> bool:
+    """Point `entry["command"]` at `cmd` when it names an `ingatan` program that is gone.
+
+    True when it did. Everything else of the entry, arguments included, stays; so does a
+    launcher that is not Ingatan's own (`uvx`), which may be missing for another reason.
+    `command` is a program, a shell line (`is_line`), or a list that starts with the program.
+    """
+    command = entry.get("command")
+    if isinstance(command, list) and command:
+        words: list[Any] = command  # pyright: ignore[reportUnknownVariableType]
+        if _is_gone(str(words[0]), False):
+            entry["command"] = [cmd, *words[1:]]
+            return True
+    elif isinstance(command, str) and _is_gone(command, is_line):
+        rest = _FIRST_WORD.sub("", command, count=1) if is_line else ""
+        entry["command"] = (shell_command(cmd) if is_line else cmd) + rest
+        return True
+    return False
+
+
+def _is_gone(command: str, is_line: bool) -> bool:
+    name = _program_of(command, is_line).replace("\\", "/").rsplit("/", 1)[-1].casefold()
+    return (
+        name in ("ingatan", "ingatan.exe")
+        and launcher_problem(command, is_line=is_line) is not None
+    )
 
 
 def append_capped_log(path: Path, line: str, *, max_bytes: int = ERROR_LOG_MAX_BYTES) -> None:
@@ -502,7 +539,9 @@ def _value_extent(lines: list[str], idx: int, col: int) -> tuple[int, str]:
     return last, lines[last][end:]
 
 
-def _upsert_toml_keys_in_block(block_lines: list[str], values: Mapping[str, Any]) -> list[str]:
+def _upsert_toml_keys_in_block(
+    block_lines: list[str], values: Mapping[str, Any], *, ending: str = ""
+) -> list[str]:
     """Update or append keys in an existing `[section]` line block, preserving comments.
 
     A replaced value keeps the spaces and trailing `# comment` that followed the old one.
@@ -530,16 +569,42 @@ def _upsert_toml_keys_in_block(block_lines: list[str], values: Mapping[str, Any]
         else:
             result.extend(block_lines[idx : last + 1])
         idx = last + 1
-    # Insert missing keys before trailing blank lines so formatting stays tidy.
+    # After the last key: the blank lines and comments below it belong to the next table.
     insert_at = len(result)
-    while insert_at > 1 and not result[insert_at - 1].strip():
+    while insert_at > 1 and result[insert_at - 1].strip()[:1] in ("", "#"):
         insert_at -= 1
     additions = [
-        f"{_format_toml_key(k)} = {_format_toml_value(v)}"
+        f"{_format_toml_key(k)} = {_format_toml_value(v)}{ending}"
         for k, v in values.items()
         if k not in seen
     ]
     return result[:insert_at] + additions + result[insert_at:]
+
+
+_TOML_KEY_START = re.compile(r"""^\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.\- \t])+=""")
+
+
+def _toml_blocks(lines: list[str]) -> tuple[list[str], list[tuple[str, bool, list[str]]]]:
+    """The lines before the first table, and `(name, is array, lines)` of every table.
+
+    A line inside a multi-line string or array is never a header, whatever it looks like:
+    instructions kept in a config file may well quote a `[table]`.
+    """
+    preamble: list[str] = []
+    blocks: list[tuple[str, bool, list[str]]] = []
+    current = preamble
+    idx = 0
+    while idx < len(lines):
+        header, is_array = _toml_header_key(lines[idx])
+        last = idx
+        if header is not None:
+            current = []
+            blocks.append((header, is_array, current))
+        elif match := _TOML_KEY_START.match(lines[idx]):
+            last, _ = _value_extent(lines, idx, match.end())
+        current.extend(lines[idx : last + 1])
+        idx = last + 1
+    return preamble, blocks
 
 
 def merge_toml_sections(
@@ -552,74 +617,58 @@ def merge_toml_sections(
 ) -> ConfigChange | None:
     """Safely upsert TOML `[section]` tables, keeping top-level keys above all `[tables]`.
 
-    Validates both existing and resulting TOML with `tomllib.loads` so an invalid source
-    file or merge never damages user configuration.
+    Lines that are not changed keep their bytes. Validates both existing and resulting TOML
+    with `tomllib.loads` so an invalid source file or merge never damages user configuration.
     """
     try:
         before = path.read_bytes().decode("utf-8") if path.is_file() else ""
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"Cannot read {path}: {exc}. {by_hand_hint}") from exc
-    if before.strip():
+    mark = BOM if before.startswith(BOM) else ""
+    text = before[len(mark) :]
+    if text.strip():
         try:
-            tomllib.loads(before)
+            tomllib.loads(text)
         except Exception as exc:
             raise ConfigError(f"{path} is not valid TOML ({exc}). {by_hand_hint}") from exc
 
-    newline = "\r\n" if "\r\n" in before else "\n"
-    raw_lines = before.replace("\r\n", "\n").splitlines() if before else []
-
-    preamble: list[str] = []
-    blocks: list[tuple[str, bool, list[str]]] = []
-    current_name: str | None = None
-    current_is_array = False
-    current_lines: list[str] = []
-
-    for line in raw_lines:
-        header, is_array = _toml_header_key(line)
-        if header is not None:
-            if current_name is None:
-                preamble = current_lines
-            else:
-                blocks.append((current_name, current_is_array, current_lines))
-            current_name = header
-            current_is_array = is_array
-            current_lines = [line]
-        else:
-            current_lines.append(line)
-    if current_name is None:
-        preamble = current_lines
-    else:
-        blocks.append((current_name, current_is_array, current_lines))
+    ending = "\r" if "\r\n" in text else ""  # the lines below keep what stands before "\n"
+    # Not `splitlines`: a string may hold U+2028 and other characters that it splits at.
+    preamble, blocks = _toml_blocks(text.split("\n") if text.strip() else [])
 
     updated_sections: set[str] = set()
-    new_blocks: list[tuple[str, bool, list[str]]] = []
+    out_lines = list(preamble)
     for name, is_array, lines in blocks:
-        # Remove dotted sub-tables when replacing a table we own (e.g. [mcp_servers.ingatan.env]).
-        if not is_array and any(name.startswith(f"{owned}.") for owned in replace_sections):
+        # A sub-table that says the same as a key written here ([mcp_servers.ingatan.env])
+        # goes; any other one (Codex keeps tool approvals there) is the user's and stays.
+        owned = next((o for o in replace_sections if name.startswith(f"{o}.")), None)
+        if owned and name[len(owned) + 1 :].split(".")[0].strip("\"'") in sections.get(owned, {}):
             continue
         if not is_array and name in sections:
             updated_sections.add(name)
             if name in replace_sections:
-                lines = _render_toml_section(name, sections[name])
+                lines = [f"{line}{ending}" for line in _render_toml_section(name, sections[name])]
             else:
-                lines = _upsert_toml_keys_in_block(lines, sections[name])
-        new_blocks.append((name, is_array, lines))
+                lines = _upsert_toml_keys_in_block(lines, sections[name], ending=ending)
+        out_lines.extend(lines)
 
-    for name, values in sections.items():
-        if name not in updated_sections:
-            new_blocks.append((name, False, _render_toml_section(name, values)))
-
-    out_lines: list[str] = list(preamble)
-    for _, _, block in new_blocks:
+    new = [(name, values) for name, values in sections.items() if name not in updated_sections]
+    if out_lines and not out_lines[-1]:
+        out_lines.pop()  # what follows the last newline of the file
+    elif out_lines and new:
+        out_lines[-1] += ending
+    for name, values in new:
         if out_lines and out_lines[-1].strip():
-            out_lines.append("")
-        out_lines.extend(block)
-    after_lf = "\n".join(out_lines).rstrip("\n") + "\n"
+            out_lines.append(ending)
+        out_lines.extend(f"{line}{ending}" for line in _render_toml_section(name, values))
+    merged = "\n".join(out_lines)
+    if new or text.endswith("\n") or not text:
+        merged += "\n"
     try:
-        tomllib.loads(after_lf)
+        tomllib.loads(merged)
     except Exception as exc:
         raise ConfigError(f"Generated invalid TOML for {path}: {exc}. {by_hand_hint}") from exc
-    after = after_lf.replace("\n", newline)
+    after = mark + merged
     if after == before:
         return None
     return ConfigChange(path=path, before=before, after=after, note=note)

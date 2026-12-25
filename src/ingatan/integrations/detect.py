@@ -55,6 +55,8 @@ def detect_harnesses(
     codex_home_raw = (source.get("CODEX_HOME") or "").strip()
     codex_home = Path(codex_home_raw).expanduser() if codex_home_raw else user_home / ".codex"
 
+    config_home = (source.get("XDG_CONFIG_HOME") or "").strip()
+    opencode_dir = (Path(config_home) if config_home else user_home / ".config") / "opencode"
     claude_moved = (source.get("CLAUDE_CONFIG_DIR") or "").strip()
 
     specs: dict[str, tuple[tuple[Path, ...], tuple[str, ...]]] = {
@@ -78,7 +80,7 @@ def detect_harnesses(
             ("codex",),
         ),
         "opencode": (
-            (user_home / ".config" / "opencode",),
+            (opencode_dir,),
             ("opencode",),
         ),
         "pi": (

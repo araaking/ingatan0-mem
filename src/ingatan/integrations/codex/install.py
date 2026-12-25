@@ -14,6 +14,7 @@ from ingatan.integrations._shared import (
     managed_env,
     merge_json_file,
     merge_toml_sections,
+    repair_launcher,
     resolve_ingatan_command,
 )
 from ingatan.integrations._shared import (
@@ -61,16 +62,15 @@ def codex_home(home_dir: Path | None = None, env: Mapping[str, str] | None = Non
     return user_home / ".codex"
 
 
+def _handlers(entry: Any) -> list[dict[str, Any]]:
+    """The handlers of one item of an event array: nested ones, or the item itself (flat)."""
+    nested = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+    items: list[Any] = nested if isinstance(nested, list) else [entry]  # pyright: ignore[reportUnknownVariableType]
+    return [item for item in items if isinstance(item, dict)]
+
+
 def _runs_ingatan_codex_hook(entry: Any) -> bool:
-    if not isinstance(entry, dict):
-        return False
-    hooks_field = entry.get("hooks")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-    handlers: list[Any] = (
-        hooks_field if isinstance(hooks_field, list) else [entry]  # pyright: ignore[reportUnknownArgumentType]
-    )
-    for handler in handlers:
-        if not isinstance(handler, dict):
-            continue
+    for handler in _handlers(entry):
         cmd = str(handler.get("command") or "")  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
         args = handler.get("args")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
         words = [cmd, *(str(a) for a in args)] if isinstance(args, list) else [cmd]  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
@@ -95,20 +95,27 @@ def config_toml_change(
     cmd = resolve_ingatan_command()
     server_env = managed_env("codex", env=env)
 
-    existing_has_server = False
+    existing_has_server = moved = False
+    hooks: Any = None
     if path.is_file():
         try:
-            parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+            parsed = tomllib.loads(path.read_bytes().decode("utf-8-sig"))
         except Exception as exc:
             raise ConfigError(f"{path} is not valid TOML ({exc}). {BY_HAND_TOML}") from exc
+        features = parsed.get("features")
+        hooks = features.get("hooks") if isinstance(features, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
         servers = parsed.get("mcp_servers")
         if isinstance(servers, dict):
             entry = servers.get("ingatan")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
             if isinstance(entry, dict) and (entry.get("command") or entry.get("url")):  # pyright: ignore[reportUnknownMemberType]
                 existing_has_server = True
+                moved = repair_launcher(entry, cmd)  # pyright: ignore[reportUnknownArgumentType]
 
-    sections: dict[str, dict[str, Any]] = {"features": {"hooks": True}}
+    # Already on, however it is spelled (`features.hooks = true`, an inline table).
+    sections: dict[str, dict[str, Any]] = {} if hooks is True else {"features": {"hooks": True}}
     replace_sections: frozenset[str] = frozenset()
+    if moved:
+        sections["mcp_servers.ingatan"] = {"command": cmd}
     if not existing_has_server:
         sections["mcp_servers.ingatan"] = {
             "command": cmd,
@@ -117,12 +124,20 @@ def config_toml_change(
         }
         replace_sections = frozenset({"mcp_servers.ingatan"})
 
-    return merge_toml_sections(
-        path,
-        sections,
-        replace_sections=replace_sections,
-        by_hand_hint=BY_HAND_TOML,
-    )
+    def merge() -> ConfigChange | None:
+        return merge_toml_sections(
+            path, sections, replace_sections=replace_sections, by_hand_hint=BY_HAND_TOML
+        )
+
+    try:
+        return merge()
+    except ConfigError:
+        if hooks is not None or "features" not in sections:
+            raise
+        # `features` is spelled in a way that takes no `[features]` table. Hooks are on
+        # without the key, so that is no reason to leave the server out.
+        del sections["features"]
+        return merge()
 
 
 def hooks_json_change(
@@ -151,6 +166,11 @@ def hooks_json_change(
         if not isinstance(hooks, dict):
             raise ConfigError(f"`hooks` in {path} is not a JSON object. {BY_HAND_HOOKS}")
         changed = False
+        for entries in hooks.values():  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            for item in entries if isinstance(entries, list) else []:  # pyright: ignore[reportUnknownVariableType]
+                for handler in _handlers(item):
+                    if _runs_ingatan_codex_hook(handler):
+                        changed = repair_launcher(handler, cmd, is_line=True) or changed
         for event, entry in desired.items():
             current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
             if current is None:

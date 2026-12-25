@@ -26,6 +26,7 @@ from ingatan.integrations._shared import (
     diff_lines,
     managed_env,
     merge_json_file,
+    repair_launcher,
     resolve_ingatan_command,
     write_change,
 )
@@ -48,6 +49,7 @@ __all__ = [
     "hooks_change",
     "mcp_entry_change",
     "own_start",
+    "start_of",
     "user_settings_path",
     "write_change",
 ]
@@ -116,7 +118,7 @@ def _read(project_dir: Path) -> tuple[Path, str, dict[str, Any], dict[str, Any]]
     return path, before, data, servers  # pyright: ignore[reportUnknownVariableType]
 
 
-def _start_of(entry: Any) -> str | None:
+def start_of(entry: Any) -> str | None:
     """How an entry starts a server: its command line or its URL. None when it has neither."""
     if not isinstance(entry, dict):
         return None
@@ -129,7 +131,7 @@ def _start_of(entry: Any) -> str | None:
     return None
 
 
-_DEFAULT_START = _start_of(SERVER_ENTRY)
+_DEFAULT_START = start_of(SERVER_ENTRY)
 
 
 def own_start(project_dir: Path) -> str | None:
@@ -138,7 +140,7 @@ def own_start(project_dir: Path) -> str | None:
 
     Raises `ConfigError` when the file cannot be read as JSON.
     """
-    start = _start_of(_read(project_dir)[3].get(SERVER_NAME))
+    start = start_of(_read(project_dir)[3].get(SERVER_NAME))
     return None if start == _DEFAULT_START else start
 
 
@@ -157,7 +159,7 @@ def mcp_entry_change(project_dir: Path) -> ConfigChange | None:
         if not isinstance(servers, dict):
             raise ConfigError(f"`mcpServers` in {path} is not a JSON object. {BY_HAND}")
         existing = servers.get(SERVER_NAME)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-        if _start_of(existing) is not None:
+        if start_of(existing) is not None:
             return False
         entry: dict[str, Any] = (
             {**existing, **SERVER_ENTRY} if isinstance(existing, dict) else dict(SERVER_ENTRY)  # pyright: ignore[reportUnknownArgumentType]
@@ -186,8 +188,8 @@ def global_mcp_change(
         if not isinstance(servers, dict):
             raise ConfigError(f"`mcpServers` in {path} is not a JSON object. {GLOBAL_BY_HAND}")
         existing = servers.get(SERVER_NAME)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-        if _start_of(existing) is not None:
-            return False
+        if isinstance(existing, dict) and start_of(existing) is not None:
+            return repair_launcher(existing, cmd)  # pyright: ignore[reportUnknownArgumentType]
         base = dict(existing) if isinstance(existing, dict) else {}  # pyright: ignore[reportUnknownArgumentType]
         servers[SERVER_NAME] = {
             **base,
@@ -227,8 +229,8 @@ def global_hooks_change(
         hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
-        changed = False
         widened = _update_matchers(hooks)  # pyright: ignore[reportUnknownArgumentType]
+        changed = _repair_hooks(hooks, cmd)  # pyright: ignore[reportUnknownArgumentType]
         for event, entry in entries.items():
             current = hooks.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
             if current is None:
@@ -365,6 +367,22 @@ def _update_matchers(hooks: dict[str, Any]) -> bool:
     return changed
 
 
+def _repair_hooks(hooks: dict[str, Any], cmd: str) -> bool:
+    """Point the hooks of an Ingatan that was moved or uninstalled at `cmd`.
+
+    For the user's own file only: a project file may be shared, and a path that is missing
+    here can be right on somebody else's machine."""
+    changed = False
+    for entries in hooks.values():
+        for entry in entries if isinstance(entries, list) else []:  # pyright: ignore[reportUnknownVariableType]
+            handlers = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            for handler in handlers if isinstance(handlers, list) else []:  # pyright: ignore[reportUnknownVariableType]
+                if _runs_ingatan_hook(handler):
+                    is_line = not isinstance(handler.get("args"), list)  # pyright: ignore[reportUnknownMemberType]
+                    changed = repair_launcher(handler, cmd, is_line=is_line) or changed  # pyright: ignore[reportUnknownArgumentType]
+    return changed
+
+
 def has_old_matcher(hooks: dict[str, Any]) -> bool:
     """Whether `_update_matchers` would change something in this `hooks` object."""
     return _update_matchers(json.loads(json.dumps(hooks)))
@@ -449,8 +467,8 @@ def hooks_change(settings_path: Path) -> ConfigChange | None:
         hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             raise ConfigError(f"`hooks` in {settings_path} is not a JSON object. {_HOOKS_BY_HAND}")
-        changed = False
         widened = _update_matchers(hooks)  # pyright: ignore[reportUnknownArgumentType]
+        changed = False
         # An event the user-level file already runs would fire twice here (the brief injected
         # twice, episodes offered twice), so it is left out of the project file.
         covered = _user_level_events(settings_path)

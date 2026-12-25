@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ingatan.integrations._rescue import CLAIMED_GRACE_SECONDS, CLAIMED_SUFFIX
+from ingatan.integrations._shared import launcher_problem
 from ingatan.integrations.claude_code.install import (
     SETTINGS_FILE,
     _has_ingatan_hook,  # pyright: ignore[reportPrivateUsage]
@@ -49,6 +50,8 @@ class HookInstallState:
     needs_path: bool = False
     # An Ingatan hook still has the matcher of an earlier version.
     old_matcher: bool = False
+    # What is wrong with the program an Ingatan hook starts.
+    broken: str | None = None
 
     @property
     def all_installed(self) -> bool:
@@ -102,6 +105,7 @@ def _inspect_settings(path: Path) -> HookInstallState:
     missing: list[str] = []
     has_async_stop = False
     needs_path = False
+    broken: str | None = None
     for event in hook_entries():
         entries: Any = hooks_obj.get(event)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
         if _has_ingatan_hook(entries):
@@ -113,6 +117,10 @@ def _inspect_settings(path: Path) -> HookInstallState:
                 handlers: Any = entry.get("hooks") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
                 for handler in handlers if isinstance(handlers, list) else []:  # pyright: ignore[reportUnknownVariableType]
                     if _runs_ingatan_hook(handler) and not _uses_existing_abs_command(handler):
+                        broken = broken or launcher_problem(
+                            str(handler.get("command") or ""),  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
+                            is_line=not isinstance(handler.get("args"), list),  # pyright: ignore[reportUnknownMemberType]
+                        )
                         needs_path = True
                     if (
                         event == "Stop"
@@ -128,6 +136,7 @@ def _inspect_settings(path: Path) -> HookInstallState:
         has_async_stop=has_async_stop,
         needs_path=needs_path,
         old_matcher=has_old_matcher(hooks_obj),  # pyright: ignore[reportUnknownArgumentType]
+        broken=broken,
     )
 
 
@@ -251,6 +260,14 @@ def inspect_capture_health(
                     f"{state.path} does not show Ingatan's own tool calls to the hook, so the "
                     f"usage reminder cannot see them. Run `ingatan hooks install{flag}`."
                 )
+    for state, fix in (
+        (proj_state, "Correct or remove it, then run `ingatan hooks install`."),
+        (user_state, "Run `ingatan hooks install --user`."),
+    ):
+        if state.broken:
+            warnings.append(
+                f"An Ingatan hook in {state.path} {state.broken}, so nothing is captured. {fix}"
+            )
     installed = {*proj_state.installed_events, *user_state.installed_events}
     missing = [e for e in hook_entries() if e not in installed]
     if installed and missing:
@@ -364,6 +381,9 @@ def one_line_summary(health: CaptureHealth) -> tuple[str, str, list[str]]:
         parts.append("hooks installed")
     detail = ", ".join(parts)
     notes = list(health.warnings)
-    if has_async or (piling and health.last_episode_at is None):
+    broken = any(
+        state is not None and state.broken for state in (health.project_hooks, health.user_hooks)
+    )
+    if broken or has_async or (piling and health.last_episode_at is None):
         return "FAIL", detail, notes
     return "pass", detail, notes

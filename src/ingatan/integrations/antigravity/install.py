@@ -15,6 +15,7 @@ from ingatan.integrations._shared import (
     managed_env,
     merge_json_file,
     merge_managed_markdown,
+    repair_launcher,
     resolve_ingatan_command,
 )
 from ingatan.integrations.antigravity.templates import (
@@ -70,8 +71,8 @@ def _change_of(path: Path, entry: Mapping[str, Any]) -> ConfigChange | None:
         if not isinstance(servers, dict):
             raise ConfigError(f"`mcpServers` in {path} is not a JSON object. {BY_HAND}")
         existing = servers.get(SERVER_NAME)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-        if has_start(existing):
-            return False
+        if isinstance(existing, dict) and has_start(existing):
+            return repair_launcher(existing, resolve_ingatan_command())  # pyright: ignore[reportUnknownArgumentType]
         base = dict(existing) if isinstance(existing, dict) else {}  # pyright: ignore[reportUnknownArgumentType]
         servers[SERVER_NAME] = {**base, **entry}
         return True

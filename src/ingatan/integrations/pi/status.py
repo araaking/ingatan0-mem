@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from ingatan.integrations._shared import launcher_problem
+from ingatan.integrations.opencode.status import embedded_command
 from ingatan.integrations.pi.install import extension_path
 
 __all__ = ["PiStatus", "inspect_status"]
@@ -14,8 +16,15 @@ __all__ = ["PiStatus", "inspect_status"]
 class PiStatus:
     extension_installed: bool
     path: Path
+    warnings: tuple[str, ...] = ()
 
 
 def inspect_status(home_dir: Path | None = None) -> PiStatus:
     path = extension_path(home_dir)
-    return PiStatus(extension_installed=path.is_file(), path=path)
+    if not path.is_file():
+        return PiStatus(extension_installed=False, path=path)
+    problem = launcher_problem(embedded_command(path))
+    if problem is None:
+        return PiStatus(extension_installed=True, path=path)
+    warning = f"{path} {problem}. Run `ingatan setup --client pi`."
+    return PiStatus(extension_installed=False, path=path, warnings=(warning,))

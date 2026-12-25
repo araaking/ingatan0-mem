@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from ingatan.integrations._shared import ConfigChange
+from ingatan.integrations._shared import ConfigChange, launcher_problem
 from ingatan.integrations.antigravity.install import install_changes as antigravity_changes
 from ingatan.integrations.antigravity.status import inspect_status as inspect_antigravity
-from ingatan.integrations.claude_code.install import claude_json_path
+from ingatan.integrations.claude_code.install import MCP_FILE, claude_json_path, start_of
 from ingatan.integrations.claude_code.install import global_install_changes as claude_global_changes
 from ingatan.integrations.claude_code.status import inspect_capture_health
 from ingatan.integrations.codex.install import install_changes as codex_changes
@@ -78,35 +81,53 @@ def inspect_all_integrations(
     # 1. Claude Code
     cc_det = detected_map["claude-code"]
     cc_health = inspect_capture_health(scope, data_dir, user_home=user_home)
-    cc_mcp = False
+    cc_mcp = cc_mcp_project = cc_broken = False
     cc_warnings = list(cc_health.warnings)
     claude_json = claude_json_path(user_home, env)
     if claude_json.is_file():
-        import json
-
         try:
-            parsed = json.loads(claude_json.read_text(encoding="utf-8-sig"))
+            parsed: Any = json.loads(claude_json.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            cc_warnings.append(f"{claude_json} unreadable or invalid JSON: {exc}")
+        else:
             if not isinstance(parsed, dict):
                 cc_warnings.append(f"{claude_json} is not a JSON object")
             else:
-                servers = parsed.get("mcpServers")
-                cc_mcp = isinstance(servers, dict) and isinstance(servers.get("ingatan"), dict)
-        except (OSError, ValueError) as exc:
-            cc_warnings.append(f"{claude_json} unreadable or invalid JSON: {exc}")
+                servers: Any = parsed.get("mcpServers")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+                entry: Any = servers.get("ingatan") if isinstance(servers, dict) else None  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+                cc_mcp = start_of(entry) is not None
+                problem = launcher_problem(str(entry.get("command") or "")) if cc_mcp else None
+                if problem:
+                    cc_mcp, cc_broken = False, True
+                    cc_warnings.append(
+                        f"The Ingatan server in {claude_json} {problem}. Run "
+                        "`ingatan setup --client claude-code --scope global`."
+                    )
+    if not cc_mcp:
+        with contextlib.suppress(OSError, ValueError, LookupError, TypeError):
+            servers = json.loads((Path.cwd() / MCP_FILE).read_text(encoding="utf-8-sig"))
+            entry = servers["mcpServers"]["ingatan"]
+            cc_mcp_project = start_of(entry) is not None and not launcher_problem(
+                str(entry.get("command") or "")
+            )
     cc_hooks = bool(
         (cc_health.user_hooks and cc_health.user_hooks.installed_events)
         or (cc_health.project_hooks and cc_health.project_hooks.installed_events)
     )
+    hook_files = (cc_health.user_hooks, cc_health.project_hooks)
+    cc_broken = cc_broken or any(state is not None and state.broken for state in hook_files)
     cc_parts: list[str] = []
     if cc_mcp:
         cc_parts.append("MCP")
+    if cc_mcp_project:
+        cc_parts.append("MCP (this project)")
     if cc_hooks:
         cc_parts.append("hooks")
     statuses.append(
         HarnessStatus(
             name="claude-code",
             detected=cc_det.detected,
-            configured=cc_mcp or cc_hooks,
+            configured=(cc_mcp or cc_mcp_project or cc_hooks) and not cc_broken,
             detail=" + ".join(cc_parts) if cc_parts else "not configured",
             warnings=tuple(cc_warnings),
         )
@@ -156,7 +177,7 @@ def inspect_all_integrations(
 
     # 4. OpenCode
     oc_det = detected_map["opencode"]
-    oc = inspect_opencode(user_home)
+    oc = inspect_opencode(user_home, env=env)
     oc_parts: list[str] = []
     if oc.mcp_configured:
         oc_parts.append("MCP")
@@ -181,6 +202,7 @@ def inspect_all_integrations(
             detected=pi_det.detected,
             configured=pi_st.extension_installed,
             detail="extension" if pi_st.extension_installed else "not configured",
+            warnings=pi_st.warnings,
         )
     )
 

@@ -7,6 +7,7 @@ import json
 import os
 import random
 import stat
+import sys
 import threading
 import time
 from pathlib import Path
@@ -15,9 +16,15 @@ from typing import Any
 import pytest
 
 from ingatan.errors import ConfigError
-from ingatan.integrations import _shared
+from ingatan.integrations import _shared, status
 from ingatan.integrations._jsonedit import edit_json
 from ingatan.integrations.claude_code import install
+from ingatan.integrations.codex import install as codex_install
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover
+    import tomli as tomllib
 
 # Everything a rewrite from parsed data would change: escapes, a lone surrogate (Claude Code
 # keeps prompts cut in the middle of an emoji), number spellings, a repeated key, short lists.
@@ -227,3 +234,141 @@ def test_the_older_state_file_is_used_where_it_still_exists(tmp_path: Path) -> N
     assert install.claude_json_path(tmp_path, {}) == tmp_path / ".claude.json"
     older.write_text("{}", encoding="utf-8")
     assert install.claude_json_path(tmp_path, {}) == older
+
+
+# ---- TOML (Codex)
+
+
+def _codex(home: Path, text: str) -> str:
+    path = home / ".codex" / "config.toml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+    change = codex_install.config_toml_change(home, env={})
+    assert change is not None
+    _shared.write_change(change)
+    assert codex_install.config_toml_change(home, env={}) is None
+    return path.read_bytes().decode("utf-8")
+
+
+def _new_tables(text: str) -> dict[str, Any]:
+    parsed = tomllib.loads(text.lstrip("\ufeff"))
+    assert parsed["mcp_servers"]["ingatan"]["args"] == ["serve"]
+    return parsed
+
+
+def test_toml_text_that_quotes_a_table_is_not_a_table(tmp_path: Path) -> None:
+    """`developer_instructions` may hold an example; the example is not the setting."""
+    text = 'developer_instructions = """\nExample:\n[features]\nweb = true\n"""\nmodel = "m"\n'
+    after = _codex(tmp_path, text)
+    assert after.startswith(text)
+    parsed = _new_tables(after)
+    assert parsed["features"] == {"hooks": True}
+    assert parsed["developer_instructions"] == "Example:\n[features]\nweb = true\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '# mine\nmodel = "m" # keep\n[a]\nx = 1\n[b]\ny = 2\n\n\n[c]\nz = [\n  [1, 2]\n]\n',
+        '[tui]\r\nnote = "a\u2028b\u0085c"\r\n',
+        '\ufeffmodel = "m"',
+        "[a]\nx = 1\n\n\n",
+    ],
+)
+def test_toml_lines_that_are_not_ours_keep_their_bytes(tmp_path: Path, text: str) -> None:
+    after = _codex(tmp_path, text)
+    assert after.startswith(text)
+    assert _new_tables(after)["features"] == {"hooks": True}
+    assert after.replace("\r\n", "").count("\n") in (0, after.count("\n"))
+
+
+def test_toml_new_key_goes_below_the_last_key_of_its_table(tmp_path: Path) -> None:
+    rest = "\n# My servers.\n[mcp_servers.lain]\nurl = 'u'\n"
+    after = _codex(tmp_path, "[features]\nweb = true\n" + rest)
+    assert after.startswith("[features]\nweb = true\nhooks = true\n" + rest)
+
+
+@pytest.mark.parametrize("spelled", ["features.hooks = true\n", "features = { hooks = true }\n"])
+def test_toml_hooks_that_are_on_are_not_written_again(tmp_path: Path, spelled: str) -> None:
+    assert _codex(tmp_path, spelled).startswith(spelled + "\n[mcp_servers.ingatan]\n")
+
+
+def test_toml_features_that_take_no_table_do_not_block_the_server(tmp_path: Path) -> None:
+    after = _codex(tmp_path, "features = { web = true }\n")
+    assert _new_tables(after)["features"] == {"web": True}
+
+
+def test_toml_tool_approvals_of_an_incomplete_entry_stay(tmp_path: Path) -> None:
+    text = (
+        '[mcp_servers.ingatan]\nstartup_timeout_sec = 9\n\n[mcp_servers.ingatan.env]\nA = "b"\n\n'
+        '[mcp_servers.ingatan.tools.remember]\napproval_mode = "approve"\n'
+    )
+    entry = _new_tables(_codex(tmp_path, text))["mcp_servers"]["ingatan"]
+    assert entry["tools"] == {"remember": {"approval_mode": "approve"}}
+    assert entry["env"] == {"INGATAN_AGENT": "codex"}
+
+
+# ---- An Ingatan that was moved or installed again elsewhere
+
+
+def _install_all(home: Path) -> None:
+    for harness in ("claude-code", "antigravity", "codex", "opencode"):
+        for change in status.collect_global_changes(harness, home_dir=home, env={}):
+            _shared.write_change(change)
+
+
+def _not_ready(home: Path) -> dict[str, str]:
+    found = status.inspect_all_integrations(home_dir=home, env={})
+    names = ("claude-code", "antigravity", "codex", "opencode")
+    return {s.name: " ".join(s.warnings) for s in found if s.name in names and not s.configured}
+
+
+def test_a_program_that_is_gone_is_reported_and_repaired_everywhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    old, new = tmp_path / "lama dan 'baru'" / "ingatan", tmp_path / "bin" / "ingatan"
+    for program in (old, new):
+        program.parent.mkdir()
+        program.write_text("", encoding="utf-8")
+        program.chmod(0o755)
+    monkeypatch.setattr("sys.argv", [str(old)])
+    _install_all(home)
+    assert _not_ready(home) == {}
+    settings = home / ".claude" / "settings.json"
+    before = json.loads(settings.read_text(encoding="utf-8"))
+
+    old.unlink()
+    broken = _not_ready(home)
+    assert set(broken) == {"claude-code", "antigravity", "codex", "opencode"}
+    assert all("does not exist" in text for text in broken.values())
+    assert "integrations: configured: none" in status.one_line_integrations_summary(
+        status.inspect_all_integrations(home_dir=home, env={})
+    )
+
+    monkeypatch.setattr("sys.argv", [str(new)])
+    _install_all(home)
+    assert _not_ready(home) == {}
+    everything = [p for p in home.rglob("*") if p.is_file()]
+    assert not [p for p in everything if "lama dan" in p.read_text(encoding="utf-8")]
+    after = json.loads(settings.read_text(encoding="utf-8"))
+    for event, entries in before["hooks"].items():
+        entries[0]["hooks"][0]["command"] = str(new)
+        assert after["hooks"][event] == entries  # nothing added twice, nothing else changed
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/gone/ingatan hook stop 2>/dev/null",
+        "'/gone/a b/ingatan' hook stop 2>/dev/null",
+        '"/gone/a \\"b/ingatan" hook stop 2>/dev/null',
+    ],
+)
+def test_the_rest_of_a_shell_line_stays(line: str) -> None:
+    entry: dict[str, Any] = {"command": line, "timeout": 5}
+    assert _shared.repair_launcher(entry, "/new dir/ingatan", is_line=True) == (os.name != "nt")
+    if os.name != "nt":
+        assert entry == {"command": "'/new dir/ingatan' hook stop 2>/dev/null", "timeout": 5}
+    other: dict[str, Any] = {"command": "/gone/uvx", "args": ["ingatan", "serve"]}
+    assert not _shared.repair_launcher(other, "/new/ingatan")
