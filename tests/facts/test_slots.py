@@ -8,10 +8,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from ingatan import audit, facts, search
+from ingatan import audit, facts, proposals, search
 from ingatan.cli.commands import app as cli_app
 from ingatan.errors import ValidationError
 from ingatan.facts.export import export_facts
+from ingatan.facts.review import open_pairs
 from ingatan.scope import Context, Scope, open_context
 
 
@@ -121,3 +122,19 @@ def test_slot_export_import_and_cli_slots_command(ingatan_home: Path, tmp_path: 
         hits = search.recall(ctx2, "tarif paket A", limit=5).facts
         assert len(hits) == 2
         assert all(h.slot == "harga:paket-a" for h in hits)
+
+
+def test_two_proposals_for_one_slot_open_a_conflict_when_both_are_approved(
+    approval_ctx: Context,
+) -> None:
+    ctx = approval_ctx
+    ids: list[str] = []
+    for text in ("Ongkos antar barang dalam kota 15 ribu", "Pengiriman gratis mulai bulan ini"):
+        queued = facts.remember(ctx, text, tier="business", slot="tarif:kirim")
+        assert queued.proposal_id is not None
+        ids.append(queued.proposal_id)
+    first, second = (proposals.approve(ctx, proposal_id) for proposal_id in ids)
+
+    (pair,) = open_pairs(ctx)
+
+    assert {pair.fact_a, pair.fact_b} == {first, second}
