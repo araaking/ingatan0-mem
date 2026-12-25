@@ -25,6 +25,7 @@ __all__ = [
     "extract_identifier_phrases",
     "extract_quoted_phrases",
     "extract_resource_ids",
+    "query_stopwords",
     "split_camel_case",
 ]
 
@@ -435,6 +436,16 @@ STOPWORDS: frozenset[str] = frozenset(
         "your",
     }
 )
+
+# `won` is in the list for what the word index makes of `won't`. On its own it is a verb.
+_WON_VERB = re.compile(r"\bwon\b(?!['\u2019]t\b)", re.IGNORECASE)
+_STOPWORDS_BUT_WON = STOPWORDS - {"won"}
+
+
+def query_stopwords(query: str) -> frozenset[str]:
+    """`STOPWORDS` for one question: "who won the cup" asks about winning, "it won't start" not."""
+    return _STOPWORDS_BUT_WON if _WON_VERB.search(query) else STOPWORDS
+
 
 # High-frequency agent/tooling/document boilerplate words that cause false-positive conflicts
 # when two unrelated facts mention them (e.g. "Disimpan oleh asisten", "Google Sheet", "MCP").

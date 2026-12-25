@@ -132,6 +132,7 @@ from ingatan.search.stopwords import (
     extract_identifier_parts,
     extract_identifier_phrases,
     extract_quoted_phrases,
+    query_stopwords,
 )
 from ingatan.search.vocab import fact_term_dfs
 
@@ -683,11 +684,12 @@ def recall(
     follow_superseded = resolved_as_of is None and not include_closed and between_window is None
     superseded_in_play = follow_superseded and _has_superseded(ctx)
 
-    has_multi_content = any(len(t) > 1 and t.casefold() not in STOPWORDS for t in raw_tokens)
+    function_words = query_stopwords(search_query or "")
+    has_multi_content = any(len(t) > 1 and t.casefold() not in function_words for t in raw_tokens)
     non_stop_tokens = [
         t
         for t in raw_tokens
-        if t.casefold() not in STOPWORDS and (not has_multi_content or t.casefold() != "a")
+        if t.casefold() not in function_words and (not has_multi_content or t.casefold() != "a")
     ]
     if len(non_stop_tokens) > MAX_QUERY_TOKENS:
         tokens = select_selective_query_tokens(ctx, non_stop_tokens, max_tokens=MAX_QUERY_TOKENS)
