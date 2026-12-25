@@ -23,8 +23,8 @@ from typing import Any
 
 from ingatan import episodes, timeutil
 from ingatan.errors import IngatanError, ValidationError
-from ingatan.integrations._cut import redacted_start
 from ingatan.integrations._hooks import _extract_generic_text  # pyright: ignore[reportPrivateUsage]
+from ingatan.redact.cut import redacted_start
 from ingatan.redact.tags import strip_blocks
 from ingatan.scope import (
     Context,

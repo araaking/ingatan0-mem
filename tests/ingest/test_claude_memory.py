@@ -89,3 +89,13 @@ def test_ingest_claude_memory_happy_path_idempotent_size_cap_and_missing_folder(
     other_proj.mkdir()
     with pytest.raises(NotFoundError, match="No Claude Code memory folder found"):
         ingest_claude_memory(ctx, cwd=other_proj, claude_home=claude_home)
+
+
+def test_a_moved_claude_folder_is_followed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = tmp_path / "proyekku"
+    project.mkdir()
+    moved = tmp_path / "claude-lain"
+    memory = moved / "projects" / encode_project_dir(project) / "memory"
+    memory.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(moved))
+    assert locate_claude_memory_dir(project) == memory

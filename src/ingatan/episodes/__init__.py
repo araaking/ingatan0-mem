@@ -15,6 +15,7 @@ from ingatan import audit, timeutil
 from ingatan.db import scrub, transaction
 from ingatan.errors import NotFoundError, ValidationError
 from ingatan.redact import is_poisoning, redact
+from ingatan.redact.cut import redacted_start
 from ingatan.redact.tags import strip_blocks
 from ingatan.scope import Context, Scope, data_home, open_context, resolve_scope
 
@@ -25,7 +26,6 @@ __all__ = [
     "MAX_PENDING_EPISODES",
     "MAX_PENDING_RECEIPTS",
     "POISON_SIGNAL",
-    "REDACT_MARGIN",
     "RETENTION_DAYS",
     "SESSION_MAX",
     "TRUNCATE_AT",
@@ -51,9 +51,6 @@ __all__ = [
 ]
 
 TRUNCATE_AT = 2000  # characters per message (OQ-13)
-# Redaction reads this much past the cut, so a secret that straddles it is still recognised,
-# and never more: a hook can hand over a turn of any size.
-REDACT_MARGIN = 512
 # A session id is a short name; a longer value is cut like a message.
 SESSION_MAX = 200
 RETENTION_DAYS = 30
@@ -177,7 +174,7 @@ def _clean(text: str, limit: int = TRUNCATE_AT) -> str:
     # a cut or control char in the middle of a key would hide it from the patterns.
     stripped, _ = strip_blocks(text)
     cleaned = _strip_controls(stripped)
-    return redact(cleaned[: limit + REDACT_MARGIN])[:limit]
+    return redacted_start(cleaned, limit)
 
 
 def record(
@@ -213,8 +210,8 @@ def record(
             (
                 ctx.scope.agent,
                 None if session is None else _clean(session, SESSION_MAX),
-                redact(clean_user[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
-                redact(clean_assistant[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
+                redacted_start(clean_user, TRUNCATE_AT),
+                redacted_start(clean_assistant, TRUNCATE_AT),
                 created_at or timeutil.iso(timeutil.now()),
                 signal,
             ),
@@ -343,8 +340,8 @@ def capture_receipt(
             if (is_poisoning(cmd_clean) is not None or is_poisoning(err_clean) is not None)
             else None
         )
-        cmd = redact(cmd_clean[: 500 + REDACT_MARGIN])[:500]
-        err = redact(err_clean[: 160 + REDACT_MARGIN])[:160]
+        cmd = redacted_start(cmd_clean, 500)
+        err = redacted_start(err_clean, 160)
         receipt = json.dumps({"command": cmd, "exit_code": exit_code, "error": err})
         role = "tool" if exit_code == 0 else "tool_error"
         user_text = f"{cmd} (exit {exit_code})"
@@ -358,8 +355,8 @@ def capture_receipt(
                 (
                     ctx.scope.agent,
                     None if session is None else _clean(session, SESSION_MAX),
-                    redact(user_text[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
-                    redact(assistant_text[: TRUNCATE_AT + REDACT_MARGIN])[:TRUNCATE_AT],
+                    redacted_start(user_text, TRUNCATE_AT),
+                    redacted_start(assistant_text, TRUNCATE_AT),
                     timeutil.iso(timeutil.now()),
                     signal,
                     role,

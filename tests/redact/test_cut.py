@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from ingatan.integrations._cut import redacted_end, redacted_start
+from ingatan.redact.cut import redacted_end, redacted_start
 
 _RNG = random.Random(4)
 _BODY = base64.b64encode(bytes(_RNG.randrange(256) for _ in range(2400))).decode()

@@ -11,8 +11,8 @@ from typing import Any
 import pytest
 
 from ingatan import episodes, facts
-from ingatan.integrations import _cut
 from ingatan.integrations.claude_code import hooks
+from ingatan.redact import cut as _cut
 from ingatan.scope import Context, remember_project_choice
 
 KEY = "sk-Ab12Cd34Ef56Gh78Ij90Kl12Mn34"

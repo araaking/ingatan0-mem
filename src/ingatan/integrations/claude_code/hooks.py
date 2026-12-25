@@ -55,7 +55,6 @@ from ingatan.db import health
 from ingatan.episodes.directives import detect_directive
 from ingatan.errors import ConfigError, SchemaError
 from ingatan.integrations import _reminder, _rescue
-from ingatan.integrations._cut import redacted_end, redacted_start
 from ingatan.integrations._deadline import hook_deadline, resolve_deadline_ms
 from ingatan.integrations._hooks import (
     HOOK_HARNESSES,
@@ -72,6 +71,7 @@ from ingatan.integrations._shared import (
     append_capped_log,
 )
 from ingatan.redact import redact
+from ingatan.redact.cut import redacted_end, redacted_start
 from ingatan.redact.tags import neutralize_context_tags, strip_blocks, wrap_context
 from ingatan.scope import (
     EmbeddingConfig,

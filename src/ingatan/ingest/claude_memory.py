@@ -10,6 +10,7 @@ protection, redaction, idempotent file hashing, and YAML frontmatter heading ext
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -37,11 +38,19 @@ def encode_project_dir(cwd: Path) -> str:
     return _ENCODE_RE.sub("-", str(cwd.resolve()))
 
 
+def _claude_home(given: Path | None) -> Path:
+    """Claude Code's own folder: `~/.claude`, or the one `CLAUDE_CONFIG_DIR` names."""
+    if given is not None:
+        return given
+    moved = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    return Path(moved).expanduser() if moved else Path.home() / ".claude"
+
+
 def locate_claude_memory_dir(
     cwd: Path | None = None, *, claude_home: Path | None = None
 ) -> Path | None:
     """Return Claude Code's project `memory` folder for `cwd`, or None if it does not exist."""
-    base = (claude_home if claude_home is not None else Path.home() / ".claude") / "projects"
+    base = _claude_home(claude_home) / "projects"
     if not base.is_dir():
         return None
     target_cwd = (cwd if cwd is not None else Path.cwd()).resolve()
@@ -108,9 +117,7 @@ def ingest_claude_memory(
         target_cwd = (cwd if cwd is not None else Path.cwd()).resolve()
         located = locate_claude_memory_dir(target_cwd, claude_home=claude_home)
         if located is None:
-            base = (
-                claude_home if claude_home is not None else Path.home() / ".claude"
-            ) / "projects"
+            base = _claude_home(claude_home) / "projects"
             expected = base / encode_project_dir(target_cwd) / "memory"
             raise NotFoundError(
                 f"No Claude Code memory folder found for this project (looked in {expected})."

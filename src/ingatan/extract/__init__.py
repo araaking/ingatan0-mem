@@ -42,6 +42,7 @@ from ingatan.db._dates import anchor_relative_dates
 from ingatan.errors import IngatanError
 from ingatan.extract import admission, llm, prompt
 from ingatan.redact import redact
+from ingatan.redact.cut import redacted_start
 from ingatan.scope import Context, EmbeddingConfig, LlmConfig
 from ingatan.search import is_valid_sql
 from ingatan.search.stopwords import STOPWORDS
@@ -68,9 +69,6 @@ MAX_READ_FAILURES = 3
 # The most of one document section sent to the model. A section can be megabytes (a document
 # with no sub-headings), and it is sent once per attempt, up to MAX_READ_FAILURES times.
 MAX_NOTE_CHARS = 6000
-# Redaction reads this much more than is kept, so a secret that straddles the cut is still
-# long enough to be recognised and is not sent half-removed.
-_REDACT_MARGIN = 512
 # Calls in a row without an answer before a pass gives up on the endpoint.
 MAX_UNREACHABLE = 3
 _RELATIONS = ("related_to", "part_of")
@@ -376,7 +374,7 @@ def _note_readings(ctx: Context, limit: int, max_failures: int | None) -> list[_
 
         heading, full_text = str(row["heading"]), str(row["text"])
         redacted_heading = redact(heading)
-        shown_body = redact(full_text[: MAX_NOTE_CHARS + _REDACT_MARGIN])[:MAX_NOTE_CHARS]
+        shown_body = redacted_start(full_text, MAX_NOTE_CHARS)
         shown = shown_body
         if len(full_text) > MAX_NOTE_CHARS:
             shown += (

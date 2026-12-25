@@ -248,10 +248,20 @@ def test_a_pending_episode_is_kept_until_the_retention_from_its_capture(
     assert episodes.purge(ctx) == 1
 
 
+def test_a_long_token_across_the_cut_leaves_nothing_behind(ctx: Context) -> None:
+    body = "".join(f"{n:x}Zq7" for n in range(1000))
+    token = f"eyJhbGciOiJSUzI1NiJ9.eyJzdWIi{body[:2500]}.{body[2500:3000]}"
+    text = "kata " * 390 + token  # the token starts at 1950 and the cut is at 2000
+    episodes.record(ctx, text, text, session="s1")
+    episodes.capture_receipt(ctx, command="pytest " + "x " * 230 + token, exit_code=1, error=token)
+    for row in rows(ctx):
+        assert "eyJhbG" not in "".join(str(value) for value in tuple(row))
+
+
 def test_redaction_reads_only_what_can_be_kept(
     ctx: Context, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import ingatan.episodes as module
+    from ingatan.redact import cut as module
 
     seen: list[int] = []
     real = module.redact
@@ -263,7 +273,8 @@ def test_redaction_reads_only_what_can_be_kept(
     monkeypatch.setattr(module, "redact", counting)
     huge = "kata " * 400_000  # 2 MB from a hook
     episodes.record(ctx, huge, huge, session="s" * 100_000)
-    assert seen and max(seen) <= episodes.TRUNCATE_AT + episodes.REDACT_MARGIN
+    # Past the cut it reads on to the end of a token, but not without a limit.
+    assert seen and max(seen) <= episodes.TRUNCATE_AT + module._MARGIN + module._MAX_TOKEN
     [row] = rows(ctx)
     assert len(row["user_text"]) == episodes.TRUNCATE_AT
     assert len(row["session"]) == episodes.SESSION_MAX
