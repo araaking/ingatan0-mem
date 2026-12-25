@@ -654,14 +654,7 @@ def connect(
     """
     check_capabilities()
     target = Path(path)
-    if track:
-        health.check_not_lost(target)
     if read_only:
-        if not target.is_file():
-            raise ConfigError(
-                f"Database {target.name} does not exist yet. Run any `ingatan` command once "
-                "before starting in read-only mode."
-            )
         conn = _open(target, track=track)
         try:
             conn.row_factory = sqlite3.Row
@@ -743,8 +736,16 @@ def _watch_wal(conn: sqlite3.Connection) -> None:
 def _open(target: Path, *, track: bool, create: bool = False) -> sqlite3.Connection:
     release = lock.hold_shared(target.parent) if track and target.parent.is_dir() else None
     try:
+        if track:
+            # Under the lock: `restore` and `repair` take the file away for a moment.
+            health.check_not_lost(target)
         if create:
             _ensure_private_file(target)
+        elif not target.is_file():
+            raise ConfigError(
+                f"Database {target.name} does not exist yet. Run any `ingatan` command once "
+                "before starting in read-only mode."
+            )
         # Before the open: a file put in place in between is then noticed, not taken for ours.
         found = _file_id(str(target)) if track else None
         _refuse_lost_wal(found)

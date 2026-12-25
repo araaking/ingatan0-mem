@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from ingatan import db, facts
-from ingatan.db import backup
+from ingatan.db import backup, health
 from ingatan.scope import Scope, db_path, open_context
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX advisory locks")
@@ -93,3 +93,34 @@ def test_a_new_database_behind_a_symlink_is_still_private(tmp_path: Path, linked
     finally:
         os.umask(before)
     assert (real / "tokoku.db").stat().st_mode & 0o777 == 0o600
+
+
+RESTORING = """
+import sys, time
+from pathlib import Path
+from ingatan.db import lock
+home = Path(sys.argv[1])
+path = home / "tokoku.db"
+with lock.exclusive(home, [path]):
+    path.rename(home / "tokoku.tmp")
+    print("away", flush=True)
+    time.sleep(1.0)
+    (home / "tokoku.tmp").rename(path)
+"""
+
+
+def test_a_file_that_is_away_during_a_restore_is_not_reported_as_lost(tmp_path: Path) -> None:
+    scope = Scope(business="tokoku", agent="server", home=tmp_path)
+    with open_context(scope) as ctx:
+        facts.remember(ctx, "jam buka toko 08.00", kind="stable")
+    restore = subprocess.Popen(
+        [sys.executable, "-c", RESTORING, str(tmp_path)], stdout=subprocess.PIPE, text=True
+    )
+    assert restore.stdout is not None and restore.stdout.readline() == "away\n"
+
+    with open_context(scope) as ctx:  # waits for the restore instead of judging half of it
+        assert ctx.business.execute("SELECT count(*) FROM facts").fetchone()[0] == 1
+
+    assert restore.wait(timeout=30) == 0
+    restore.stdout.close()
+    assert health.read(tmp_path) == {}
