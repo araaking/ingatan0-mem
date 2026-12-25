@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import math
@@ -152,6 +153,14 @@ def ingest(
         bool,
         typer.Option("--force", help="Read every file again, even one that has not changed."),
     ] = False,
+    prune: Annotated[
+        bool,
+        typer.Option(
+            "--prune",
+            help="Forget the notes of files under the given folders that no longer exist. "
+            "This cannot be undone.",
+        ),
+    ] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
@@ -160,6 +169,8 @@ def ingest(
     Links to files outside a folder are not followed. One run writes at most 1,000
     changed files per path given; run it again to go on with the rest. Pass
     `--claude-memory` to import Claude Code's project memory files (64 KiB cap per file).
+
+    The notes of a file that was deleted or renamed stay until you pass `--prune`.
     """
     from ingatan.ingest.connectors import KNOWN_CONNECTORS, ingest_connector
 
@@ -184,10 +195,16 @@ def ingest(
     from ingatan import ingest as ingest_store
 
     skipped: list[ingest_store.Skipped] = []
+    gone: list[str] = []
+    pruned = 0
     with open_ctx(business=business, agent=agent) as ctx:
+        folders = list(dict.fromkeys(target_paths))
         if claude_memory:
-            from ingatan.ingest.claude_memory import ingest_claude_memory
+            from ingatan.ingest.claude_memory import ingest_claude_memory, locate_claude_memory_dir
 
+            memory_folder = locate_claude_memory_dir()
+            if memory_folder is not None:
+                folders.append(memory_folder)
             report = ingest_claude_memory(ctx, force=force)
             files += report.files
             created += report.created
@@ -204,9 +221,28 @@ def ingest(
             replaced += report.replaced
             not_read += report.not_read
             skipped.extend(report.skipped)
+        for folder in folders:
+            if prune:
+                paths_gone, count = ingest_store.prune_missing(ctx, folder)
+                pruned += count
+            else:
+                paths_gone = ingest_store.find_missing(ctx, folder)
+            gone.extend(path for path in paths_gone if path not in gone)
     typer.echo(f"Files: {files}  created: {created}  replaced: {replaced}  skipped: {len(skipped)}")
     for item in skipped:
         typer.echo(f"  skipped: {one_line(str(item))}")
+    if gone:
+        names = ", ".join(one_line(path) for path in gone[:5])
+        if len(gone) > 5:
+            names += f" and {len(gone) - 5} more"
+        if prune:
+            typer.echo(f"Forgot {pruned} note(s) of {len(gone)} file(s) that are gone: {names}")
+        else:
+            typer.echo(
+                f"ingatan: {len(gone)} ingested file(s) no longer exist, and recall still finds "
+                f"their text: {names}. Pass --prune to forget them.",
+                err=True,
+            )
     if not_read:
         typer.echo(
             f"ingatan: {not_read} file(s) were not read: one run writes at most "
@@ -216,7 +252,28 @@ def ingest(
         )
 
 
+def _split_aliases(
+    records: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    """Take the alias records of `export --aliases` out of the fact records."""
+    from ingatan.search.aliases import clean_pair
+
+    rest: list[dict[str, Any]] = []
+    pairs: list[tuple[str, str]] = []
+    for idx, rec in enumerate(records, start=1):
+        if rec.get("type") != "alias" or "text" in rec:
+            rest.append(rec)
+            continue
+        term, canonical = rec.get("term"), rec.get("canonical")
+        if not isinstance(term, str) or not isinstance(canonical, str):
+            raise ValidationError(f"Record #{idx}: an alias needs `term` and `canonical` as text.")
+        pairs.append(clean_pair(term, canonical))
+    return rest, pairs
+
+
 def _load_import_records(path: Path) -> list[dict[str, Any]]:
+    from ingatan.facts.foreign import records_of_object
+
     try:
         raw = path.read_text(encoding="utf-8-sig").strip()
     except (OSError, UnicodeDecodeError) as exc:
@@ -236,6 +293,13 @@ def _load_import_records(path: Path) -> list[dict[str, Any]]:
                 raise ValidationError(f"{path} item #{idx} must be a JSON object.")
             out.append(item)  # pyright: ignore[reportUnknownArgumentType]
         return out
+    if raw.startswith("{"):
+        # One object over several lines, or one line that wraps all records.
+        with contextlib.suppress(ValueError):
+            whole = json.loads(raw)
+            wrapped = records_of_object(whole) if isinstance(whole, dict) else None
+            if wrapped is not None:
+                return [rec if isinstance(rec, dict) else {} for rec in wrapped]
     records: list[dict[str, Any]] = []
     for line_no, line in enumerate(raw.splitlines(), start=1):
         stripped = line.strip()
@@ -768,6 +832,14 @@ def export(
     format: Annotated[
         str, typer.Option("--format", help="Output format: jsonl (default) or json.")
     ] = "jsonl",
+    aliases: Annotated[
+        bool,
+        typer.Option(
+            "--aliases",
+            help="Add the glossary aliases, one record each. Ingatan before 0.6 cannot import "
+            "a file that has them.",
+        ),
+    ] = False,
     business: BusinessOption = None,
     agent: AgentOption = None,
 ) -> None:
@@ -803,6 +875,12 @@ def export(
             include_retracted=include_retracted,
             include_closed=include_closed,
         )
+        pairs = search.list_aliases(ctx)
+    fact_count = len(records)
+    done = f"{fact_count} fact(s)"
+    if aliases and pairs:
+        records.extend({"type": "alias", "term": t, "canonical": c} for t, c in pairs)
+        done += f" and {len(pairs)} alias(es)"
     if format == "json":
         text = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
     else:
@@ -818,7 +896,8 @@ def export(
         else:
             sys.stdout.write(text)
             sys.stdout.flush()
-        typer.echo(f"{len(records)} fact(s) exported.", err=True)
+        typer.echo(f"{done} exported.", err=True)
+        _note_left_out_aliases(pairs, aliases)
         return
     try:
         # Only the user may read it: a snapshot holds the text of every exported fact.
@@ -833,7 +912,16 @@ def export(
         raise ValidationError(f"{path} already exists. Pass --force to replace it.") from exc
     except OSError as exc:
         raise ValidationError(f"Cannot write {path}: {exc}") from exc
-    typer.echo(f"{len(records)} fact(s) exported to {path}.")
+    typer.echo(f"{done} exported to {path}.")
+    _note_left_out_aliases(pairs, aliases)
+
+
+def _note_left_out_aliases(pairs: list[tuple[str, str]], included: bool) -> None:
+    if pairs and not included:
+        typer.echo(
+            f"ingatan: {len(pairs)} alias(es) are not in the file. Pass --aliases to add them.",
+            err=True,
+        )
 
 
 @app.command("import")
@@ -872,18 +960,28 @@ def import_facts(
     Every record is checked before anything is written. A record that is already in the
     store (the same text, entities and date, or the same pending proposal) is not written
     again, so a run that stopped part way can simply be repeated.
+
+    Also reads the files of two other tools: the JSONL (or the graph as one object) of the
+    MCP knowledge-graph memory server, and the list of memories of mem0.
     """
     if not path.is_file():
         raise NotFoundError(f"No such file: {path}")
-    records = _load_import_records(path)
-    if not records:
+    records, alias_pairs = _split_aliases(_load_import_records(path))
+    if not records and not alias_pairs:
         typer.echo("No records to import.")
         return
-    from ingatan import facts
+    from ingatan import facts, search
     from ingatan.cli.conflicts import scan_conflicts
     from ingatan.facts._util import is_closed
+    from ingatan.facts.foreign import adapt_records
     from ingatan.scope import find_fact
 
+    records, foreign = adapt_records(records)
+    if foreign:
+        typer.echo(
+            f"{foreign} record(s) come from another memory tool: read as {len(records)} fact(s).",
+            err=True,
+        )
     with open_ctx(business=business, agent=agent) as ctx:
         prepared = _validate_import_records(ctx, records, default_tier)
         if dry_run:
@@ -912,6 +1010,8 @@ def import_facts(
                     f", {outcomes.count('withdrawn')} retracted before (would be refused, "
                     "see `ingatan history`)"
                 )
+            if alias_pairs:
+                summary += f", {len(alias_pairs)} alias(es)"
             typer.echo(summary + ".")
             return
 
@@ -1071,6 +1171,10 @@ def import_facts(
                 facts.link_facts(ctx, src_fact_id, dst, relation=relation)
         total = imported + refreshed + proposed + restored
         typer.echo(f"Imported {total} fact(s) into {ctx.scope.business}.{details()}")
+        for term, canonical in alias_pairs:
+            search.add_alias(ctx, term, canonical)
+        if alias_pairs:
+            typer.echo(f"Aliases in the file: {len(alias_pairs)}, all in place.")
         if scan:
             res_scan = scan_conflicts(ctx)
             typer.echo(

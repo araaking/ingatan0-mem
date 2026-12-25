@@ -37,10 +37,12 @@ __all__ = [
     "IngestReport",
     "Note",
     "Skipped",
+    "find_missing",
     "find_note",
     "forget_note",
     "ingest_path",
     "parse_note_id",
+    "prune_missing",
     "resolve_note_links",
 ]
 
@@ -602,29 +604,81 @@ def forget_note(ctx: Context, note_id: int) -> Note:
     if note is None:
         raise NotFoundError(f"No note n_{note_id}.")
     with transaction(ctx.business):
-        audit.scrub(ctx.business, f"n_{note_id}")
-        with contextlib.suppress(sqlite3.OperationalError):
-            ctx.business.execute(
-                "UPDATE note_links SET target_id = NULL WHERE target_id = ?", (note_id,)
-            )
-        DELETE_FENCE.mark_deleted(conn_fence_key(ctx.business), f"note:{note_id}")
-        ctx.business.execute("DELETE FROM note_embeddings WHERE note_id = ?", (note_id,))
-        ctx.business.execute("DELETE FROM notes WHERE id = ?", (note_id,))
-        audit.write(
-            ctx.business,
-            agent=ctx.scope.agent,
-            op="forget",
-            fact_id=f"n_{note_id}",
-            tier="business",
-            owner=ctx.scope.agent,
-            before=None,
-            after=None,
-        )
-    _purge(ctx.business)
+        _delete_note(ctx, note_id)
+    _purge(ctx.business, "The note")
     return note
 
 
-def _purge(conn: sqlite3.Connection) -> None:
+def _delete_note(ctx: Context, note_id: int) -> None:
+    """Remove one note and the copies of its text, inside the caller's transaction."""
+    audit.scrub(ctx.business, f"n_{note_id}")
+    with contextlib.suppress(sqlite3.OperationalError):
+        ctx.business.execute(
+            "UPDATE note_links SET target_id = NULL WHERE target_id = ?", (note_id,)
+        )
+    DELETE_FENCE.mark_deleted(conn_fence_key(ctx.business), f"note:{note_id}")
+    ctx.business.execute("DELETE FROM note_embeddings WHERE note_id = ?", (note_id,))
+    ctx.business.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+    audit.write(
+        ctx.business,
+        agent=ctx.scope.agent,
+        op="forget",
+        fact_id=f"n_{note_id}",
+        tier="business",
+        owner=ctx.scope.agent,
+        before=None,
+        after=None,
+    )
+
+
+def _is_gone(path: str) -> bool:
+    """Whether the system says that nothing is at `path`. A folder that cannot be read, or any
+    other error, is not an answer: the file may well be there."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def find_missing(ctx: Context, folder: str | Path) -> list[str]:
+    """The ingested files under `folder` that are no longer there, sorted.
+
+    Their notes still answer searches: after a rename the old text stands beside the new one.
+    Every stored path is looked up by itself, so an incomplete listing of the folder cannot
+    make a file look deleted. A folder without a single Markdown file gives an empty list: it
+    is more likely an unmounted disk than a deleted set of documents.
+    """
+    target = Path(folder).expanduser()
+    if not target.is_dir():
+        return []
+    root = PurePosixPath(target.resolve().as_posix())
+    stored = [
+        str(r["path"]) for r in ctx.business.execute("SELECT DISTINCT path FROM notes").fetchall()
+    ]
+    gone = [p for p in stored if PurePosixPath(p).is_relative_to(root) and _is_gone(p)]
+    return sorted(gone) if gone and _files(target)[0] else []
+
+
+def prune_missing(ctx: Context, folder: str | Path) -> tuple[list[str], int]:
+    """Forget the notes of the files `find_missing` names. Returns the files and the count of
+    notes. Like `forget_note` this cannot be undone, so only the CLI does it, when asked."""
+    paths = find_missing(ctx, folder)
+    count = 0
+    with transaction(ctx.business):
+        for path in paths:
+            rows = ctx.business.execute("SELECT id FROM notes WHERE path = ?", (path,)).fetchall()
+            for row in rows:
+                _delete_note(ctx, int(row["id"]))
+            count += len(rows)
+    if count:
+        _purge(ctx.business, "The notes")
+    return paths, count
+
+
+def _purge(conn: sqlite3.Connection, what: str) -> None:
     """Make the deleted bytes unrecoverable in the database file and the WAL file.
 
     `secure_delete` (set by `db.connect`) zeroes the freed pages and the FTS5 tables of
@@ -633,4 +687,4 @@ def _purge(conn: sqlite3.Connection) -> None:
     """
     deadline = time.monotonic() + scrub.BUDGET_SECONDS
     if not scrub.scrub(conn, ("notes_fts", "notes_tri"), deadline=deadline):
-        raise scrub.pending_error("The note")
+        raise scrub.pending_error(what)

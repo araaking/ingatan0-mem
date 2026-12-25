@@ -15,7 +15,7 @@ from ingatan.errors import ValidationError
 from ingatan.redact import redact
 from ingatan.scope import Context
 
-__all__ = ["add_alias", "expand_query_with_aliases", "list_aliases", "remove_alias"]
+__all__ = ["add_alias", "clean_pair", "expand_query_with_aliases", "list_aliases", "remove_alias"]
 
 
 def _clean_phrase(value: str, label: str) -> str:
@@ -25,12 +25,18 @@ def _clean_phrase(value: str, label: str) -> str:
     return cleaned
 
 
-def add_alias(ctx: Context, term: str, canonical: str) -> tuple[str, str]:
-    """Add an alias mapping `(term, canonical)` in this business database. Idempotent."""
+def clean_pair(term: str, canonical: str) -> tuple[str, str]:
+    """The pair as it is stored. Raises `ValidationError` for one that cannot be."""
     t = _clean_phrase(term, "term").casefold()
     c = _clean_phrase(canonical, "canonical").casefold()
     if t == c:
         raise ValidationError("Alias term and canonical phrase must be different.")
+    return t, c
+
+
+def add_alias(ctx: Context, term: str, canonical: str) -> tuple[str, str]:
+    """Add an alias mapping `(term, canonical)` in this business database. Idempotent."""
+    t, c = clean_pair(term, canonical)
     now = timeutil.iso(timeutil.now())
     with transaction(ctx.business):
         ctx.business.execute(
