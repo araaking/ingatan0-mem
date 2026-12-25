@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Annotated, Any, TypeVar
 
 import typer
+from typer.core import HAS_RICH, TyperCommand, TyperGroup
 
 from ingatan import __version__
 from ingatan.cli.render import safe
@@ -35,7 +36,44 @@ from ingatan.scope import (
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-app = typer.Typer(
+
+def _escape_help(command: Any) -> None:
+    """Rich reads `[stats]` in a help text as a style and leaves it out. Ingatan's help is
+    plain text, so what looks like markup in it is escaped before it is shown."""
+    from rich.markup import escape
+
+    subcommands = getattr(command, "commands", {}).values()
+    for item in (command, *command.params, *subcommands):
+        for name in ("help", "short_help", "epilog"):
+            if text := getattr(item, name, None):
+                setattr(item, name, escape(text))
+
+
+class _Command(TyperCommand):
+    def format_help(self, ctx: Any, formatter: Any) -> None:
+        if HAS_RICH:
+            _escape_help(self)
+        super().format_help(ctx, formatter)
+
+
+class _Group(TyperGroup):
+    def format_help(self, ctx: Any, formatter: Any) -> None:
+        if HAS_RICH:
+            _escape_help(self)
+        super().format_help(ctx, formatter)
+
+
+class _App(typer.Typer):
+    """A Typer app whose help texts are shown as they are written."""
+
+    def __init__(self, **settings: Any) -> None:
+        super().__init__(cls=_Group, **settings)
+
+    def command(self, name: str | None = None, **settings: Any) -> Callable[[F], F]:
+        return super().command(name, cls=_Command, **settings)
+
+
+app = _App(
     name="ingatan",
     help="Local-first shared memory for AI agents. Without a command it starts the MCP server.",
     invoke_without_command=True,
@@ -43,56 +81,56 @@ app = typer.Typer(
     pretty_exceptions_enable=False,
     no_args_is_help=False,
 )
-proposals_app = typer.Typer(
+proposals_app = _App(
     help="Review the proposals agents made for the business and global tiers.",
     no_args_is_help=True,
     add_completion=False,
     pretty_exceptions_enable=False,
 )
 app.add_typer(proposals_app, name="proposals")
-token_app = typer.Typer(
+token_app = _App(
     help="Manage the access tokens of HTTP mode. Each token is tied to one business and agent.",
     no_args_is_help=True,
     add_completion=False,
     pretty_exceptions_enable=False,
 )
 app.add_typer(token_app, name="token")
-conflicts_app = typer.Typer(
+conflicts_app = _App(
     help="Inspect conflict resolution report, list open conflicts, or scan existing facts.",
     invoke_without_command=True,
     add_completion=False,
     pretty_exceptions_enable=False,
 )
 app.add_typer(conflicts_app, name="conflicts")
-alias_app = typer.Typer(
+alias_app = _App(
     help="Manage project-scoped glossary aliases for bidirectional recall expansion.",
     no_args_is_help=True,
     add_completion=False,
     pretty_exceptions_enable=False,
 )
 app.add_typer(alias_app, name="alias")
-embeddings_app = typer.Typer(
+embeddings_app = _App(
     help="Set up the optional local embedding model for semantic search.",
     no_args_is_help=True,
     add_completion=False,
     pretty_exceptions_enable=False,
 )
 app.add_typer(embeddings_app, name="embeddings")
-hooks_app = typer.Typer(
+hooks_app = _App(
     help="Install the Claude Code hooks (brief at session start, turn capture).",
     no_args_is_help=True,
     add_completion=False,
     pretty_exceptions_enable=False,
 )
 app.add_typer(hooks_app, name="hooks")
-episode_app = typer.Typer(
+episode_app = _App(
     help="Record or manage captured conversation episodes.",
     no_args_is_help=True,
     add_completion=False,
     pretty_exceptions_enable=False,
 )
 app.add_typer(episode_app, name="episode")
-integrations_app = typer.Typer(
+integrations_app = _App(
     help="Inspect multi-harness integration status (MCP, hooks, plugins, extensions).",
     no_args_is_help=True,
     add_completion=False,
