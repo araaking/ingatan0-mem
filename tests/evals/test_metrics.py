@@ -7,6 +7,7 @@ from evals.metrics import (
     compute,
     leak_rate,
     recall_at_5,
+    shown_at_5,
     stale_rate,
     tokens_per_brief,
 )
@@ -96,3 +97,12 @@ def test_parse_brief_sections_and_pending_count():
 
 def test_parse_brief_without_pending_line_means_zero():
     assert parse_brief("# Ingatan brief: a / b\n\n## Agent\n- [f_bbbbbbbbbbbb] x\n").pending == 0
+
+
+def test_shown_at_5_counts_only_facts_the_agent_can_read():
+    records = [
+        CheckRecord("s", "recall", "q", True, shown_ok=True),
+        CheckRecord("s", "recall", "q", True, shown_ok=False),
+        CheckRecord("s", "recall", "q", None),
+    ]
+    assert recall_at_5(records) == 1.0 and shown_at_5(records) == 0.5

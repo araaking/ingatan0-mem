@@ -47,6 +47,10 @@ def default_driver_factory(home: Path, scenario: Scenario) -> MemoryDriver:
     )
 
 
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
 @dataclass
 class ScenarioResult:
     scenario: Scenario
@@ -433,11 +437,13 @@ class _Run:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
         related: list[Any] = list(getattr(self.driver, "last_related", []))
         notes: list[str] = list(getattr(self.driver, "last_notes", []))
+        printed = _one_line(getattr(self.driver, "last_text", ""))
         top5 = hits[:5]
         top5_ids = {h.id for h in top5}
         top10_rank = {h.id: idx for idx, h in enumerate(hits[:10], start=1)}
         problems: list[str] = []
         top5_ok: bool | None = None
+        shown_ok: bool | None = None
         expected_ranks: tuple[int | None, ...] = ()
 
         if "expect_top5" in d:
@@ -450,6 +456,14 @@ class _Run:
                 problems.append(
                     f"expected in top 5: {', '.join(missing)}; top 5 was {self.describe(top5)}"
                 )
+            if printed:
+                found = [k for k in d["expect_top5"] if k not in missing]
+                unread = [k for k in found if _one_line(self.refs[k].text) not in printed]
+                shown_ok = not missing and not unread
+                if unread:
+                    problems.append(
+                        f"found but not in the text the agent reads: {', '.join(unread)}"
+                    )
         if "expect_note" in d:
             needle = str(d["expect_note"])
             if not any(needle in note_text for note_text in notes):
@@ -522,6 +536,8 @@ class _Run:
         recall_chars = sum(len(h.text) + len(h.id) + 32 for h in hits) + sum(
             len(r.text) + len(r.id) + 16 for r in related
         )
+        if printed and hits:
+            recall_chars = len(self.driver.last_text)  # type: ignore[attr-defined]
         recall_tokens = -(-recall_chars // 4) if recall_chars else 0
         self.records.append(
             CheckRecord(
@@ -529,6 +545,7 @@ class _Run:
                 kind="recall",
                 label=query,
                 top5_ok=top5_ok,
+                shown_ok=shown_ok,
                 stale=stale,
                 items=len(hits) + len(related),
                 leaked=leaked,

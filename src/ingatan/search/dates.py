@@ -21,6 +21,7 @@ from ingatan.errors import ValidationError
 __all__ = [
     "DateWindow",
     "TemporalHints",
+    "as_of_moment",
     "extract_fact_dates",
     "parse_between",
     "parse_query_date_window",
@@ -373,6 +374,21 @@ def _between_bound(raw: str, zone: tzinfo, *, is_end: bool) -> tuple[str, str]:
         return (end_iso if is_end else start_iso), day.isoformat()
     stamp = timeutil.normalize(raw)
     return stamp, timeutil.parse(stamp).astimezone(zone).date().isoformat()
+
+
+def as_of_moment(value: str, *, tz_name: str = "") -> str:
+    """The moment that recall `as_of` looks at, as a stored stamp.
+
+    A bare date means the whole local day: what was known when it ended, or now while it is
+    still going on. Its first second would hide everything saved during that day.
+    """
+    raw = value.strip()
+    if not _BARE_DATE_RE.match(raw):
+        return timeutil.normalize(raw)
+    day = timeutil.parse(raw).date()
+    start, end = timeutil.local_day_bounds_utc(day, day, timeutil.resolve_timezone(tz_name))
+    now = timeutil.iso(timeutil.now())
+    return now if start <= now <= end else end
 
 
 def parse_between(between: Sequence[str], *, tz_name: str = "") -> DateWindow:

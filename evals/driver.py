@@ -16,6 +16,7 @@ from typing import Protocol
 
 from ingatan import episodes, facts, ingest, proposals, search, timeutil
 from ingatan.facts import backfill
+from ingatan.mcp import formatters
 from ingatan.scope import Context, EmbeddingConfig, Scope, open_context
 
 from .scenarios import Actor
@@ -136,6 +137,9 @@ class InProcessDriver:
         # this: they reach the caller like any result and are judged the same way.
         self.last_related: list[Hit] = []
         self.last_notes: list[str] = []
+        # What the last `recall` prints for the agent: finding a fact is of no use to an agent
+        # that is not shown it.
+        self.last_text = ""
         # What the last `recall` reported as unmatched, and the words the last `remember` or
         # `recall` offered as keywords. One memory of weak searches per actor, as one
         # connection has in the MCP server.
@@ -280,6 +284,7 @@ class InProcessDriver:
         )
         self.last_related = [Hit(h.id, h.text, h.status, h.tier) for h in result.related]
         self.last_notes = [n.text for n in result.notes]
+        self.last_text = formatters._recall_text(query, result, include_closed)
         return [Hit(h.id, h.text, h.status, h.tier) for h in result.facts]
 
     def link(self, actor: Actor, src_id: str, dst_id: str, relation: str) -> None:

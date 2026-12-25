@@ -32,6 +32,7 @@ def _rows(run: RunResult) -> list[tuple[str, str]]:
     m = compute(run.records)
     rows: list[tuple[str, str]] = [
         ("recall@5", _pct(m.recall_at_5, f"{m.recall_checks} checks")),
+        ("shown@5", _pct(m.shown_at_5, f"{m.recall_checks} checks")),
         ("hit@1", _pct(m.hit_at_1, f"{m.recall_checks} checks")),
         (
             "MRR@10",
@@ -67,6 +68,7 @@ def metrics_to_json(run: RunResult, *, embeddings: str = "none (FTS5 only)") -> 
         "metrics": {
             "recall_at_5": m.recall_at_5,
             "recall_checks": m.recall_checks,
+            "shown_at_5": m.shown_at_5,
             "hit_at_1": m.hit_at_1,
             "mrr_at_10": m.mrr_at_10,
             "stale_rate": m.stale_rate,
@@ -94,7 +96,7 @@ def metrics_to_json(run: RunResult, *, embeddings: str = "none (FTS5 only)") -> 
 
 
 def format_metrics(run: RunResult) -> list[str]:
-    return [f"{name:<17}{value}" for name, value in _rows(run)]
+    return [f"{name:<18}{value}" for name, value in _rows(run)]
 
 
 def _summary(run: RunResult) -> str:
@@ -143,6 +145,7 @@ def write_report(path: Path, run: RunResult, *, embeddings: str = "none (FTS5 on
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     targets = {
         "recall@5": "over 80%",
+        "shown@5": "equal to recall@5",
         "hit@1": "higher is better",
         "MRR@10": "higher is better",
         "stale rate": "under 5%",

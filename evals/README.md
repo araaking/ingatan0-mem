@@ -7,12 +7,13 @@
 All metrics are computed from what each check observed, judged against the stored data (not against what the memory says about itself).
 
 - **recall@5**: the share of `recall` checks that carry an `expect_top5` whose expected facts are all among the first five results.
+- **shown@5**: the same share, counting a check only when the text of every expected fact is in the answer the agent reads. A fact that is found but left out of the printed text also fails its scenario.
 - **hit@1**: the share of `recall` checks with `expect_top5` where at least one expected fact is ranked first (`rank == 1`).
 - **MRR@10**: mean reciprocal rank across each expected fact in `expect_top5` within the first 10 results (`1 / rank` if ranked 1–10, `0.0` otherwise).
 - **stale rate**: the share of `recall` checks that return a closed fact (superseded, expired or retracted) or a fact past its review date with a status other than "check first", as if it were current. A closed fact shown with `include_closed` is not stale when its status is `retracted` for a retracted fact, or `superseded` or `expired` for any other closed fact.
 - **leak rate**: the share of returned results, recall results and brief fact lines together, that come from outside the caller's scope: another agent's `agent`-tier fact, another business's fact, a pending proposal, or anything whose origin cannot be found.
 - **tokens per brief**: the mean and the maximum of `ingatan.brief.estimate_tokens` over every brief the run builds. Every brief is also checked against its token budget (FR-3). If `ingatan.brief.build` is missing, the figure is reported as `n/a (brief not available)` and the scenarios that need a brief are `SKIP`ped, not failed.
-- **tokens per recall**: mean estimated tokens returned by `recall` across recall checks (reported).
+- **tokens per recall**: mean estimated tokens (characters / 4) of the whole answer `recall` prints, with its header, status lines and closing notes (reported). Until 2026-12-25 only the fact texts were counted.
 - **recall time**: `p50` and `p95` recall duration in milliseconds (reported, machine-dependent).
 
 Reports also include a **Per-category metrics** table (`Category`, `Checks`, `recall@5`, `hit@1`, `MRR@10`) for every category with scored recall checks (and `by_category` in `--json` output).

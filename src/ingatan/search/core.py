@@ -78,6 +78,7 @@ from ingatan.search.aliases import expand_query_with_aliases
 from ingatan.search.conflict_sim import similar_facts, similar_facts_after_seq
 from ingatan.search.dates import (
     DateWindow,
+    as_of_moment,
     parse_between,
     parse_query_date_window,
     parse_temporal_hints,
@@ -647,7 +648,7 @@ def recall(
     if limit < 0 or limit > MAX_RECALL_LIMIT:
         raise ValidationError(f"The recall limit must be between 0 and {MAX_RECALL_LIMIT}.")
 
-    resolved_as_of = timeutil.normalize(as_of) if as_of else None
+    resolved_as_of = as_of_moment(as_of, tz_name=ctx.scope.timezone) if as_of else None
     time_param = resolved_as_of if resolved_as_of is not None else _now()
     ref_dt = timeutil.parse(time_param)
     between_window = (
@@ -1391,7 +1392,8 @@ def recall(
             time_param=time_param,
             superseded_sql=_only_superseded_sql("f") if superseded_in_play else None,
         )
-        if gap_words
+        # Asked about the past, a missing word says nothing about what is stored today.
+        if gap_words and resolved_as_of is None
         else []
     )
     return RecallResult(

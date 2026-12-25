@@ -18,6 +18,7 @@ __all__ = [
     "mrr_at_10",
     "recall_at_5",
     "recall_latency_ms",
+    "shown_at_5",
     "stale_rate",
     "tokens_per_brief",
     "tokens_per_recall",
@@ -41,6 +42,7 @@ class CheckRecord:
     recall_tokens: int | None = None  # estimated tokens returned by recall
     elapsed_ms: float | None = None  # recall duration in milliseconds
     category: str = ""  # scenario category
+    shown_ok: bool | None = None  # every expected fact can be read in the printed answer
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,7 @@ class Metrics:
     recall_tokens_mean: float | None = None
     recall_ms_p50: float | None = None
     recall_ms_p95: float | None = None
+    shown_at_5: float | None = None
 
 
 def _ratio(hits: int, total: int) -> float | None:
@@ -78,6 +81,12 @@ def _ratio(hits: int, total: int) -> float | None:
 def recall_at_5(records: list[CheckRecord]) -> float | None:
     scored = [r for r in records if r.kind == "recall" and r.top5_ok is not None]
     return _ratio(sum(1 for r in scored if r.top5_ok), len(scored))
+
+
+def shown_at_5(records: list[CheckRecord]) -> float | None:
+    """`recall_at_5`, counting a check only when the agent can also read the expected facts."""
+    scored = [r for r in records if r.kind == "recall" and r.shown_ok is not None]
+    return _ratio(sum(1 for r in scored if r.shown_ok), len(scored))
 
 
 def hit_at_1(records: list[CheckRecord]) -> float | None:
@@ -178,6 +187,7 @@ def compute(records: list[CheckRecord]) -> Metrics:
         recall_tokens_mean=tokens_per_recall(records),
         recall_ms_p50=latency[0] if latency else None,
         recall_ms_p95=latency[1] if latency else None,
+        shown_at_5=shown_at_5(records),
     )
 
 
@@ -186,12 +196,13 @@ def compare_metrics(
 ) -> tuple[list[str], list[str]]:
     """Compare two `--json` metric snapshots. Returns `(lines, regressions)`.
 
-    Higher is better for `recall_at_5`, `hit_at_1`, `mrr_at_10`.
+    Higher is better for `recall_at_5`, `shown_at_5`, `hit_at_1`, `mrr_at_10`.
     Lower is better for `stale_rate`, `leak_rate` (any leak > 0 regresses).
     Latency (`recall_ms_p50`, `recall_ms_p95`) and token counts are reported and never gate.
     """
     specs: tuple[tuple[str, str, str, bool], ...] = (
         ("recall_at_5", "recall@5", "higher", True),
+        ("shown_at_5", "shown@5", "higher", True),
         ("hit_at_1", "hit@1", "higher", True),
         ("mrr_at_10", "MRR@10", "higher", True),
         ("stale_rate", "stale rate", "lower", True),
@@ -215,7 +226,7 @@ def compare_metrics(
             continue
         delta = float(b) - float(a)
         sign = "+" if delta > 0 else ""
-        if key in ("recall_at_5", "hit_at_1", "mrr_at_10", "stale_rate", "leak_rate"):
+        if key in ("recall_at_5", "shown_at_5", "hit_at_1", "mrr_at_10", "stale_rate", "leak_rate"):
             arrow = "=" if abs(delta) < 1e-9 else ("up" if delta > 0 else "down")
             lines.append(
                 f"{label:<16} {a * 100:5.1f}% -> {b * 100:5.1f}% "
