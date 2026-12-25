@@ -25,6 +25,7 @@ __all__ = [
     "extract_identifier_phrases",
     "extract_quoted_phrases",
     "extract_resource_ids",
+    "query_stopwords",
     "split_camel_case",
 ]
 
@@ -276,11 +277,16 @@ STOPWORDS: frozenset[str] = frozenset(
         "walaupun",
         "yang",
         # English
+        # A word belongs here when its Indonesian counterpart is in the list above (`why` for
+        # `kenapa`, `many` for `banyak`, `during` for `selama`): a question asked in either
+        # language must be reduced to the same topic words.
         "about",
         "after",
+        "again",
         "ago",
         "all",
         "also",
+        "always",
         "am",
         "an",
         "and",
@@ -290,6 +296,7 @@ STOPWORDS: frozenset[str] = frozenset(
         "as",
         "at",
         "be",
+        "because",
         "been",
         "before",
         "being",
@@ -306,9 +313,14 @@ STOPWORDS: frozenset[str] = frozenset(
         "do",
         "does",
         "doesn",
+        "doing",
         "don",
         "done",
+        "during",
         "each",
+        "ever",
+        "every",
+        "few",
         "for",
         "from",
         "go",
@@ -318,6 +330,7 @@ STOPWORDS: frozenset[str] = frozenset(
         "hasn",
         "have",
         "haven",
+        "having",
         "he",
         "her",
         "here",
@@ -338,10 +351,13 @@ STOPWORDS: frozenset[str] = frozenset(
         "m",
         "made",
         "make",
+        "many",
         "may",
         "me",
+        "might",
         "more",
         "most",
+        "much",
         "must",
         "my",
         "no",
@@ -349,6 +365,7 @@ STOPWORDS: frozenset[str] = frozenset(
         "now",
         "of",
         "off",
+        "often",
         "on",
         "one",
         "only",
@@ -357,15 +374,19 @@ STOPWORDS: frozenset[str] = frozenset(
         "our",
         "out",
         "over",
+        "own",
         "re",
         "s",
         "same",
         "see",
+        "several",
         "she",
         "should",
         "shouldn",
+        "since",
         "so",
         "some",
+        "still",
         "such",
         "t",
         "than",
@@ -403,6 +424,9 @@ STOPWORDS: frozenset[str] = frozenset(
         "which",
         "while",
         "who",
+        "whom",
+        "whose",
+        "why",
         "will",
         "with",
         "won",
@@ -412,6 +436,16 @@ STOPWORDS: frozenset[str] = frozenset(
         "your",
     }
 )
+
+# `won` is in the list for what the word index makes of `won't`. On its own it is a verb.
+_WON_VERB = re.compile(r"\bwon\b(?!['\u2019]t\b)", re.IGNORECASE)
+_STOPWORDS_BUT_WON = STOPWORDS - {"won"}
+
+
+def query_stopwords(query: str) -> frozenset[str]:
+    """`STOPWORDS` for one question: "who won the cup" asks about winning, "it won't start" not."""
+    return _STOPWORDS_BUT_WON if _WON_VERB.search(query) else STOPWORDS
+
 
 # High-frequency agent/tooling/document boilerplate words that cause false-positive conflicts
 # when two unrelated facts mention them (e.g. "Disimpan oleh asisten", "Google Sheet", "MCP").

@@ -57,6 +57,16 @@ LITERAL_MIN_QUERY = 3
 LITERAL_TRIGGER_HITS = 3
 # Query-term coverage weight in RRF scale.
 COVERAGE_WEIGHT = 1.5
+# Conversation context: how much of the question the candidates near a fact in the same
+# conversation cover, in the same scale as `COVERAGE_WEIGHT`. It stays below that weight so that
+# the words of the fact itself always count for more than the words said around it.
+CONVERSATION_WEIGHT = 1.0
+# Turns after which a mention counts for 1/e. An agent session moves from one subject to the
+# next, so a word said fifty turns ago is no context. 3 to 15 rank alike.
+CONVERSATION_SPAN = 8.0
+# Saturation of repeated mentions inside one conversation (`n / (n + k)`, the BM25 `k1`): the
+# tenth turn about a subject says little more than the third, so a long talk cannot win on size.
+CONVERSATION_K = 1.2
 # Proper-noun weight inside IDF term coverage.
 PROPER_NOUN_WEIGHT = 1.45
 # Relative boost for user-turn dialogue digest chunks on first-person queries.
