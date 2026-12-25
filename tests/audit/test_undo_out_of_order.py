@@ -104,3 +104,18 @@ def test_undoing_an_approval_marks_a_target_that_was_closed_before(make_ctx: Mak
     row = ctx.business.execute("SELECT * FROM facts WHERE id = ?", (old,)).fetchone()
     assert row["valid_to"] is None and row["pending_proposal"] == proposal.proposal_id
     assert search.status_of(ctx, row) == "check first"
+
+
+def test_undoing_a_promotion_leaves_no_link_of_the_copy(ctx: Context) -> None:
+    shared = save(ctx, "daftar harga pemasok bulan Desember", "business")
+    old = save(ctx, "harga jual kopi 18 ribu", "business")
+    private = facts.remember(ctx, "harga jual kopi 20 ribu", derived_from=[shared]).fact_id
+    assert private is not None
+    edges = "SELECT src_id, dst_id FROM edges ORDER BY id"
+    before = [tuple(r) for r in ctx.business.execute(edges)]
+    facts.supersede(ctx, old, private)
+    assert len(ctx.business.execute(edges).fetchall()) == len(before) + 1
+
+    audit.undo(ctx, last_entry(ctx))
+
+    assert [tuple(r) for r in ctx.business.execute(edges)] == before == [(private, shared)]

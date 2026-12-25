@@ -435,6 +435,9 @@ def _undo_supersede(
         promoted_before_valid_to = promoted_row["valid_to"]
         _close(conn, promoted_row, "supersede", now)
         promoted_resolved = _resolve_pairs(ctx, promoted_id, now)
+        # The sources the promotion gave the copy, as undoing a create removes its links. Any
+        # later link of the copy would have stopped this undo.
+        ctx.business.execute("DELETE FROM edges WHERE src_id = ?", (promoted_id,))
     # The supersede also cleared the fact's `check first` mark. It comes back only while
     # the proposal it named still waits: a decided proposal has nothing left to mark.
     pending_mark = row["pending_proposal"]
@@ -839,7 +842,7 @@ def _undo_retract(
             "UPDATE proposals SET status = 'pending', decided_at = NULL WHERE id = ?",
             (proposal_id,),
         )
-        mark = proposal_id
+        mark = before.get("pending_proposal", proposal_id)  # None once a confirm had cleared it
     conn.execute(
         "UPDATE facts SET valid_to = ?, retracted_at = NULL, retract_reason = NULL, "
         "pending_proposal = ? WHERE id = ?",
