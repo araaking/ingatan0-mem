@@ -110,16 +110,28 @@ Ingatan stores private memory, so these are treated as security problems:
   variables and what an interpreter needs, not its whole environment (a host
   application's API keys stay out), in the data folder rather than the caller's
   project folder.
-- **Redaction is pattern matching, not a guarantee.** It covers common
-  assignment and provider-key shapes (including space-separated values with a
-  digit and Indonesian keys such as `kunci`, `pin` and `rahasia` as whole
-  words), passwords in URLs, `Authorization: Bearer`/`Basic`, PEM and PGP
-  private key blocks, and token prefixes such as Ingatan's own `igt_`, `npm_`
-  and SendGrid keys. `kode` counts as a key only with a secret qualifier
-  (`kode akses`, `kode OTP`, …), so `kode pos 40115` is kept. Every pattern runs
-  in linear time, and every MCP tool argument has a length limit. It cannot
-  detect a secret split across lines, base64-encoded, or a value with no digit
-  introduced only by a space. Never rely on it as the sole control for highly
+- **Redaction is pattern matching, not a guarantee.** It covers
+  - about 90 key and token formats that name their issuer (`redact/providers.py`:
+    cloud, source control, chat, payment, AI, hosting and developer services),
+    JWTs, PEM, PGP and PuTTY private keys, and password hashes;
+  - assignments (`password: ...`, `API_KEY=...`, `"token": "..."`, `OPENAI_KEY=...`,
+    `<password>...</password>`, the line below `Password:`), also with full-width
+    signs or Markdown emphasis;
+  - spoken forms in English and Indonesian with a digit in the value (`password
+    hunter2`, `passwordnya Kopi123`, `kata sandi wifi kantor adalah Kopi123`, `PIN
+    ATM saya 482913`, `kode OTP-nya 482913`);
+  - passwords in URLs, signed links, webhook addresses, `Authorization` and `Cookie`
+    headers, and `curl -u`, `sshpass -p`, `mysql -p...`.
+
+  `kode` counts as a key only with a secret qualifier (`kode akses`, `kode OTP`, …),
+  so `kode pos 40115` is kept, and prices, dates and measures are not values
+  (`Token listrik 50.000`). Characters that are not drawn (zero-width spaces, tag
+  characters, runs of variation selectors) are removed first: one of them inside a
+  key would hide it, and text written in tag characters is read by a model but not
+  by the person who reviews a fact. Every pattern runs in linear time, and every MCP
+  tool argument has a length limit. It cannot detect a secret split across lines,
+  base64-encoded, with no known format and no key word near it, or a value with no
+  digit introduced only by a space. Never rely on it as the sole control for highly
   sensitive material.
 - **Read-only tokens and read-only server.** `ingatan token add --read-only`
   records `"read_only": true`. Whenever any read-only token exists, `tokens.json`
