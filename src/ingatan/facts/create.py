@@ -33,7 +33,7 @@ from ingatan.facts._util import clean_text as _clean_text
 from ingatan.facts.entities_auto import auto_extract_entities
 from ingatan.facts.links import link_facts, pin_cap_message, pinned_in_tier
 from ingatan.filerefs import make_stamp
-from ingatan.redact import MARKER, is_poisoning
+from ingatan.redact import MARKER, is_poisoning, redact
 from ingatan.redact.tags import strip_private
 from ingatan.scope import Context, find_fact
 from ingatan.search import (
@@ -71,6 +71,12 @@ def validate_slot(slot: str | None) -> str | None:
     cleaned = slot.strip()
     if not cleaned:
         return None
+    if redact(cleaned) != cleaned:
+        # A slot is stored and logged as it is. The answer does not repeat it either.
+        raise ValidationError(
+            "The slot looks like a secret, so nothing was saved. If it is only a name, write it "
+            "with '-' instead of ':' (password-reset, not password:reset)."
+        )
     if not SLOT_PATTERN.match(cleaned):
         raise ValidationError(
             f"Invalid slot '{slot}'. Use 1-80 lowercase characters from [a-z0-9:_-]."

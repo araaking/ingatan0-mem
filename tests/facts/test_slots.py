@@ -175,3 +175,15 @@ def test_a_repeat_with_a_review_date_moves_the_review_there(ctx: Context) -> Non
     assert review() == ("2026-11-16T00:00:00Z", 5)
     audit.undo(ctx, audit.entries(ctx, newest_first=True)[0].id)
     assert review() == before
+
+
+@pytest.mark.parametrize("secret", ["ghp_" + "a1b2c3d4e5f6" * 3, "sk-" + "a1b2c3d4" * 6])
+def test_a_secret_is_not_a_slot_and_is_not_repeated(ctx: Context, secret: str) -> None:
+    """Both fit the slot pattern: lower case, digits, `-` and `_`."""
+    for tier in ("agent", "business"):
+        with pytest.raises(ValidationError, match="looks like a secret") as refused:
+            facts.remember(ctx, "kunci deploy ada di brankas", tier=tier, slot=secret)
+        assert secret not in str(refused.value)
+    assert ctx.business.execute("SELECT count(*) FROM facts").fetchone()[0] == 0
+    saved = facts.remember(ctx, "kunci deploy ada di brankas", slot="password-reset")
+    assert saved.fact_id is not None
