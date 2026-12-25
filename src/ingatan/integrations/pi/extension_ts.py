@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 
-__all__ = ["render_pi_extension"]
+__all__ = ["EXTENSION_VERSION", "render_pi_extension"]
 
-_TEMPLATE = """// ingatan-extension-version: 1
+# In the first line of the file. Version 1 gave the brief to the first turn of a session only.
+EXTENSION_VERSION = 2
+
+_TEMPLATE = """// ingatan-extension-version: __VERSION__
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -59,7 +62,15 @@ async function captureEpisode(
       const child = spawn(
         INGATAN_CMD,
         ["episode", "capture", "--stdin-json", "--quiet-unscoped", "--json"],
-        { cwd, env: childEnv(), stdio: ["pipe", "ignore", "ignore"] },
+        {
+          cwd,
+          env: childEnv(),
+          stdio: ["pipe", "ignore", "ignore"],
+          // In a process group of its own: a headless run ends, and takes its group with
+          // it, right after the turn that is being saved.
+          detached: true,
+          windowsHide: true,
+        },
       );
       const timer = setTimeout(() => {
         try {
@@ -103,13 +114,35 @@ function extractMessageText(content: unknown): string {
   return parts.join("\\n").trim();
 }
 
+async function fetchBrief(cwd: string): Promise<string> {
+  const res = await runIngatan(["brief", "--json", "--offer-episodes"], cwd);
+  if (!res.ok || !res.stdout.trim()) return "";
+  try {
+    const parsed = JSON.parse(res.stdout);
+    const brief = typeof parsed.brief === "string" ? parsed.brief.trim() : "";
+    return brief
+      ? `<ingatan-context>\\n${neutralizeContextTags(brief)}\\n</ingatan-context>`
+      : "";
+  } catch {
+    return "";
+  }
+}
+
 function textResult(text: string) {
   return { content: [{ type: "text", text }], details: {} };
 }
 
 export default function (pi: any) {
-  let briefInjected = false;
+  let brief: Promise<string> | null = null;
   let sessionId = "pi-session";
+  let turn: { cwd: string; prompts: string[]; reply: string } | null = null;
+
+  async function saveTurn(): Promise<void> {
+    const done = turn;
+    turn = null;
+    if (!done || done.prompts.length === 0) return;
+    await captureEpisode(done.cwd, done.prompts.join("\\n\\n"), done.reply, sessionId);
+  }
 
   pi.registerTool({
     name: "ingatan_brief",
@@ -283,57 +316,44 @@ export default function (pi: any) {
     },
   });
 
-  pi.on("session_start", async (event: any) => {
-    briefInjected = false;
-    if (typeof event?.sessionId === "string" && event.sessionId) {
-      sessionId = event.sessionId;
-    }
+  pi.on("session_start", async (_event: any, ctx: any) => {
+    brief = null;
+    const id = ctx?.sessionManager?.getSessionId?.();
+    if (typeof id === "string" && id) sessionId = id;
   });
 
+  // The system prompt a handler returns counts for that turn only, so the brief is added in
+  // every turn: fetched once per session, and the same text each time.
   pi.on("before_agent_start", async (event: any, ctx: any) => {
-    if (briefInjected) return undefined;
-    briefInjected = true;
-    const cwd = ctx?.cwd || process.cwd();
-    const res = await runIngatan(["brief", "--json", "--offer-episodes"], cwd);
-    if (!res.ok || !res.stdout.trim()) return undefined;
-    try {
-      const parsed = JSON.parse(res.stdout);
-      const brief = typeof parsed.brief === "string" ? parsed.brief.trim() : "";
-      if (!brief) return undefined;
-      const basePrompt = typeof event?.systemPrompt === "string" ? event.systemPrompt : "";
-      const safeBrief = neutralizeContextTags(brief);
-      const block = `<ingatan-context>\\n${safeBrief}\\n</ingatan-context>`;
-      return { systemPrompt: basePrompt ? `${basePrompt}\\n\\n${block}` : block };
-    } catch {
-      return undefined;
-    }
+    await saveTurn();
+    brief ??= fetchBrief(ctx?.cwd || process.cwd());
+    const block = await brief;
+    if (!block) return undefined;
+    const basePrompt = typeof event?.systemPrompt === "string" ? event.systemPrompt : "";
+    return { systemPrompt: basePrompt ? `${basePrompt}\\n\\n${block}` : block };
   });
 
+  // One turn can take several runs (a retry, a queued message), each with an `agent_end`.
   pi.on("agent_end", async (event: any, ctx: any) => {
-    const msgs = Array.isArray(event?.messages) ? event.messages : [];
-    let lastUser = "";
-    let lastAssistant = "";
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const msg = msgs[i];
-      if (!msg || typeof msg !== "object") continue;
-      if (!lastAssistant && msg.role === "assistant") {
-        lastAssistant = extractMessageText(msg.content);
-      } else if (msg.role === "user") {
-        lastUser = extractMessageText(msg.content);
-        if (lastUser) break;
-      }
-    }
-    if (lastUser) {
-      await captureEpisode(ctx?.cwd || process.cwd(), lastUser, lastAssistant, sessionId);
+    turn ??= { cwd: ctx?.cwd || process.cwd(), prompts: [], reply: "" };
+    for (const msg of Array.isArray(event?.messages) ? event.messages : []) {
+      const text = extractMessageText(msg?.content);
+      if (!text) continue;
+      if (msg.role === "user") turn.prompts.push(text);
+      else if (msg.role === "assistant") turn.reply = text;
     }
   });
+  // `before_agent_start` and `session_shutdown` save it too: an older Pi has no `agent_settled`.
+  pi.on("agent_settled", saveTurn);
+  pi.on("session_shutdown", saveTurn);
 }
 """
 
 
 def render_pi_extension(cmd: str, env: Mapping[str, str]) -> str:
     return (
-        _TEMPLATE.replace("__INGATAN_CMD__", json.dumps(cmd, ensure_ascii=False))
+        _TEMPLATE.replace("__VERSION__", str(EXTENSION_VERSION))
+        .replace("__INGATAN_CMD__", json.dumps(cmd, ensure_ascii=False))
         .replace("__BASE_ENV__", json.dumps(dict(env), ensure_ascii=False))
         .lstrip("\n")
     )

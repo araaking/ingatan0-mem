@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ingatan.integrations._shared import launcher_problem
-from ingatan.integrations.opencode.status import embedded_command
+from ingatan.integrations.opencode.status import embedded_command, is_outdated
+from ingatan.integrations.pi.extension_ts import EXTENSION_VERSION
 from ingatan.integrations.pi.install import extension_path
 
 __all__ = ["PiStatus", "inspect_status"]
@@ -24,6 +25,8 @@ def inspect_status(home_dir: Path | None = None) -> PiStatus:
     if not path.is_file():
         return PiStatus(extension_installed=False, path=path)
     problem = launcher_problem(embedded_command(path))
+    if problem is None and is_outdated(path, EXTENSION_VERSION):
+        problem = "is from an earlier Ingatan and gives the brief to the first turn only"
     if problem is None:
         return PiStatus(extension_installed=True, path=path)
     warning = f"{path} {problem}. Run `ingatan setup --client pi`."

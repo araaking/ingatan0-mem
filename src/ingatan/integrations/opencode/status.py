@@ -11,10 +11,12 @@ from typing import Any
 
 from ingatan.integrations._shared import launcher_problem
 from ingatan.integrations.opencode.install import config_dir, mcp_entry
+from ingatan.integrations.opencode.plugin_ts import PLUGIN_VERSION
 
-__all__ = ["OpenCodeStatus", "embedded_command", "inspect_status"]
+__all__ = ["OpenCodeStatus", "embedded_command", "inspect_status", "is_outdated"]
 
 _SETUP = "`ingatan setup --client opencode`"
+_VERSION = re.compile(r"\A// ingatan-(?:plugin|extension)-version: (\d+)$", re.MULTILINE)
 _EMBEDDED = re.compile(r"^const INGATAN_CMD = (\".*\");$", re.MULTILINE)
 
 
@@ -32,6 +34,15 @@ def embedded_command(path: Path) -> str:
         return str(json.loads(match.group(1))) if match else ""
     except (OSError, ValueError):
         return ""
+
+
+def is_outdated(path: Path, current: int) -> bool:
+    """Whether an installed TypeScript plugin has a lower version than the one of this Ingatan."""
+    try:
+        match = _VERSION.search(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return False
+    return match is not None and int(match.group(1)) < current
 
 
 def inspect_status(
@@ -66,6 +77,12 @@ def inspect_status(
     if plugin_ok and (problem := launcher_problem(embedded_command(plugin_path))):
         plugin_ok = False
         warnings.append(f"{plugin_path} {problem}. Run {_SETUP}.")
+    elif plugin_ok and is_outdated(plugin_path, PLUGIN_VERSION):
+        plugin_ok = False
+        warnings.append(
+            f"{plugin_path} is from an earlier Ingatan: OpenCode 2 does not run it, and "
+            f"OpenCode 1 does not show its brief to the model. Run {_SETUP}."
+        )
     return OpenCodeStatus(
         mcp_configured=mcp_ok, plugin_installed=plugin_ok, warnings=tuple(warnings)
     )

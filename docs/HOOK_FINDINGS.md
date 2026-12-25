@@ -241,5 +241,19 @@ shipped inside the program.
   strictly, unknown keys make it invalid; `cwd` is the agent's working folder and
   `workspacePaths` the opened ones (**read**).
 - **OpenCode 2.6.6.** The global folder is `$XDG_CONFIG_HOME/opencode`. `mcp.<name>` is still read,
-  `opencode mcp add` writes `mcp.servers.<name>`, and both may stand in one file (**run**).
+  `opencode mcp add` writes `mcp.servers.<name>`, and both may stand in one file (**run**). A plugin is
+  the default export, an object with `id` and `setup`; plugins of OpenCode 1 are not run. The
+  `context` hook runs before every request of a turn; `session.text.ended` carries each text of a
+  reply and `session.execution.succeeded`, `.failed` or `.interrupted` ends the turn. A headless
+  run stops its server, and that server's process group, within 100 ms after that (**run**).
+- **OpenCode 1.18.28 and 1.19.6.** An object with `server` as default export works in both.
+  `experimental.chat.system.transform` runs for every request with a new array; the first request
+  of a session is the one for its title. `opencode run` leaves at once after `session.idle`, before
+  a child process has received its stdin (**run**).
+- **Pi 1.11.0.** The `systemPrompt` a `before_agent_start` handler returns counts for that turn only
+  (**read**, **run**). One turn can have several `agent_end` events; `agent_settled` is the last one
+  (**read**). The session id is `ctx.sessionManager.getSessionId()` (**run**).
 - **Codex 0.179.0.** `codex mcp add` replaces `config.toml` in one step and takes no lock (**run**).
+  `PostToolUse` has the output of a shell command as a string in `tool_response`, no exit code and
+  `tool_name` `Bash`; the session file (`transcript_path`) has the `CommandExecution` item with
+  `exit_code` for that `tool_use_id` by then (6 of 6 commands) (**run**).
