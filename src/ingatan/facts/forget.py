@@ -252,23 +252,16 @@ def _delete_episodes_by_text(ctx: Context, row: sqlite3.Row, by_user: bool) -> b
         return False
     if len(text.strip()) < 12:
         return False
-    deleted = False
+    quotes, params = scrub.quotes_sql(text)
     with transaction(ctx.business):
         if by_user:
-            cur = ctx.business.execute(
-                "DELETE FROM episodes "
-                "WHERE instr(user_text, ?) > 0 OR instr(assistant_text, ?) > 0",
-                (text, text),
-            )
+            cur = ctx.business.execute(f"DELETE FROM episodes WHERE {quotes}", params)
         else:
             cur = ctx.business.execute(
-                "DELETE FROM episodes "
-                "WHERE agent = ? AND "
-                "(instr(user_text, ?) > 0 OR instr(assistant_text, ?) > 0)",
-                (ctx.scope.agent, text, text),
+                f"DELETE FROM episodes WHERE agent = :agent AND ({quotes})",
+                {**params, "agent": ctx.scope.agent},
             )
-        deleted = cur.rowcount > 0
-    return deleted
+        return cur.rowcount > 0
 
 
 def _same_text_proposals(conn: sqlite3.Connection, normalized: str, agent: str | None) -> set[str]:

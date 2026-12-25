@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import unicodedata
 import weakref
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -279,12 +280,15 @@ def conversation_session(session: object) -> str:
 
 def normalize_fact_text(text: str) -> str:
     """`text` without the differences that do not make it another statement: case, runs of
-    whitespace, and trailing punctuation. Nothing else: "<" and ">" or "5" and "-5" still
-    differ, because a sign or a comparison is part of what a fact says."""
+    whitespace, trailing punctuation, and how Unicode spells a letter ("é" as one character or
+    as "e" plus an accent). Nothing else: "<" and ">" or "5" and "-5" still differ, because a
+    sign or a comparison is part of what a fact says."""
     # After the collapse the only whitespace left is " ", so `rstrip` with this set removes
     # exactly what the old `[.!?,;:\s]+$` regex did, in one pass (the regex retried from every
-    # dot of a long run of punctuation). Stored `text_key` values depend on this result.
-    return _WHITESPACE.sub(" ", text).strip().rstrip(_TRAILING_CHARS).casefold()
+    # dot of a long run of punctuation). Stored `text_key` values depend on this result: a
+    # change here needs a new step in `_ensure_derived`.
+    composed = unicodedata.normalize("NFC", text)
+    return _WHITESPACE.sub(" ", composed).strip().rstrip(_TRAILING_CHARS).casefold()
 
 
 def fact_text_key(text: str) -> str:
@@ -325,7 +329,7 @@ def backfill_fact_dates(conn: sqlite3.Connection, batch: int = 500) -> int:
     tz = timeutil.resolve_timezone("")
     while True:
         # Read and insert inside one write transaction (joining any outer transaction from
-        # `_ensure_fact_dates`) so two concurrent openers cannot observe the same unbackfilled
+        # `_ensure_derived`) so two concurrent openers cannot observe the same unbackfilled
         # rows and insert duplicates into `fact_dates`.
         with transaction(conn):
             rows = conn.execute(
@@ -357,19 +361,35 @@ def backfill_fact_dates(conn: sqlite3.Connection, batch: int = 500) -> int:
                 inserted += len(to_insert)
 
 
-# Marker in the SQLite header (`PRAGMA application_id`, otherwise unused by Ingatan) written only
-# after the `fact_dates` backfill finished, so a process that died halfway retries it.
+# Markers in the SQLite header (`PRAGMA application_id`, otherwise unused by Ingatan), written
+# only after the backfill they name finished, so a process that died halfway retries it.
 _FACT_DATES_DONE = 0x49474401
+_COMPOSED_KEYS_DONE = 0x49474402  # and the dates
 
 
-def _ensure_fact_dates(conn: sqlite3.Connection) -> None:
-    if int(conn.execute("PRAGMA application_id").fetchone()[0]) == _FACT_DATES_DONE:
+def _rekey_composed(conn: sqlite3.Connection) -> None:
+    """Renew the `text_key` of facts stored before the key composed its text (NFC). In a
+    transaction. Only a text that is not composed has another key now: almost none is."""
+    stale = [
+        (fact_text_key(str(row[1])), row[0])
+        for row in conn.execute("SELECT seq, text FROM facts")
+        if not unicodedata.is_normalized("NFC", str(row[1]))
+    ]
+    conn.executemany("UPDATE facts SET text_key = ? WHERE seq = ?", stale)
+
+
+def _ensure_derived(conn: sqlite3.Connection) -> None:
+    """Bring what is computed from the fact texts up to date, once per database."""
+    if int(conn.execute("PRAGMA application_id").fetchone()[0]) == _COMPOSED_KEYS_DONE:
         return
     with transaction(conn):
-        if int(conn.execute("PRAGMA application_id").fetchone()[0]) == _FACT_DATES_DONE:
+        done = int(conn.execute("PRAGMA application_id").fetchone()[0])
+        if done == _COMPOSED_KEYS_DONE:
             return
-        backfill_fact_dates(conn)
-        conn.execute(f"PRAGMA application_id = {_FACT_DATES_DONE}")
+        if done != _FACT_DATES_DONE:
+            backfill_fact_dates(conn)
+        _rekey_composed(conn)
+        conn.execute(f"PRAGMA application_id = {_COMPOSED_KEYS_DONE}")
 
 
 def _harden_file(path: Path) -> None:
@@ -613,7 +633,7 @@ def _upgrade(conn: sqlite3.Connection, target: Path) -> None:
     try:
         migrate(conn)
         _fill_text_keys(conn)
-        _ensure_fact_dates(conn)
+        _ensure_derived(conn)
     except Exception as exc:
         if snapshot is None:
             raise
@@ -701,7 +721,7 @@ def connect(
             if current == 0:
                 migrate(conn)
                 _fill_text_keys(conn)
-                _ensure_fact_dates(conn)
+                _ensure_derived(conn)
                 if target.stem == "global":
                     _seed_global_log_ids(conn)
             elif current == LATEST_VERSION and target.stem == "global":

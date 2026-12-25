@@ -6,6 +6,7 @@ import contextlib
 import json
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -166,8 +167,9 @@ _LINE_BREAKS = re.compile("\r\n?")
 
 
 def _strip_controls(text: str) -> str:
-    """`text` without control or bidi override chars; CRLF/CR become LF."""
-    return _CONTROLS.sub("", _LINE_BREAKS.sub("\n", text))
+    """`text` without control or bidi override chars; CRLF/CR become LF. Letters come out
+    composed (NFC), as in facts: `forget` looks for turns that quote a fact word for word."""
+    return unicodedata.normalize("NFC", _CONTROLS.sub("", _LINE_BREAKS.sub("\n", text)))
 
 
 def _clean(text: str, limit: int = TRUNCATE_AT) -> str:
@@ -585,11 +587,10 @@ def forget_quoting(ctx: Context, text: str) -> list[int]:
 
     if len(text.strip()) < QUOTE_MIN_CHARS:
         return []
+    quotes, params = scrub.quotes_sql(text)
     with transaction(ctx.business):
         rows = ctx.business.execute(
-            "SELECT id, agent FROM episodes "
-            "WHERE instr(user_text, ?) > 0 OR instr(assistant_text, ?) > 0 ORDER BY id",
-            (text, text),
+            f"SELECT id, agent FROM episodes WHERE {quotes} ORDER BY id", params
         ).fetchall()
         for row in rows:
             ctx.business.execute("DELETE FROM episodes WHERE id = ?", (row["id"],))

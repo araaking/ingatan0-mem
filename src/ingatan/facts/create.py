@@ -20,6 +20,7 @@ from ingatan.facts import backfill
 from ingatan.facts._util import (
     DEFAULT_REVIEW_DAYS,
     clean_list,
+    entity_set,
     fact_dict,
     is_closed,
     loads_list,
@@ -413,12 +414,12 @@ def _find_duplicate(
     metadata, not truth conditions, and an extracted fact with omitted or extra tags must
     not resurrect a retracted statement.
     """
-    ent_set = {e.casefold() for e in entities}
+    ent_set = entity_set(entities)
     for row in same_text_rows(
         ctx, conn, tier=tier, category=category, clean_text=clean_text, state=state
     ):
         if state != "retracted":
-            row_ents = {e.casefold() for e in loads_list(str(row["entities"]))}
+            row_ents = entity_set(loads_list(str(row["entities"])))
             if row_ents != ent_set:
                 continue
         return row
@@ -1013,11 +1014,11 @@ def _entity_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> sql
     A twin the caller linked the new fact to is skipped (it says they belong together); the
     first unlinked one is returned, else None.
     """
-    ent_set = {e.casefold() for e in prep.entities}
+    ent_set = entity_set(prep.entities)
     for row in same_text_rows(
         ctx, conn, tier=prep.tier, category=prep.category, clean_text=prep.clean_text
     ):
-        if {e.casefold() for e in loads_list(str(row["entities"]))} == ent_set:
+        if entity_set(loads_list(str(row["entities"]))) == ent_set:
             continue
         if str(row["id"]) in prep.linked_ids:
             continue
@@ -1229,7 +1230,7 @@ def _pending_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> st
     for two different entities is not collapsed into one proposal.
     """
     norm = normalize_fact_text(prep.clean_text)
-    ent_set = {e.casefold() for e in prep.entities}
+    ent_set = entity_set(prep.entities)
     rows = conn.execute(
         "SELECT id, json_extract(payload, '$.text') AS text, "
         "json_extract(payload, '$.category') AS category, "
@@ -1244,7 +1245,7 @@ def _pending_twin(ctx: Context, conn: sqlite3.Connection, prep: _Prepared) -> st
             and (p["category"] or "fact") == prep.category
             and normalize_fact_text(p["text"]) == norm
         ):
-            p_ents = {e.casefold() for e in loads_list(str(p["entities"] or "[]"))}
+            p_ents = entity_set(loads_list(str(p["entities"] or "[]")))
             if p_ents == ent_set:
                 return str(p["id"])
     return None

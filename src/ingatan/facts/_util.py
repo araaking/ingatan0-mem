@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -28,8 +29,11 @@ _LINE_BREAKS = re.compile("\r\n?")
 
 
 def strip_controls(text: str) -> str:
-    """`text` without control characters: CRLF and a lone CR become LF, tab and LF stay."""
-    return _CONTROLS.sub("", _LINE_BREAKS.sub("\n", text))
+    """`text` without control characters: CRLF and a lone CR become LF, tab and LF stay.
+
+    Letters come out composed (NFC). macOS and some input methods write "é" as "e" plus an
+    accent: the same text to a reader, but another string to every comparison."""
+    return unicodedata.normalize("NFC", _CONTROLS.sub("", _LINE_BREAKS.sub("\n", text)))
 
 
 def clean_text(text: str) -> str:
@@ -57,6 +61,12 @@ def clean_list(items: Iterable[str] | None) -> list[str]:
             seen.add(key)
             out.append(value)
     return out
+
+
+def entity_set(entities: Iterable[str]) -> set[str]:
+    """`entities` for a comparison: without case, and composed (rows from before letters were
+    composed at write time may not be)."""
+    return {unicodedata.normalize("NFC", e).casefold() for e in entities}
 
 
 def loads_list(raw: str) -> list[str]:
