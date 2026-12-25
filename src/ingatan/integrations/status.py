@@ -117,6 +117,8 @@ def inspect_all_integrations(
     agy_parts: list[str] = []
     if agy.mcp_configured:
         agy_parts.append("MCP")
+    if agy.older_ide_mcp_configured:
+        agy_parts.append("MCP (older IDE)")
     if agy.plugin_installed:
         agy_parts.append("plugin+hooks" if agy.hooks_installed else "plugin")
     if agy.shared_skill_installed:
@@ -127,7 +129,7 @@ def inspect_all_integrations(
         HarnessStatus(
             name="antigravity",
             detected=agy_det.detected,
-            configured=agy.mcp_configured and agy.plugin_installed,
+            configured=agy.mcp_configured and agy.plugin_installed and agy.hooks_installed,
             detail=" + ".join(agy_parts) if agy_parts else "not configured",
             warnings=agy.warnings,
         )

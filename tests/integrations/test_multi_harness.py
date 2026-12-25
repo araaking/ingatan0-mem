@@ -168,7 +168,7 @@ def test_antigravity_codex_opencode_pi_claude_global_installs(tmp_path: Path) ->
     for ch in agy_install.install_changes(home):
         _shared.write_change(ch)
     agy_mcp = json.loads(
-        (home / ".gemini" / "antigravity" / "mcp_config.json").read_text(encoding="utf-8")
+        (home / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8")
     )
     assert agy_mcp["mcpServers"]["ingatan"]["env"]["INGATAN_AGENT"] == "antigravity"
     plugin_dir = home / ".gemini" / "config" / "plugins" / "ingatan"

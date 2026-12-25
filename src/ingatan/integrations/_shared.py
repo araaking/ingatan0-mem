@@ -34,6 +34,7 @@ __all__ = [
     "diff_lines",
     "ensure_managed_text_file",
     "is_ephemeral_command",
+    "launcher_problem",
     "managed_env",
     "merge_json_file",
     "merge_managed_markdown",
@@ -212,6 +213,24 @@ def shell_command(cmd: str, *args: str, is_windows: bool | None = None) -> str:
     if use_windows:
         return " ".join([_quote_windows_arg(cmd), *(_quote_windows_arg(a) for a in args)])
     return " ".join([shlex.quote(cmd), *(shlex.quote(a) for a in args)])
+
+
+def launcher_problem(command: str, *, is_line: bool = False) -> str | None:
+    """What is wrong with the program a config file starts, or None. Nothing is started.
+
+    `command` is the program itself, or with `is_line` a shell command line. Only a full path
+    can be judged: it is what an uninstalled or moved Ingatan leaves behind in the files of
+    other programs. A bare name is looked up in the other program's PATH, not in this one.
+    """
+    program = command.strip()
+    if is_line:
+        with contextlib.suppress(ValueError):
+            words = shlex.split(program, posix=os.name != "nt")
+            program = words[0].strip('"') if words else ""
+    path = Path(program).expanduser() if program else None
+    if path is None or not path.is_absolute() or path.is_file():
+        return None
+    return f"starts {program}, which does not exist"
 
 
 def append_capped_log(path: Path, line: str, *, max_bytes: int = ERROR_LOG_MAX_BYTES) -> None:
