@@ -13,6 +13,8 @@ import pytest
 from ingatan.integrations import _shared, status
 from ingatan.integrations.antigravity import inspect_status, install
 
+ROOT = "C:" if os.name == "nt" else ""  # a path without a drive is not absolute on Windows
+
 
 def _install(home: Path) -> None:
     for change in install.install_changes(home, env={}):
@@ -115,8 +117,8 @@ def test_a_server_bundled_in_the_plugin_is_not_registered_again(tmp_path: Path) 
         ),
         (
             install.MCP_CONFIG_REL,
-            '{"mcpServers": {"ingatan": {"command": "/nowhere/ingatan"}}}',
-            "/nowhere/ingatan",
+            json.dumps({"mcpServers": {"ingatan": {"command": f"{ROOT}/nowhere/ingatan"}}}),
+            f"{ROOT}/nowhere/ingatan",
         ),
         (install.MCP_CONFIG_REL, "{oops", "cannot be read as JSON"),
         (
@@ -127,8 +129,16 @@ def test_a_server_bundled_in_the_plugin_is_not_registered_again(tmp_path: Path) 
         (install.PLUGIN_REL / "hooks.json", "[]", "not a JSON object"),
         (
             install.PLUGIN_REL / "hooks.json",
-            '{"m": {"Stop": [{"command": "\'/no where/ingatan\' hook stop"}]}}',
-            "/no where/ingatan",
+            json.dumps(
+                {
+                    "m": {
+                        "Stop": [
+                            {"command": _shared.shell_command(f"{ROOT}/no where/ingatan", "hook")}
+                        ]
+                    }
+                }
+            ),
+            f"{ROOT}/no where/ingatan",
         ),
         (
             install.PLUGIN_REL / "hooks.json",

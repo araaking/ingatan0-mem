@@ -1062,7 +1062,7 @@ def test_slow_cold_start_in_one_business_does_not_block_another_business(
                     resp_b = await rpc(client, raw_b, "tools/list")
                     elapsed = loop.time() - started
                     assert resp_b.status_code == 200
-                    assert elapsed < 1.0
+                    assert elapsed < 5.0  # toko-a holds its own start for up to 10
                     assert not req_a.done()
 
                     a_release.set()

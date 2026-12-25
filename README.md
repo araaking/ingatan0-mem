@@ -476,7 +476,7 @@ Pemeriksaan kode, dijalankan 2026-12-25 di Linux dengan Python 3.13 (perintahnya
 
 | Pemeriksaan | Hasil |
 |---|---|
-| Test (`pytest`) | 4.520 lulus, 5 dilewati (butuh model embedding lokal `INGATAN_TEST_MODEL_DIR`), 0 gagal |
+| Test (`pytest`) | 4.522 lulus, 5 dilewati (butuh model embedding lokal `INGATAN_TEST_MODEL_DIR`), 0 gagal |
 | Lint dan format (`ruff check`, `ruff format --check`) | bersih (557 berkas terformat) |
 | Type check (`pyright`) | 0 error, 0 peringatan |
 | Eval (`python -m evals`, 2026-12-25) | 107 lulus, 2 xfail, 1 dilewati, 0 gagal dari 110 skenario; 0 percobaan jaringan |
@@ -1058,7 +1058,7 @@ Code checks, run on 2026-12-25 on Linux with Python 3.13 (the commands are under
 
 | Check | Result |
 |---|---|
-| Tests (`pytest`) | 4,520 pass, 5 skipped (need the local embedding model `INGATAN_TEST_MODEL_DIR`), 0 fail |
+| Tests (`pytest`) | 4,522 pass, 5 skipped (need the local embedding model `INGATAN_TEST_MODEL_DIR`), 0 fail |
 | Lint and format (`ruff check`, `ruff format --check`) | clean (557 files formatted) |
 | Type check (`pyright`) | 0 errors, 0 warnings |
 | Evals (`python -m evals`, 2026-12-25) | 107 pass, 2 xfail, 1 skipped, 0 fail over 110 scenarios; 0 network attempts |

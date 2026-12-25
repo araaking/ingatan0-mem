@@ -56,7 +56,7 @@ def test_as_of_a_past_day_shows_what_held_when_it_ended(ctx, clock) -> None:
     [
         ("2026-12-20", "Asia/Jakarta", "2026-12-20T16:59:59Z"),
         ("2026-12-20", "UTC", "2026-12-20T23:59:59Z"),
-        ("2026-12-20", "America/Los_Angeles", "2026-12-21T07:59:59Z"),
+        ("2026-12-20", "-08:00", "2026-12-21T07:59:59Z"),
         ("2026-12-25", "UTC", "2026-12-25T05:00:00Z"),  # today: now
         ("2026-12-26", "UTC", "2026-12-26T23:59:59Z"),
         ("2026-12-20T08:30:00+07:00", "UTC", "2026-12-20T01:30:00Z"),  # a time is taken as it is
@@ -85,10 +85,10 @@ def test_nothing_found_in_the_past_is_not_reported_as_never_stored(ctx, clock) -
     ("valid_from", "stated", "zone", "wanted"),
     [
         ("2026-12-24T23:30:00Z", "2026-12-24", "Asia/Jakarta", "2026-12-25"),
-        ("2026-12-25T01:00:00Z", "2026-12-25", "America/Los_Angeles", "2026-12-24"),
+        ("2026-12-25T01:00:00Z", "2026-12-25", "-08:00", "2026-12-24"),
         ("2026-12-24T23:30:00Z", None, "UTC", "2026-12-24"),
         ("2026-12-24T23:30:00Z", "2025-01-31", "Asia/Jakarta", "2025-01-31"),  # an import says so
-        ("2026-12-25T00:00:00Z", "2026-12-25", "America/Los_Angeles", "2026-12-25"),  # a date
+        ("2026-12-25T00:00:00Z", "2026-12-25", "-08:00", "2026-12-25"),  # a date
     ],
 )
 def test_shown_date(valid_from, stated, zone, wanted) -> None:

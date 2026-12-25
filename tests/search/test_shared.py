@@ -681,11 +681,17 @@ def test_callers_that_never_prove_the_token_are_held_to_a_few_at_a_time(
     running.stop()
 
 
+@pytest.mark.parametrize("shutdown_wakes_a_reader", [True, False])
 @pytest.mark.parametrize("cap", ["MAX_PENDING_HANDSHAKES", "MAX_ACTIVE_CONNECTIONS"])
 def test_silent_connections_do_not_keep_a_caller_waiting(
-    model: list[list[str]], monkeypatch: pytest.MonkeyPatch, cap: str
+    model: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    cap: str,
+    shutdown_wakes_a_reader: bool,
 ) -> None:
     """Another user of the machine can connect to the port, and could hold every slot."""
+    if not shutdown_wakes_a_reader:  # as on Windows
+        monkeypatch.setattr(socket.socket, "shutdown", lambda _self, _how: None)
     monkeypatch.setattr(shared, cap, 3)
     running = Process().start()
     state = shared._read_state()  # pyright: ignore[reportPrivateUsage]

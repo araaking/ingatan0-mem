@@ -46,7 +46,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -86,6 +86,7 @@ _HANDSHAKE_SECONDS = 5.0
 _REQUEST_SECONDS = 60.0
 _CONTROL_SECONDS = 2.0
 _TICK_SECONDS = 0.25
+_LOOK_UP_SECONDS = 0.1  # how often a waiting handshake checks whether it was dropped
 _OWNERSHIP_CHECK_SECONDS = 1.0
 # Connections that have not proved the token yet, at most this many at once. Each holds a
 # thread and a file descriptor for up to `_HANDSHAKE_SECONDS`; past this the process waits
@@ -308,16 +309,34 @@ class _Deadline:
     A socket timeout alone bounds each read: a peer that sends one byte just in time, again
     and again, keeps the other side waiting as long as it likes. Every send and every read
     of an exchange takes what is left until its deadline instead.
+
+    With `given_up`, a read looks up every `_LOOK_UP_SECONDS` whether it returns True and ends
+    then. Another thread cannot end the read by shutting the socket down: Windows leaves it
+    waiting.
     """
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, seconds: float, given_up: Callable[[], bool] | None = None) -> None:
         self._at = time.monotonic() + seconds
+        self._given_up = given_up
 
     def apply(self, sock: socket.socket) -> None:
         left = self._at - time.monotonic()
         if left <= 0:
             raise TimeoutError("the exchange took longer than its time limit")
+        if self._given_up is not None:
+            if self._given_up():
+                raise ConnectionError("the connection was given up")
+            left = min(left, _LOOK_UP_SECONDS)
         sock.settimeout(left)
+
+    def read(self, sock: socket.socket, size: int) -> bytes:
+        while True:
+            self.apply(sock)
+            try:
+                return sock.recv(size)
+            except TimeoutError:
+                if self._given_up is None:
+                    raise
 
 
 def _send(sock: socket.socket, payload: bytes, deadline: _Deadline) -> None:
@@ -329,8 +348,7 @@ def _receive_exactly(sock: socket.socket, count: int, deadline: _Deadline) -> by
     chunks: list[bytes] = []
     remaining = count
     while remaining:
-        deadline.apply(sock)
-        chunk = sock.recv(min(remaining, 1024 * 1024))
+        chunk = deadline.read(sock, min(remaining, 1024 * 1024))
         if not chunk:
             raise ConnectionError("the other side closed the connection")
         chunks.append(chunk)
@@ -791,10 +809,15 @@ class _Server:
             oldest = next(iter(self._pending), None)
             if oldest is None or time.monotonic() - self._pending[oldest] < PENDING_GRACE_SECONDS:
                 return
+            # Its thread sees that it is off the list, closes the socket and gives the slots
+            # back: at once where the shutdown wakes it, else when it looks up.
             del self._pending[oldest]
-            # Its thread wakes up, closes the socket and gives the slots back.
             with contextlib.suppress(OSError):
                 oldest.shutdown(socket.SHUT_RDWR)
+
+    def _was_dropped(self, conn: socket.socket) -> bool:
+        with self._lock:
+            return conn not in self._pending
 
     def cancel_accepted(self) -> None:
         """Roll back `accepted()` and both concurrency slots if handler thread start failed."""
@@ -830,7 +853,7 @@ class _Server:
         try:
             with conn:
                 try:
-                    handshake = _Deadline(_HANDSHAKE_SECONDS)
+                    handshake = _Deadline(_HANDSHAKE_SECONDS, lambda: self._was_dropped(conn))
                     theirs = _receive(conn, _NONCE_BYTES, handshake)
                     mine = secrets.token_bytes(_NONCE_BYTES)
                     _send(conn, mine + _proof(self.token, b"server", theirs, mine), handshake)
