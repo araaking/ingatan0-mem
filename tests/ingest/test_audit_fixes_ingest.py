@@ -24,7 +24,8 @@ def test_closing_hashes_is_linear_on_long_whitespace_heading() -> None:
     elapsed = time.monotonic() - started
     assert elapsed < 0.5, f"split_sections took too long ({elapsed:.3f}s)"
     assert len(sections) == 1
-    assert sections[0].heading == "judul" + (" " * 50_000) + "akhir"
+    # A title is kept on one line, with single spaces (Markdown shows it the same way).
+    assert sections[0].heading == "judul akhir"
 
 
 def test_closing_hashes_preserves_commonmark_semantics() -> None:
