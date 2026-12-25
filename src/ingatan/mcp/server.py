@@ -30,6 +30,7 @@ from ingatan.db import health
 from ingatan.errors import ConfigError, IngatanError, StoreDamagedError
 from ingatan.facts import backfill
 from ingatan.mcp import formatters, schemas
+from ingatan.mcp.arguments import CheckedServer
 from ingatan.mcp.formatters import (
     _history_text,
     _remember_text,
@@ -642,7 +643,7 @@ _Invoke = Callable[[str | None, Callable[[Context], str]], Awaitable[str]]
 
 
 def _register(
-    server: MCPServer,
+    server: CheckedServer,
     spec: _ToolSpec,
     invoke: _Invoke,
     *,
@@ -683,6 +684,7 @@ def _register(
         annotations=annotations,
         structured_output=False,
     )(tool)
+    server.declare(spec.name, signature.parameters)
 
 
 def new_session_tag(client_session: str | None = None) -> str:
@@ -741,7 +743,11 @@ def build_server(
     With `damaged=True`, `ctx` is a `damaged_context`: each call tries to open the store and
     answers with what is wrong until that works, for instance after `ingatan repair`.
     """
-    server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS)
+    server = CheckedServer(
+        SERVER_NAME,
+        instructions=INSTRUCTIONS,
+        fixed={"business": ctx.scope.business, "agent": ctx.scope.agent},
+    )
     gate = asyncio.Lock()
     own_ledger = RecallLedger()
     session_tag = new_session_tag()
@@ -869,11 +875,12 @@ def build_multi_server(
                 damaged_file = await asyncio.to_thread(_note_failure, failed.scope, exc)
             raise _error(exc, home, damaged_file=damaged_file) from exc
 
-    server = MCPServer(
+    server = CheckedServer(
         SERVER_NAME,
         instructions=(
             INSTRUCTIONS + f" Pass `business` on every call. Allowed: {', '.join(allowed)}."
         ),
+        fixed={"agent": agent},
     )
 
     async def invoke(business: str | None, fn: Callable[[Context], str]) -> str:
