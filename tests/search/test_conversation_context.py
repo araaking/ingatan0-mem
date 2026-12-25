@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import math
+import random
+
 import pytest
 
 from ingatan import facts, search
 from ingatan.scope import Context, Scope, open_context
 from ingatan.search import _ranking
-from ingatan.search.lexical import CONVERSATION_WEIGHT, RRF_K
+from ingatan.search.lexical import CONVERSATION_SPAN, CONVERSATION_WEIGHT, RRF_K
 
 
 def _save(ctx: Context, text: str, session: str | None = None, *, tier: str = "business") -> str:
@@ -106,3 +109,33 @@ def test_private_turns_of_another_agent_lend_no_context(ctx: Context) -> None:
     after = search.recall(ctx, "jadwal gudang pelabuhan", touch=False, explain=True)
     assert [h.id for h in after.facts] == [h.id for h in before.facts] == [mine]
     assert "conversation" not in after.explanations[mine].signals
+
+
+def test_context_fades_when_a_session_moves_on_to_another_subject(ctx: Context) -> None:
+    # One agent session, two subjects. Both turns say only "jadwal"; one stands next to the
+    # talk about the warehouse, the other forty turns later.
+    _save(ctx, "Gudang pelabuhan butuh rak baru.", "sesi-kerja")
+    near = _save(ctx, "Jadwal pasangnya hari Senin.", "sesi-kerja")
+    for i in range(40):
+        _save(ctx, f"Desain brosur versi {i} dikirim ke percetakan.", "sesi-kerja")
+    far = _save(ctx, "Jadwal cetaknya hari Kamis.", "sesi-kerja")
+    result = search.recall(ctx, "jadwal gudang pelabuhan", touch=False, explain=True)
+    share = {fid: result.explanations[fid].signals["conversation"].raw_score for fid in (near, far)}
+    assert share[near] > 2 * share[far]
+
+
+def test_faded_mentions_equal_the_sum_over_all_pairs() -> None:
+    rnd = random.Random(7)
+    turns = sorted((rnd.randint(0, 60), f"f{i}") for i in range(40))
+    term_hits = {
+        fid: {idx: rnd.choice([1.0, 0.25]) for idx in range(5) if rnd.random() < 0.4}
+        for _turn, fid in turns
+    }
+    near = _ranking._faded_mentions(turns, term_hits)
+    for turn, fid in turns:
+        expected: dict[int, float] = {}
+        for other, other_fid in turns:
+            for idx, strength in term_hits[other_fid].items():
+                fade = math.exp(-abs(turn - other) / CONVERSATION_SPAN)
+                expected[idx] = expected.get(idx, 0.0) + strength * fade
+        assert near[fid] == pytest.approx(expected)

@@ -28,6 +28,7 @@ from ingatan.search.feedback import feedback_for_facts
 from ingatan.search.lexical import (
     _WORD,
     CONVERSATION_K,
+    CONVERSATION_SPAN,
     CONVERSATION_WEIGHT,
     COVERAGE_WEIGHT,
     DATE_WEIGHT,
@@ -418,6 +419,38 @@ def _apply_date_and_entity_signals(
     return near_date_scores, entity_counts_map, total_valid
 
 
+def _turn_of(cand: _Candidate) -> int:
+    """Where the fact stands in its conversation: its turn number, else its order of saving."""
+    for name in ("source_seq", "seq"):
+        if name in cand.keys and cand.row[name] is not None:
+            return int(cand.row[name])
+    return 0
+
+
+def _faded_mentions(
+    turns: Sequence[tuple[int, str]], term_hits: Mapping[str, Mapping[int, float]]
+) -> dict[str, dict[int, float]]:
+    """For every fact, how often each query word is said near it, its own words included.
+
+    A mention `d` turns away counts `exp(-d / CONVERSATION_SPAN)`. That product form lets one
+    pass forward and one backward add up all pairs, so a long conversation stays linear.
+    """
+    near: dict[str, dict[int, float]] = {fid: dict(term_hits[fid]) for _turn, fid in turns}
+    for direction in (turns, turns[::-1]):
+        carried: dict[int, float] = {}
+        previous: int | None = None
+        for turn, fid in direction:
+            if previous is not None:
+                fade = math.exp(-abs(turn - previous) / CONVERSATION_SPAN)
+                carried = {idx: n * fade for idx, n in carried.items()}
+            for idx, n in carried.items():
+                near[fid][idx] = near[fid].get(idx, 0.0) + n
+            for idx, n in term_hits[fid].items():
+                carried[idx] = carried.get(idx, 0.0) + n
+            previous = turn
+    return near
+
+
 def _apply_conversation_context(
     pool: Mapping[str, _Candidate],
     term_hits: Mapping[str, Mapping[int, float]],
@@ -426,39 +459,35 @@ def _apply_conversation_context(
     scores: dict[str, float],
     record_fn: Callable[[str, str, int | None, float, float, float], None] | None,
 ) -> None:
-    """Credit a fact for query words that other candidates of its conversation contain.
+    """Credit a fact for query words that nearby candidates of its conversation contain.
 
     People do not repeat the subject in every turn: "how is the new puppy?" is answered by
     "she is learning commands", whose own words match nothing. The share of the question that
-    the candidates of one conversation cover together is what tells that turn from a stray one.
+    the turns around it cover together is what tells that turn from a stray one.
 
     A fact saved on its own has no conversation to look at, so its own coverage stands in for
     it: a stand-alone fact that matches the whole question can never lose to talk around a
     subject. When no two candidates share a conversation there is no evidence to weigh and
     nothing is added.
     """
-    conversation_of = {
-        fid: _session_of(cand.row, keys=cand.keys, cand=cand) for fid, cand in pool.items()
-    }
-    members: dict[str, list[str]] = {}
-    for fid, conversation in conversation_of.items():
-        if conversation:
-            members.setdefault(conversation, []).append(fid)
-    if all(len(fids) < 2 for fids in members.values()):
+    conversations: dict[tuple[int, str], list[tuple[int, str]]] = {}
+    context: dict[str, float] = {}
+    for fid, cand in pool.items():
+        session = _session_of(cand.row, keys=cand.keys, cand=cand)
+        if session:
+            conversations.setdefault((id(cand.conn), session), []).append((_turn_of(cand), fid))
+        else:
+            context[fid] = coverage[fid]
+    if all(len(turns) < 2 for turns in conversations.values()):
         return
     total_weight = sum(term_weights.values())
-    context: dict[str, float] = {}
-    for conversation, fids in members.items():
-        mentions: dict[int, float] = {}
-        for fid in fids:
-            for idx, strength in term_hits[fid].items():
-                mentions[idx] = mentions.get(idx, 0.0) + strength
-        context[conversation] = (
-            sum(term_weights[idx] * n / (n + CONVERSATION_K) for idx, n in mentions.items())
-            / total_weight
-        )
-    for fid, conversation in conversation_of.items():
-        share = context[conversation] if conversation else coverage[fid]
+    for turns in conversations.values():
+        for fid, mentions in _faded_mentions(sorted(turns), term_hits).items():
+            context[fid] = (
+                sum(term_weights[idx] * n / (n + CONVERSATION_K) for idx, n in mentions.items())
+                / total_weight
+            )
+    for fid, share in context.items():
         if share <= 0.0:
             continue
         delta = CONVERSATION_WEIGHT * share / (RRF_K + 1)
