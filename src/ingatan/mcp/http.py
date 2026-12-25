@@ -61,6 +61,8 @@ HTTP_KEEP_ALIVE_SECONDS = 5
 # How long a client with a valid token may take to send one request body.
 BODY_TIMEOUT_SECONDS = 30.0
 MAX_TOKEN_CHARS = 512
+# Client addresses whose failed attempts are remembered.
+MAX_THROTTLED_ADDRESSES = 10_000
 
 # The SDK's own Host/Origin check (DNS-rebinding protection) is switched off on purpose. By
 # default the SDK only allows loopback Host headers when it binds to loopback, and with any
@@ -481,17 +483,18 @@ class HTTPApp:
         now = time.monotonic()
         ip = self._client_ip(scope)
         with contextlib.suppress(Exception):
-            attempts = [t for t in self._failed_auth.get(ip, []) if now - t < 60.0]
+            attempts = [t for t in self._failed_auth.pop(ip, []) if now - t < 60.0]
             attempts.append(now)
             self._failed_auth[ip] = attempts
-            if len(self._failed_auth) > 10_000:
-                expired = [
-                    k for k, ts in self._failed_auth.items() if not any(now - t < 60.0 for t in ts)
-                ]
-                for key in expired:
-                    self._failed_auth.pop(key, None)
-                while len(self._failed_auth) > 10_000:
-                    self._failed_auth.pop(next(iter(self._failed_auth)), None)
+            # The entry just written is last, so the first is the one quiet for longest: drop
+            # from there. A scan for expired entries let a sender with many addresses (one
+            # IPv6 network has plenty) make every refused request walk all of them.
+            while True:
+                first = next(iter(self._failed_auth))
+                expired = now - self._failed_auth[first][-1] >= 60.0
+                if not expired and len(self._failed_auth) <= MAX_THROTTLED_ADDRESSES:
+                    break
+                del self._failed_auth[first]
 
     async def _http(self, scope: ASGIScope, receive: Receive, send: Send) -> None:
         path = scope["path"]
