@@ -28,9 +28,8 @@ def test_ts_plugins_neutralize_context_tags_before_wrapping() -> None:
     oc = render_opencode_plugin("ingatan", {"INGATAN_AGENT": "opencode"})
     pi = render_pi_extension("ingatan", {"INGATAN_AGENT": "pi"})
     for src in (oc, pi):
-        assert "neutralizeContextTags" in src
-        assert r"/<\s*\/?\s*ingatan-context\s*>/gi" in src
-        wrapped = r"`<ingatan-context>\n${neutralizeContextTags(brief)}\n</ingatan-context>`"
+        # What it does to the tags: test_typescript_plugins.py.
+        wrapped = r"`<ingatan-context>\n${neutralizeTags(brief)}\n</ingatan-context>`"
         assert src.count("</ingatan-context>") == src.count(wrapped) == 1
 
 

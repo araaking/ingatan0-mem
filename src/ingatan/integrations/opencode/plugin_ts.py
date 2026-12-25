@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 
+from ingatan.integrations._typescript import NEUTRALIZE_TAGS
+
 __all__ = ["PLUGIN_VERSION", "render_opencode_plugin"]
 
 # In the first line of the file. Version 1 gave OpenCode 1 the brief for the title of a
@@ -34,7 +36,6 @@ const HEADLESS = process.argv.slice(2).includes("run");
 const MAX_SESSIONS = 128;
 const MAX_MESSAGES = 512;
 const MAX_TURNS = 512;
-const CONTEXT_TAG_RE = /<\\s*\\/?\\s*ingatan-context\\s*>/gi;
 
 const briefPromises = new Map<string, Promise<string>>();
 const childSessions = new Set<string>();
@@ -64,9 +65,7 @@ function addBounded<T>(set: Set<T>, value: T, limit: number): void {
   set.add(value);
 }
 
-function neutralizeContextTags(text: string): string {
-  return text.replace(CONTEXT_TAG_RE, "[ingatan-context]");
-}
+__NEUTRALIZE_TAGS__
 
 function childEnv(): NodeJS.ProcessEnv {
   return { ...process.env, ...BASE_ENV };
@@ -103,7 +102,7 @@ function fetchBrief(cwd: string, sessionID: string, child: boolean): Promise<str
       const parsed = JSON.parse(stdout || "{}");
       const brief = typeof parsed.brief === "string" ? parsed.brief.trim() : "";
       return brief
-        ? `<ingatan-context>\\n${neutralizeContextTags(brief)}\\n</ingatan-context>`
+        ? `<ingatan-context>\\n${neutralizeTags(brief)}\\n</ingatan-context>`
         : "";
     } catch {
       return "";
@@ -344,7 +343,8 @@ export default { id: "ingatan", server: hooksV1, setup: setupV2 };
 
 def render_opencode_plugin(cmd: str, env: Mapping[str, str]) -> str:
     return (
-        _TEMPLATE.replace("__VERSION__", str(PLUGIN_VERSION))
+        _TEMPLATE.replace("__NEUTRALIZE_TAGS__", NEUTRALIZE_TAGS)
+        .replace("__VERSION__", str(PLUGIN_VERSION))
         .replace("__INGATAN_CMD__", json.dumps(cmd, ensure_ascii=False))
         .replace("__BASE_ENV__", json.dumps(dict(env), ensure_ascii=False))
         .lstrip("\n")
