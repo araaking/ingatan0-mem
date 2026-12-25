@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -128,3 +129,16 @@ def test_the_layering_rule_names_the_extract_module_in_both_guides() -> None:
     contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
     assert "ingest -> extract -> mcp" in agents
     assert "`ingest`, `extract`, `mcp`" in contributing
+
+
+def test_every_workflow_action_is_pinned_to_a_commit() -> None:
+    """A tag can be moved to other code; the release job may publish to PyPI."""
+    uses = [
+        (path.name, line.strip())
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if re.match(r"\s*(- )?uses:", line)
+    ]
+    assert uses
+    for name, line in uses:
+        assert re.search(r"@[0-9a-f]{40} # v\d", line), f"{name}: {line}"
