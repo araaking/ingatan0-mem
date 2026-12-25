@@ -838,6 +838,11 @@ def _track_call(scope: Scope, session_id: str, key: str, failed: bool) -> bool:
                 burst = tracker.record_failure(name, "", at) is not None
         if burst:  # say it once; another burst has to build up again
             events = [e for e in events if e[1] != digest]
+    if not failed and all(ok for _, _, ok in events):
+        # No failure left in the window: without the file the next success costs nothing.
+        with contextlib.suppress(OSError):
+            path.unlink()
+        return burst
     path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         scope.home.chmod(0o700)

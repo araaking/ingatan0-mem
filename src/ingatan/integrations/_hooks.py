@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ingatan import timeutil
+from ingatan.integrations._quick import codex_exit_code
 from ingatan.scope import Scope
 
 __all__ = [
@@ -192,39 +193,6 @@ def normalize_hook_payload(
         agent_type=_first_str(payload, ("agent_type", "agentType")).strip(),
         tool_use_id=_first_str(payload, ("tool_use_id",)).strip(),
     )
-
-
-_SESSION_TAIL_BYTES = 2 * 1024 * 1024
-
-
-def codex_exit_code(transcript_path: str, tool_use_id: str) -> int | None:
-    """How a Codex command ended, or None when that cannot be told.
-
-    Codex hands PostToolUse the output of a command as plain text, without its exit code
-    (0.179). By then its session file has a `CommandExecution` item for the call, with the
-    code; a command that still runs has none.
-    """
-    if not transcript_path or not tool_use_id:
-        return None
-    try:
-        with open(transcript_path, "rb") as handle:
-            size = handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, size - _SESSION_TAIL_BYTES))
-            data = handle.read(_SESSION_TAIL_BYTES)
-    except OSError:
-        return None
-    wanted = tool_use_id.encode("utf-8", errors="replace")
-    for line in reversed(data.split(b"\n")):
-        if b'"CommandExecution"' not in line or wanted not in line:
-            continue
-        try:
-            item = json.loads(line)["payload"]["item"]
-            code = item["exit_code"] if item["id"] == tool_use_id else None
-        except (ValueError, LookupError, TypeError):
-            continue
-        if isinstance(code, int) and not isinstance(code, bool):
-            return code
-    return None
 
 
 def format_hook_output(harness: str, event: str, text: str | None) -> str | None:

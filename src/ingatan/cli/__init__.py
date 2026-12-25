@@ -101,6 +101,14 @@ def _dispatch_hook(argv: Sequence[str]) -> bool:
     if parsed is None:
         return False
     event, harness, agent = parsed
+    from ingatan.integrations._quick import answer
+
+    done = answer(event, harness)
+    if done is not None:
+        with contextlib.suppress(OSError, ValueError):
+            sys.stdout.write(done)
+            sys.stdout.flush()
+        return True
     try:
         import inspect
 
