@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from ingatan import audit, facts, proposals, search
+from ingatan import audit, facts, proposals, search, timeutil
 from ingatan.cli.commands import app as cli_app
 from ingatan.errors import ValidationError
 from ingatan.facts.export import export_facts
@@ -138,3 +139,39 @@ def test_two_proposals_for_one_slot_open_a_conflict_when_both_are_approved(
     (pair,) = open_pairs(ctx)
 
     assert {pair.fact_a, pair.fact_b} == {first, second}
+
+
+def test_a_repeat_with_a_slot_gives_the_open_fact_that_slot(ctx: Context) -> None:
+    holder = facts.remember(ctx, "Ongkos antar 15 ribu", tier="business", slot="tarif:kirim")
+    plain = facts.remember(ctx, "Pengiriman gratis bulan ini", tier="business")
+    assert plain.fact_id is not None and holder.fact_id is not None and open_pairs(ctx) == []
+
+    again = facts.remember(ctx, "pengiriman gratis bulan ini.", tier="business", slot="tarif:kirim")
+
+    assert again.fact_id == plain.fact_id
+    assert f"already held by {holder.fact_id}" in again.message
+    (pair,) = open_pairs(ctx)
+    assert {pair.fact_a, pair.fact_b} == {holder.fact_id, plain.fact_id}
+
+    other = facts.remember(ctx, "Pengiriman gratis bulan ini", tier="business", slot="promo")
+    assert "It keeps its slot 'tarif:kirim'" in other.message
+    for entry in audit.entries(ctx, fact_id=plain.fact_id, newest_first=True)[:2]:
+        audit.undo(ctx, entry.id)
+    row = ctx.business.execute("SELECT slot FROM facts WHERE id = ?", (plain.fact_id,)).fetchone()
+    assert row["slot"] is None and open_pairs(ctx) == []
+
+
+def test_a_repeat_with_a_review_date_moves_the_review_there(ctx: Context) -> None:
+    timeutil.set_now(datetime(2026, 11, 11, 9, tzinfo=timezone.utc))
+    fact_id = facts.remember(ctx, "Promo ongkir masih berlaku").fact_id
+    assert fact_id is not None
+
+    def review() -> tuple[str, int]:
+        query = "SELECT review_after, review_interval_days FROM facts WHERE id = ?"
+        return tuple(ctx.business.execute(query, (fact_id,)).fetchone())
+
+    before = review()
+    facts.remember(ctx, "Promo ongkir masih berlaku", review_after="2026-11-16")
+    assert review() == ("2026-11-16T00:00:00Z", 5)
+    audit.undo(ctx, audit.entries(ctx, newest_first=True)[0].id)
+    assert review() == before

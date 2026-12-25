@@ -618,10 +618,14 @@ def _undo_confirm(
     assert entry.fact_id is not None
     row = _fact(conn, entry.fact_id)
     changed = row["review_after"] != after.get("review_after")
-    # A repeated `remember` also merged keywords and entities and may have pinned the fact
-    # (its entry holds them); `apply_decay` logs `confidence` and `confirm` logs `evidence`.
+    # A repeated `remember` also merged keywords and entities and may have pinned the fact,
+    # given it a slot or another review interval (its entry holds what it changed);
+    # `apply_decay` logs `confidence` and `confirm` logs `evidence`.
+    plain = ("slot", "review_interval_days")
     restore = [
-        key for key in ("keywords", "entities", "pinned", "confidence", "evidence") if key in before
+        key
+        for key in ("keywords", "entities", "pinned", "confidence", "evidence", *plain)
+        if key in before
     ]
     for key in restore:
         if key == "pinned":
@@ -638,6 +642,8 @@ def _undo_confirm(
                 changed = True
         elif key == "evidence":
             changed = changed or str(row[key]) != after.get(key)
+        elif key in plain:
+            changed = changed or row[key] != after.get(key)
         else:
             changed = changed or json.loads(row[key]) != after.get(key)
     if changed:
@@ -699,6 +705,8 @@ def _undo_confirm(
             stored = float(value)
         elif key == "evidence":
             stored = str(value)
+        elif key in plain:
+            stored = value
         else:
             stored = json.dumps(value, ensure_ascii=False)
         conn.execute(f"UPDATE facts SET {key} = ? WHERE id = ?", (stored, row["id"]))
@@ -709,6 +717,8 @@ def _undo_confirm(
     undo_after["reopened_conflicts"] = _reopen_pairs(
         ctx, after.get("resolved_conflicts"), "confirm"
     )
+    if after.get("conflicts_with"):  # opened because the fact got a slot
+        undo_after["resolved_conflicts"] = _resolve_opened(ctx, entry.fact_id, after)
     return undo_before, undo_after
 
 
@@ -798,6 +808,14 @@ def _undo_conflict(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Resolve the pairs this entry opened (and no other pair of the fact)."""
     assert entry.fact_id is not None
+    return (
+        {"resolved_conflicts": []},
+        {"resolved_conflicts": _resolve_opened(ctx, entry.fact_id, after)},
+    )
+
+
+def _resolve_opened(ctx: Context, fact_id: str, after: Any) -> list[int]:
+    """Resolve the still open pairs of `fact_id` that an entry names in `conflicts_with`."""
     now = timeutil.iso(timeutil.now())
     others = after.get("conflicts_with")
     resolved: list[int] = []
@@ -805,7 +823,7 @@ def _undo_conflict(
         rows = ctx.business.execute(
             "SELECT id FROM conflicts WHERE resolved_at IS NULL AND "
             "((fact_a = :id AND fact_b = :other) OR (fact_a = :other AND fact_b = :id))",
-            {"id": entry.fact_id, "other": str(other)},
+            {"id": fact_id, "other": str(other)},
         ).fetchall()
         for row in rows:
             ctx.business.execute(
@@ -813,7 +831,7 @@ def _undo_conflict(
                 (now, row["id"]),
             )
             resolved.append(int(row["id"]))
-    return ({"resolved_conflicts": []}, {"resolved_conflicts": resolved})
+    return resolved
 
 
 def _undo_retract(
