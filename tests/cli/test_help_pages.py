@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
+import click
 import pytest
 import typer
 from typer.testing import CliRunner
@@ -29,10 +30,11 @@ def _words(text: str) -> str:
 
 
 @pytest.mark.parametrize("path", PAGES, ids=lambda path: " ".join(path) or "ingatan")
-def test_help_page_loses_no_text(path: tuple[str, ...]) -> None:
-    result = CliRunner().invoke(app, [*path, "--help"], env={"COLUMNS": "300", "TERM": "dumb"})
+def test_help_page_loses_no_text(path: tuple[str, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("typer.rich_utils.MAX_WIDTH", 300)  # no text broken into columns
+    result = CliRunner().invoke(app, [*path, "--help"])
     assert result.exit_code == 0
-    shown = _words(result.output)
+    shown = _words(click.unstyle(result.output))  # CI makes typer colour its help
     command = PAGES[path]
     texts = [command.help, *(getattr(param, "help", None) for param in command.params)]
     if not getattr(command, "commands", None) or command.help:
