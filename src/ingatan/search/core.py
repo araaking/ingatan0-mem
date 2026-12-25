@@ -960,6 +960,7 @@ def recall(
         coverage_bonuses,
         corpus_dfs=corpus_dfs,
         total_valid=total_valid,
+        record_fn=_record,
     )
 
     dropped: dict[str, str] | None = {} if explain else None
