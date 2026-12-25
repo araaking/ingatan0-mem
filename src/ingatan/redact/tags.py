@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from ingatan.redact.hidden import strip_hidden
+
 __all__ = [
     "CONTEXT_TAG",
     "DEFAULT_STRIP_TAGS",
@@ -47,8 +49,9 @@ _WRAPPER_TAG_RE = re.compile(
 def neutralize_context_tags(text: str, replacement: str | None = None) -> str:
     """Rewrite every wrapper tag in `text` in square brackets, so that stored data cannot
     open or close a block of the host or of Ingatan (`</system-reminder>` becomes
-    `[/system-reminder]`), or replace each by `replacement`. The result is never longer
-    than `text` when no replacement is given."""
+    `[/system-reminder]`), or replace each by `replacement`. Characters nobody sees go too:
+    text stored before they were removed on writing may still hold some. The result is never
+    longer than `text` when no replacement is given."""
 
     def bracketed(match: re.Match[str]) -> str:
         if replacement is not None:
@@ -56,7 +59,7 @@ def neutralize_context_tags(text: str, replacement: str | None = None) -> str:
         name = match.group(2).lower()
         return f"[{CONTEXT_TAG}]" if name.startswith("ingatan") else f"[{match.group(1)}{name}]"
 
-    return _WRAPPER_TAG_RE.sub(bracketed, text)
+    return _WRAPPER_TAG_RE.sub(bracketed, strip_hidden(text))
 
 
 def strip_blocks(text: str, *, tags: Sequence[str] = DEFAULT_STRIP_TAGS) -> tuple[str, bool]:
