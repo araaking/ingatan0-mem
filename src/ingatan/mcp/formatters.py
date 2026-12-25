@@ -46,7 +46,7 @@ def _source_text(source: dict[str, Any], remote: bool = False) -> str:
     for key in ("document", "session"):
         # A server's own session tag means nothing to a reader and is not shown.
         if source.get(key) and not (key == "session" and is_server_session(source[key])):
-            value = str(source[key])
+            value = _flat(str(source[key]))
             # A remote client sees the file name only, as for notes (`_note_location`).
             parts.append(f"{key}: {_file_name(value) if remote and key == 'document' else value}")
     return ", ".join(parts)
@@ -84,8 +84,9 @@ def _hide_server_sessions(value: Any) -> Any:
 
 
 def _note_location(path: str, remote: bool) -> str:
-    """Where a note came from. A remote client sees only its folder and file name: the
-    full path names the server's user and folder layout."""
+    """Where a note came from, on one line. A remote client sees only its folder and file
+    name: the full path names the server's user and folder layout."""
+    path = _flat(path)
     if not remote:
         return path
     parts = PurePosixPath(path.replace("\\", "/")).parts
@@ -161,15 +162,21 @@ def _format_related(rel: search.FactHit) -> str:
 
 
 def _note_excerpt(note: search.NoteHit) -> str:
+    """The start of a note, every line marked as quoted.
+
+    The text comes from a file somebody else may have written. Without the mark a line of it
+    could read as a line of this answer: a heading, a `[f_...]` fact with its status, or the
+    end of the excerpts.
+    """
     excerpt = note.text.strip()
     if len(excerpt) > NOTE_EXCERPT_CHARS:
         excerpt = excerpt[:NOTE_EXCERPT_CHARS].rstrip() + "…"
-    return excerpt
+    return "\n".join(f"| {line}".rstrip() for line in excerpt.splitlines())
 
 
 def _format_note(note: search.NoteHit, *, remote: bool) -> str:
     excerpt = _note_excerpt(note)
-    return f"--- {_note_location(note.path, remote)} > {note.heading}\n{excerpt}"
+    return f"--- {_note_location(note.path, remote)} > {_flat(note.heading)}\n{excerpt}"
 
 
 def _format_notes(notes: Sequence[search.NoteHit], *, remote: bool) -> list[str]:
@@ -192,7 +199,7 @@ def _format_notes(notes: Sequence[search.NoteHit], *, remote: bool) -> list[str]
         else:
             parts = [f"--- {_note_location(group[0].path, remote)} ({len(group)} excerpts)"]
             for note in group:
-                parts.append(f"> {note.heading}\n{_note_excerpt(note)}")
+                parts.append(f"> {_flat(note.heading)}\n{_note_excerpt(note)}")
             blocks.append("\n".join(parts))
         index = end
     return blocks

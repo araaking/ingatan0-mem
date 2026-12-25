@@ -97,6 +97,7 @@ from ingatan.mcp.schemas import (
     _param,
     _ToolSpec,
 )
+from ingatan.redact.tags import neutralize_context_tags
 from ingatan.scope import (
     DEFAULT_EPISODE_SHARE,
     DEFAULT_MAX_PINNED,
@@ -666,7 +667,8 @@ def _register(
             values["ledger"] = ledger_provider(target)
         if spec.uses_session and session_provider is not None:
             values["session"] = session_provider()
-        return await invoke(target, lambda ctx: spec.run(ctx, **values))
+        reply = await invoke(target, lambda ctx: spec.run(ctx, **values))
+        return neutralize_context_tags(reply)  # stored text must not imitate the host
 
     tool.__signature__ = signature  # pyright: ignore[reportFunctionMemberAccess]
     tool.__name__ = f"{spec.name}_tool"

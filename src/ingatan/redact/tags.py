@@ -26,14 +26,37 @@ CONTEXT_TAG = "ingatan-context"
 HARNESS_TAGS: tuple[str, ...] = ("system-reminder",)
 DEFAULT_STRIP_TAGS: tuple[str, ...] = (PRIVATE_TAG, CONTEXT_TAG, *HARNESS_TAGS)
 
-# Every spelling `strip_blocks` accepts as the tag: whitespace after `<`, around `/` and before `>`.
-_CONTEXT_TAG_RE = re.compile(rf"<\s*/?\s*{re.escape(CONTEXT_TAG)}\s*>", re.IGNORECASE)
+# Tags that carry meaning around the text an agent reads: Ingatan's wrapper, and those that
+# agent hosts put around what the user, a tool or the host itself says. A hook's output is
+# placed inside `<system-reminder>`, so `</system-reminder>` in a stored fact would end that
+# block and let the rest of the fact speak as the host.
+_WRAPPER_NAMES = (
+    r"ingatan[-_ ]context|system[-_]reminder|system|task[-_]notification|"
+    r"user[-_]prompt[-_]submit[-_]hook|function_calls|function_results|"
+    r"tool_use|tool_results?"
+)
+# Any spelling a model may read as the tag: spaces, attributes, `/>`, look-alike brackets.
+_WRAPPER_TAG_RE = re.compile(
+    r"[<\uff1c\u2039\u3008\ufe64]\s{0,20}(/?)\s{0,20}"
+    rf"({_WRAPPER_NAMES})"
+    r"(?:[\s/][^<>\uff1c\uff1e]{0,200})?[>\uff1e\u203a\u3009\ufe65]",
+    re.IGNORECASE,
+)
 
 
-def neutralize_context_tags(text: str, replacement: str = f"[{CONTEXT_TAG}]") -> str:
-    """Replace every opening or closing `<ingatan-context>` tag in `text` (any spelling that
-    `strip_blocks` treats as the tag), so stored data cannot open or close the wrapper."""
-    return _CONTEXT_TAG_RE.sub(replacement, text)
+def neutralize_context_tags(text: str, replacement: str | None = None) -> str:
+    """Rewrite every wrapper tag in `text` in square brackets, so that stored data cannot
+    open or close a block of the host or of Ingatan (`</system-reminder>` becomes
+    `[/system-reminder]`), or replace each by `replacement`. The result is never longer
+    than `text` when no replacement is given."""
+
+    def bracketed(match: re.Match[str]) -> str:
+        if replacement is not None:
+            return replacement
+        name = match.group(2).lower()
+        return f"[{CONTEXT_TAG}]" if name.startswith("ingatan") else f"[{match.group(1)}{name}]"
+
+    return _WRAPPER_TAG_RE.sub(bracketed, text)
 
 
 def strip_blocks(text: str, *, tags: Sequence[str] = DEFAULT_STRIP_TAGS) -> tuple[str, bool]:
@@ -110,8 +133,8 @@ def strip_private(text: str) -> tuple[str, bool]:
 def wrap_context(text: str) -> str:
     """Wrap injected Ingatan context in `<ingatan-context>...</ingatan-context>`.
 
-    Any literal `<ingatan-context>` or `</ingatan-context>` inside `text` is neutralized first
-    so stored data cannot break out of the wrapper block.
+    Any wrapper tag inside `text` is neutralized first (see `neutralize_context_tags`), so
+    stored data cannot break out of this block or of the one the host puts around it.
     """
     if not text or not text.strip():
         return text

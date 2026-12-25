@@ -39,10 +39,14 @@ Ingatan stores private memory, so these are treated as security problems:
   cannot forge its headings or fact lines, and the CLI prints any control
   character left in stored text as a visible escape, so a reviewer sees the text
   they approve. Injected briefs and per-prompt recall blocks from Claude Code
-  hooks and Hermes are wrapped in `<ingatan-context>...</ingatan-context>`, and
-  `wrap_context` neutralizes any literal `<ingatan-context>` or
-  `</ingatan-context>` inside stored fact text (`[ingatan-context]`) so stored
-  data cannot break out of the wrapper block.
+  hooks and Hermes are wrapped in `<ingatan-context>...</ingatan-context>`. In
+  those blocks and in every MCP answer, a wrapper tag inside stored text is shown
+  in square brackets (`[/system-reminder]`): Ingatan's own tag and those that agent
+  hosts use (`redact/tags.py`), with attributes, spaces or look-alike brackets too.
+  So stored data cannot end the block it stands in and speak as the host. Document
+  excerpts in `recall` come from files that others may have written: every line of
+  them starts with `| `, and a file name or heading stays on one line, so an
+  excerpt cannot show a fact line or a heading of its own.
 - **Private and injected-context blocks are stripped before storage.** Balanced
   `<private>...</private>`, `<ingatan-context>...</ingatan-context>`, and harness
   `<system-reminder>...</system-reminder>` blocks are removed in one linear pass
