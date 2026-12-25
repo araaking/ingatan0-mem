@@ -372,3 +372,30 @@ def test_the_rest_of_a_shell_line_stays(line: str) -> None:
         assert entry == {"command": "'/new dir/ingatan' hook stop 2>/dev/null", "timeout": 5}
     other: dict[str, Any] = {"command": "/gone/uvx", "args": ["ingatan", "serve"]}
     assert not _shared.repair_launcher(other, "/new/ingatan")
+
+
+# ---- GEMINI.md
+
+
+def _gemini(home: Path, text: str, body: str) -> str:
+    path = home / "GEMINI.md"
+    path.write_bytes(text.encode("utf-8"))
+    change = _shared.merge_managed_markdown(path, body)
+    return text if change is None else change.after
+
+
+def test_a_deleted_end_marker_costs_no_text_of_the_user(tmp_path: Path) -> None:
+    """The second run took everything from the lone start marker to the new block's end."""
+    mine = "# Aturan\n<!-- ingatan:start -->\nlama\n\n# Punya saya\npenting\n"
+    first = _gemini(tmp_path, mine, "satu")
+    assert first == f"{mine}\n<!-- ingatan:start -->\nsatu\n<!-- ingatan:end -->\n"
+    assert _gemini(tmp_path, first, "satu") == first
+    assert _gemini(tmp_path, first, "dua") == first.replace("satu", "dua")
+
+
+@pytest.mark.parametrize("tail", ["", "\n", "\r\n\r\nakhir", "\nakhir\u2028x\n\n"])
+def test_text_around_the_block_keeps_its_bytes(tmp_path: Path, tail: str) -> None:
+    head = "satu\r\ndua\n\n"
+    old = f"{head}<!-- ingatan:start -->\nlama\n<!-- ingatan:end -->{tail}"
+    after = _gemini(tmp_path, old, "baru")
+    assert after == (f"{head}<!-- ingatan:start -->\r\nbaru\r\n<!-- ingatan:end -->{tail}")

@@ -690,23 +690,20 @@ def merge_managed_markdown(
     newline = "\r\n" if "\r\n" in before else "\n"
     start_tag = f"<!-- {marker}:start -->"
     end_tag = f"<!-- {marker}:end -->"
-    block = f"{start_tag}\n{body.strip()}\n{end_tag}"
-    normalized = before.replace("\r\n", "\n")
+    block = f"{start_tag}\n{body.strip()}\n{end_tag}".replace("\n", newline)
 
+    # From the last start tag before an end tag: a start tag whose end somebody deleted must
+    # not take the user's own text below it along.
     pattern = re.compile(
-        rf"{re.escape(start_tag)}.*?{re.escape(end_tag)}",
+        rf"{re.escape(start_tag)}(?:(?!{re.escape(start_tag)}).)*?{re.escape(end_tag)}",
         re.DOTALL,
     )
-    if pattern.search(normalized):
-        after_lf = pattern.sub(lambda _: block, normalized, count=1)
-        if not after_lf.endswith("\n"):
-            after_lf += "\n"
-    elif normalized.strip():
-        after_lf = normalized.rstrip("\n") + "\n\n" + block + "\n"
+    if pattern.search(before):
+        after = pattern.sub(lambda _: block, before, count=1)
+    elif before.strip():
+        after = before.rstrip("\r\n") + newline * 2 + block + newline
     else:
-        after_lf = block + "\n"
-
-    after = after_lf.replace("\n", newline)
+        after = block + newline
     if after == before:
         return None
     return ConfigChange(path=path, before=before, after=after, note=note)
