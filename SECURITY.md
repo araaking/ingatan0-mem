@@ -97,7 +97,9 @@ Ingatan stores private memory, so these are treated as security problems:
   nobody to show that warning to, so it never acts on a project file whose choice
   has not been recorded: it injects and captures nothing, and writes the reason to
   `capture-errors.log`, until one `ingatan` command has been run in that folder
-  (which reports and records the choice). Names set through
+  (which reports and records the choice). A linked git worktree counts as confirmed when its
+  file makes the choice recorded for its main checkout. The worktree's own `.git` file is not
+  believed: the repository has to name that folder too. Names set through
   `INGATAN_BUSINESS` and `INGATAN_AGENT` are your own and are not checked.
 - **Outbound calls are opt-in and endpoint-pinned.** The server makes no
   network call by default. Optional remote providers (`[embeddings]` and `[llm]`)

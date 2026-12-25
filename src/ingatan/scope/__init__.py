@@ -8,6 +8,7 @@ import math
 import os
 import re
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -313,13 +314,53 @@ def db_path(home: Path, name: str) -> Path:
 
 
 def find_config(start: Path | None = None) -> Path | None:
-    """The nearest `.ingatan.toml` in `start` (default: current folder) or a parent."""
+    """The nearest `.ingatan.toml` in `start` (default: current folder) or a parent.
+
+    A linked git worktree without a file of its own (the file is not committed) uses the one
+    of its main checkout, before any folder further up that belongs to something else.
+    """
     folder = (start if start is not None else Path.cwd()).resolve()
     for candidate in (folder, *folder.parents):
         path = candidate / CONFIG_NAME
         if path.is_file():
             return path
+        main = _main_checkout(candidate)
+        if main is not None and (main / CONFIG_NAME).is_file():
+            return main / CONFIG_NAME
     return None
+
+
+def _main_checkout(folder: Path) -> Path | None:
+    """The main checkout that `folder` is a linked git worktree of, or None.
+
+    Read from git's own files, without starting git. The `.git` file of a folder is as
+    untrusted as the folder: an unpacked archive can name any repository of the user. So the
+    repository must name the folder too, in `worktrees/<name>/gitdir`, which only somebody
+    who can write to that repository can arrange.
+    """
+
+    def pointer(file: Path) -> str:
+        with file.open("rb") as handle:
+            return handle.read(4096).decode("utf-8").strip()
+
+    link = folder / ".git"
+    try:
+        if not stat.S_ISREG(link.lstat().st_mode):
+            return None  # a main checkout has a folder here
+        target = pointer(link)
+        if not target.startswith("gitdir:"):
+            return None
+        git_dir = (folder / target.removeprefix("gitdir:").strip()).resolve(strict=True)
+        common = git_dir.parent.parent
+        if git_dir.parent.name != "worktrees" or common.name != ".git":
+            return None  # a submodule, or a worktree of a bare repository
+        if (git_dir / pointer(git_dir / "gitdir")).resolve() != link.resolve():
+            return None
+        if (git_dir / pointer(git_dir / "commondir")).resolve() != common:
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return common.parent
 
 
 # A project file is untrusted, and `tomllib` takes time that grows with the square of the
@@ -2035,6 +2076,8 @@ def _check_project_choice(
     A caller that does not report (`report=False`: a hook, the MCP server over stdio) never
     honours a choice that is not recorded yet: it raises, so a cloned repository cannot be
     used silently. Only a command a person runs (`ingatan status`, `ingatan init`) records.
+    A linked git worktree whose file makes the choice that was recorded for its main checkout
+    counts as confirmed (see `_main_checkout`).
     A read-only scope (`read_only=True`) never writes `projects.json`: it still warns, but
     the choice stays unconfirmed until it is confirmed with writing allowed.
 
@@ -2061,6 +2104,12 @@ def _check_project_choice(
         wanted["agent"] = agent
     if seen is not None and all(seen.get(name) == value for name, value in wanted.items()):
         return
+    if seen is None:
+        # Another worktree of a project the user confirmed, with the same choice.
+        main = _main_checkout(config_file.resolve().parent)
+        known = _load_projects(home).get(str(main / CONFIG_NAME)) if main is not None else None
+        if known is not None and all(known.get(k) == value for k, value in wanted.items()):
+            return
     if not report:
         # A hook has no one to tell, so it cannot be the first to honour a file the user was
         # never shown: the next `ingatan` command run in this folder reports and records it.
