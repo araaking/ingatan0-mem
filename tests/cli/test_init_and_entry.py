@@ -231,8 +231,9 @@ def test_a_real_process_prints_indonesian_text_as_utf8(
 
 
 def test_a_real_process_reports_errors_in_one_line_with_exit_code_one(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    monkeypatch.chdir(tmp_path.anchor)  # no `.ingatan.toml` of this machine is above it
     result = run_module("log")  # no business and no agent configured
     assert result.returncode == 1
     lines = result.stderr.decode("utf-8").strip().splitlines()

@@ -3,12 +3,14 @@ from __future__ import annotations
 import itertools
 import json
 import sqlite3
+import sys
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+import ingatan.scope
 from ingatan import timeutil
 from ingatan.scope import Context, EmbeddingConfig, Scope, open_context
 
@@ -17,6 +19,28 @@ DEFAULT_AGENT = "claude-code"
 FROZEN_START = datetime(2026, 11, 11, 9, 0, 0, tzinfo=timezone.utc)
 
 MakeContext = Callable[..., Context]
+
+_find_config = ingatan.scope.find_config
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_project_file_of_this_machine(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
+    """The search for `.ingatan.toml` goes up to the root of the disk. A developer who keeps
+    one in their home folder, and temp files below it, must not see tests fail for it."""
+    base = tmp_path_factory.getbasetemp().resolve()
+
+    def find_config(start: Path | None = None) -> Path | None:
+        found = _find_config(start)
+        inside = (
+            found is None or found.is_relative_to(base) or not base.is_relative_to(found.parent)
+        )
+        return found if inside else None
+
+    with pytest.MonkeyPatch.context() as patch:
+        for module in [m for name, m in sys.modules.items() if name.startswith("ingatan")]:
+            if getattr(module, "find_config", None) is _find_config:
+                patch.setattr(module, "find_config", find_config)
+        yield
 
 
 @pytest.fixture(autouse=True)
