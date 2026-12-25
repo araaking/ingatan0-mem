@@ -34,8 +34,8 @@ Ingatan stores private memory, so these are treated as security problems:
   the writing agent, but a downstream model can still be tricked. Do not store
   untrusted third-party text as a fact without review, and treat shared-tier
   facts as untrusted input. Control characters (other than tab and newline) and
-  bidirectional overrides are removed from fact text, entities, keywords and
-  reasons at write time, captured turns are shown on one line in `brief` so they
+  bidirectional overrides are removed from fact text, entities, keywords,
+  reasons and ingested notes at write time, captured turns are shown on one line in `brief` so they
   cannot forge its headings or fact lines, and the CLI prints any control
   character left in stored text as a visible escape, so a reviewer sees the text
   they approve. Injected briefs and per-prompt recall blocks from Claude Code
@@ -115,7 +115,8 @@ Ingatan stores private memory, so these are treated as security problems:
   listens on 127.0.0.1, and a caller trusts `run/embed.json` only when it is a
   regular, non-symlink file owned by and private to the user, in a folder only
   the user can write. Unauthenticated connections are limited to a few at a time
-  and cannot make it exit. A caller starts it with Ingatan's own environment
+  and cannot make it exit; when they hold every slot, the oldest silent one is
+  closed for the next caller. A caller starts it with Ingatan's own environment
   variables and what an interpreter needs, not its whole environment (a host
   application's API keys stay out), in the data folder rather than the caller's
   project folder.
