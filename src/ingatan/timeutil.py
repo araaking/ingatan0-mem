@@ -59,7 +59,8 @@ def set_now(dt: datetime | None) -> None:
 
 def iso(dt: datetime) -> str:
     """`YYYY-MM-DDTHH:MM:SSZ`. These strings sort correctly as text."""
-    return _as_utc(dt).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Not `strftime`: its `%Y` writes the year 999 with three digits, which sorts after 2026.
+    return _as_utc(dt).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
 
 
 def parse(value: str) -> datetime:
@@ -69,7 +70,7 @@ def parse(value: str) -> datetime:
         text = text[:-1] + "+00:00"
     try:
         return _as_utc(datetime.fromisoformat(text))
-    except ValueError:
+    except (ValueError, OverflowError):  # an offset can push year 1 or 9999 out of range
         raise ValidationError(
             f"'{value}' is not a date. Use YYYY-MM-DD or a full ISO timestamp."
         ) from None

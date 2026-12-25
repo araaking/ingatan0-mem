@@ -66,3 +66,14 @@ def test_missing_zone_data_message_names_the_two_ways_out() -> None:
         timeutil.resolve_timezone("Asia/Jakrta")
     assert "tzdata" in info.value.message
     assert "+07:00" in info.value.message
+
+
+def test_early_years_sort_before_later_ones() -> None:
+    assert timeutil.normalize("0999-05-01") == "0999-05-01T00:00:00Z"
+    assert timeutil.normalize("0999-05-01") < timeutil.normalize("2026-01-01")
+
+
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-05:00"])
+def test_a_time_outside_the_calendar_is_bad_input_and_not_a_crash(value: str) -> None:
+    with pytest.raises(ValidationError, match="is not a date"):
+        timeutil.parse(value)
