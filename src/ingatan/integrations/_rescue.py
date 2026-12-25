@@ -23,8 +23,8 @@ from typing import Any
 
 from ingatan import episodes, timeutil
 from ingatan.errors import IngatanError, ValidationError
+from ingatan.integrations._cut import redacted_start
 from ingatan.integrations._hooks import _extract_generic_text  # pyright: ignore[reportPrivateUsage]
-from ingatan.redact import redact
 from ingatan.redact.tags import strip_blocks
 from ingatan.scope import (
     Context,
@@ -63,7 +63,6 @@ CLAIMED_GRACE_SECONDS = 60
 MAX_FILES = 5
 _MAX_LOOKED_AT = 100
 _TRANSCRIPT_TAIL = 4 * 1024 * 1024
-_REDACT_MARGIN = 512
 _BUSY_MS = 200
 
 
@@ -73,8 +72,7 @@ def safe_name(session_id: str) -> str:
 
 def clean_message(text: str) -> str:
     """A prompt or reply as a pending file keeps it: stripped of private blocks, redacted, cut."""
-    stripped, _ = strip_blocks(text)
-    return redact(stripped[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[: episodes.TRUNCATE_AT]
+    return redacted_start(strip_blocks(text)[0], episodes.TRUNCATE_AT)
 
 
 def write_private(path: Path, body: str) -> None:
@@ -205,7 +203,7 @@ def _save(scope: Scope, agent: str, session: str, body: dict[str, Any]) -> int |
             if not saved[1].strip() or saved[1] == NO_REPLY:
                 episodes.update_reply(ctx, saved[0], reply)
             return saved[0]
-        reply = strip_blocks(reply)[0]
+        reply = clean_message(reply)
         return episodes.record(
             ctx, prompt, reply if reply.strip() else NO_REPLY, session=session, created_at=since
         )
@@ -225,7 +223,7 @@ def complete_rescued(scope: Scope, marker: Path, reply: str) -> None:
     )
     ctx = open_context(owner, borrowed=True)
     try:
-        episodes.update_reply(ctx, body["checkpoint"], reply)
+        episodes.update_reply(ctx, body["checkpoint"], clean_message(reply))
     finally:
         ctx.close()
     marker.unlink(missing_ok=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sqlite3
@@ -296,3 +297,33 @@ def test_an_odd_codex_session_file_says_nothing(tmp_path: Path, body: str | None
         path.write_text(body + '"CommandExecution" call_0\n{"CommandExecution":"call_0"}', "utf-8")
     assert codex_exit_code(str(path), "call_0") is None
     assert codex_exit_code(str(path), "") is None
+
+
+def test_half_an_emoji_does_not_cost_the_turn(
+    fire: Fire, shops: dict[str, Path], ingatan_home: Path
+) -> None:
+    """`"😀".slice(0, 1)` in JavaScript, sent as `"\\ud83d"`: valid JSON, but no UTF-8."""
+    where = shops["toko-a"]
+    fire("user-prompt", where, prompt="Harga \ud83d naik 😀")
+    fire("stop", where, last_assistant_message="Dicatat \ud83d")
+    assert _turns(ingatan_home, "toko-a") == [("Harga ? naik 😀", "Dicatat ?")]
+    assert not (ingatan_home / "capture-errors.log").exists()
+
+
+def test_a_long_secret_is_nowhere_in_the_store(
+    fire: Fire, shops: dict[str, Path], ingatan_home: Path
+) -> None:
+    where = shops["toko-a"]
+    lines = [hashlib.sha512(str(n).encode()).hexdigest()[:64] for n in range(50)]
+    key = "\n".join(("-----BEGIN PRIVATE KEY-----", *lines, "-----END PRIVATE KEY-----"))
+    token = f"eyJhbGciOiJSUzI1NiJ9.eyJzdWIi{''.join(lines[:40])}.{lines[41]}"
+    fire("user-prompt", where, prompt="Periksa " + "x " * 940 + key)
+    failed = {"tool_name": "Bash", "tool_input": {"command": "cat kunci.pem; exit 1"}}
+    fire("post-tool-use-failure", where, **failed, error=f"Exit code 1\n{key}")
+    fire("pre-compact", where, last_assistant_message="y " * 980 + token)
+    fire("stop", where, last_assistant_message="y " * 980 + token)
+    fire("user-prompt", where, prompt="Lagi")
+    fire("stop", where, last_assistant_message="z " * 980 + token)
+    assert len(_turns(ingatan_home, "toko-a")) == 3
+    stored = b"".join(p.read_bytes() for p in ingatan_home.rglob("*") if p.is_file())
+    assert not [line for line in lines if line[:16].encode() in stored]

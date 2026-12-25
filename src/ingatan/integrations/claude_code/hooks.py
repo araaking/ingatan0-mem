@@ -55,6 +55,7 @@ from ingatan.db import health
 from ingatan.episodes.directives import detect_directive
 from ingatan.errors import ConfigError, SchemaError
 from ingatan.integrations import _reminder, _rescue
+from ingatan.integrations._cut import redacted_end, redacted_start
 from ingatan.integrations._deadline import hook_deadline, resolve_deadline_ms
 from ingatan.integrations._hooks import (
     HOOK_HARNESSES,
@@ -142,10 +143,8 @@ NO_OFFER_SOURCES = frozenset({"compact", "resume"})
 # Transcript fallback: read the file from the end in growing chunks up to this size.
 _TAIL_START = 256 * 1024
 _TAIL_MAX = 64 * 1024 * 1024
-# A prompt is cut to what is kept plus this margin before it is redacted, then to what is
-# kept: redaction never reads a huge paste, and a secret that straddles the cut is still
-# long enough to be recognised.
-_REDACT_MARGIN = 512
+# What is looked at of a shell command (a receipt keeps 500 characters).
+_COMMAND_CHARS = 4000
 # Longest prompt id kept in a pending file name (a UUID is 36).
 _PROMPT_ID_MAX = 64
 # Per-prompt recall injection (F15, opt-in via `[hooks] inject_recall = true`).
@@ -179,7 +178,12 @@ def _read_payload() -> dict[str, Any]:
     else:
         text = stream.read()
         raw = text.encode("utf-8", errors="replace") if isinstance(text, str) else bytes(text)
-    data = json.loads(raw.decode("utf-8", errors="replace").lstrip("﻿"))
+    text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
+    data = json.loads(text)
+    if "\\ud" in text or "\\uD" in text:
+        # Half an emoji (JavaScript cuts strings anywhere and sends `\ud83d`) cannot be
+        # stored, and would cost the whole turn.
+        data = json.loads(json.dumps(data, ensure_ascii=False).encode("utf-8", "replace"))
     return data if isinstance(data, dict) else {}  # pyright: ignore[reportUnknownVariableType]
 
 
@@ -562,7 +566,7 @@ def _user_prompt(
         scope.home.chmod(0o700)
         path.parent.chmod(0o700)
     _prune_pending(path.parent)
-    stored = redact(prompt[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[: episodes.TRUNCATE_AT]
+    stored = redacted_start(prompt, episodes.TRUNCATE_AT)
     body = {
         "prompt": stored,
         "ts": timeutil.iso(timeutil.now()),
@@ -735,10 +739,7 @@ def _read_claimed_prompt(claimed: Path | None, prompt: str) -> tuple[str, bool]:
         stripped, had_blocks = strip_blocks(prompt)
         if had_blocks and not stripped.strip():
             return "", True
-        return (
-            redact(stripped[: episodes.TRUNCATE_AT + _REDACT_MARGIN])[: episodes.TRUNCATE_AT],
-            False,
-        )
+        return redacted_start(stripped, episodes.TRUNCATE_AT), False
     return "", False
 
 
@@ -909,7 +910,7 @@ def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) 
         return nothing
     if norm.tool_name.casefold() not in _SHELL_TOOLS or norm.is_interrupt:
         return nothing
-    command, _ = strip_blocks(norm.tool_command)
+    command = redacted_start(strip_blocks(norm.tool_command)[0], _COMMAND_CHARS)
     exit_code = norm.tool_exit_code
     if exit_code is None and harness == "codex":
         exit_code = codex_exit_code(norm.transcript_path, norm.tool_use_id)
@@ -924,7 +925,10 @@ def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) 
             if _track_call(scope, norm.session_id, _command_key(command), exit_code != 0):
                 stripped, _ = strip_blocks(norm.tool_failure_text)
                 note = _recall_for_failure(
-                    scope, norm.session_id, redact(command[:_REDACT_MARGIN]), _redact_tail(stripped)
+                    scope,
+                    norm.session_id,
+                    command,
+                    redacted_end(stripped, 2 * FAILURE_ERROR_CHARS),
                 )
         except SchemaError:
             raise
@@ -939,7 +943,7 @@ def _post_tool(payload: dict[str, Any], scope: Scope, harness: str, event: str) 
             # The end of a long output is what names the failure (not `cap_trace_tail`, so
             # that a single failure does not load the search package).
             stripped, _ = strip_blocks(norm.tool_failure_text)
-            tail = _redact_tail(stripped).strip()
+            tail = redacted_end(stripped, 2 * FAILURE_ERROR_CHARS).strip()
             error = tail if len(tail) <= 160 else "..." + tail[-157:]
         ctx = open_context(scope, borrowed=True)
         try:
@@ -988,11 +992,6 @@ def _pre_tool_use(
         return nothing
     _save_served(scope, norm.session_id, ids)
     return format_hook_output(harness, "pre-tool-use", wrap_context("\n".join(lines)))
-
-
-def _redact_tail(text: str) -> str:
-    """The redacted end of `text`, with room to spare before the cut for a split secret."""
-    return redact(text[-4 * FAILURE_ERROR_CHARS :])[-2 * FAILURE_ERROR_CHARS :]
 
 
 def _post_tool_use(
@@ -1055,7 +1054,7 @@ def _pre_compact(
     reply = norm.last_assistant_message
     if not reply.strip():
         reply = _last_assistant_text(norm.transcript_path)
-    reply, _ = strip_blocks(reply)
+    reply = _rescue.clean_message(reply)
     if not user_text.strip() and not reply.strip():
         return nothing
     ctx = open_context(scope, borrowed=True)
@@ -1085,7 +1084,7 @@ def _complete_checkpoint(scope: Scope, claimed: Path | None, reply: str) -> bool
         return False
     ctx = open_context(scope, borrowed=True)
     try:
-        episodes.update_reply(ctx, saved, strip_blocks(reply)[0])
+        episodes.update_reply(ctx, saved, reply)
     finally:
         ctx.close()
     return True
@@ -1143,13 +1142,13 @@ def _stop(payload: dict[str, Any], scope: Scope, *, harness: str = "claude-code"
 
 
 def _reply_of(norm: NormalizedHookPayload, scope: Scope, harness: str) -> str:
-    """The final reply of the turn: from the payload, else from the transcript."""
+    """The final reply of the turn as it may be kept: from the payload, else the transcript."""
     reply = norm.last_assistant_message
-    if reply.strip() or not norm.transcript_path:
-        return reply
-    if harness != "claude-code":
-        reply = read_transcript_assistant_delta(scope, norm.transcript_path)
-    return reply or _last_assistant_text(norm.transcript_path)
+    if not reply.strip() and norm.transcript_path:
+        if harness != "claude-code":
+            reply = read_transcript_assistant_delta(scope, norm.transcript_path)
+        reply = reply or _last_assistant_text(norm.transcript_path)
+    return _rescue.clean_message(reply)
 
 
 def _take_notice(scope: Scope, session_id: str, prompt_id: str) -> float | None:
@@ -1166,7 +1165,6 @@ def _take_notice(scope: Scope, session_id: str, prompt_id: str) -> float | None:
 def _add_to_last_turn(scope: Scope, session_id: str, reply: str) -> None:
     """The answer to a notice of the harness completes what a person asked for last: a task
     that ran in the background ends there. It is put behind the reply the turn already has."""
-    reply, _ = strip_blocks(reply)
     unsaved = _pending_path(scope, session_id).with_suffix(UNSAVED_SUFFIX)
     if scope.read_only or not reply.strip() or unsaved.is_file():
         return
@@ -1232,7 +1230,7 @@ def _keep_reply(claimed: Path | None, reply: str) -> None:
     with contextlib.suppress(OSError, ValueError):
         pending = json.loads(claimed.read_text(encoding="utf-8"))
         if isinstance(pending, dict):
-            body = {**pending, "reply": _rescue.clean_message(reply)}
+            body = {**pending, "reply": reply}
             _write_private(claimed, json.dumps(body, ensure_ascii=False))
 
 

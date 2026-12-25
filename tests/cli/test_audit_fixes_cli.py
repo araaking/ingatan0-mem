@@ -205,3 +205,10 @@ def test_setup_claude_code_sanitizes_own_start_output(
     out = capsys.readouterr().out
     assert "\x1b" not in out
     assert "\\x1b" in out
+
+
+def test_episode_capture_accepts_half_an_emoji(invoke: Invoke, configured: None) -> None:
+    body = '{"user_text": "Harga \\ud83d naik", "assistant_text": "Ya \\uD83D", "session_id": "s"}'
+    result = invoke("episode", "capture", "--stdin-json", "--json", input=body)
+    assert result.exit_code == 0, result.output
+    assert '"captured": true' in result.stdout

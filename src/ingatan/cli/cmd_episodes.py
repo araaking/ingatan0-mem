@@ -24,7 +24,9 @@ def _read_stdin_json() -> dict[str, Any]:
         raise ValidationError("--stdin-json requires a JSON object on stdin.")
     try:
         parsed = json.loads(raw)
-    except ValueError as exc:
+        if "\\ud" in raw or "\\uD" in raw:  # half an emoji, which cannot be stored
+            parsed = json.loads(json.dumps(parsed, ensure_ascii=False).encode("utf-8", "replace"))
+    except (ValueError, RecursionError) as exc:
         raise ValidationError(f"Invalid JSON on stdin: {exc}") from exc
     if not isinstance(parsed, dict):
         raise ValidationError("Stdin payload must be a JSON object.")
