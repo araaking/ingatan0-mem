@@ -225,3 +225,32 @@ def test_an_ordinary_life_of_a_connection_is_not_mistaken_for_a_replacement(
             with open_context(scope):
                 pass
             assert not any(db.was_replaced(conn) for conn in ctx.connections())
+
+
+def test_a_file_can_be_opened_while_its_last_connection_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing the last connection makes SQLite delete the `-wal`. That one is not lost: an HTTP
+    server that reopened a scope it was just closing answered 503."""
+    target = tmp_path / "tokoku.db"
+    first = db.connect(target)
+    first.execute("CREATE TABLE t (x)")
+    guard = db._OPEN_GUARD
+    opened: list[sqlite3.Connection] = []
+
+    class OtherThreadFirst:
+        """Another thread opens the file just before `close` takes the connection off the list."""
+
+        def __enter__(self) -> None:
+            monkeypatch.setattr(db, "_OPEN_GUARD", guard)
+            opened.append(db.connect(target))
+            guard.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            guard.release()
+
+    monkeypatch.setattr(db, "_OPEN_GUARD", OtherThreadFirst())
+    first.close()
+    assert opened[0].execute("SELECT count(*) FROM t").fetchone()[0] == 0
+    opened[0].close()
+    assert not db._OPEN_CONNECTIONS & {first, *opened}

@@ -193,7 +193,7 @@ def _replace(target: Path, change: ConfigChange) -> bool:
             os.fsync(handle.fileno())
         with contextlib.suppress(OSError):
             os.chmod(temp_name, stat.S_IMODE(old.st_mode) if old else 0o600)
-        if old is not None and hasattr(os, "chown"):
+        if sys.platform != "win32" and old is not None:
             # Under sudo the file must not end up owned by root.
             with contextlib.suppress(OSError):
                 os.chown(temp_name, old.st_uid, old.st_gid)

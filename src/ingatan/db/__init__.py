@@ -457,12 +457,22 @@ class _Connection(sqlite3.Connection):
     given_up = False  # closed by `release_replaced`
 
     def close(self) -> None:
+        # The last connection to close deletes the `-wal`. A thread that opens the file at that
+        # moment must not take the log for lost, so the connection leaves the list first,
+        # unless its log is lost indeed: then nobody may open the file beside it.
+        intact = _still_there(self.wal)
+        if intact:
+            self._unlist()
         super().close()
-        with _OPEN_GUARD:
-            _OPEN_CONNECTIONS.discard(self)
+        if not intact:
+            self._unlist()
         release, self.release = self.release, None
         if release is not None:
             release()
+
+    def _unlist(self) -> None:
+        with _OPEN_GUARD:
+            _OPEN_CONNECTIONS.discard(self)
 
 
 # The connections of this process to files of a store (see `_refuse_lost_wal`).
