@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import contextlib
 import html
+import ipaddress
+import socket
 import sqlite3
 import sys
 import urllib.parse
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ingatan import brief, search, timeutil
@@ -40,6 +43,7 @@ _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
     ),
     ("Cache-Control", "no-store"),
     ("Referrer-Policy", "no-referrer"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
 )
 
 _INLINE_CSS = (
@@ -294,6 +298,42 @@ def studio_html(ctx: Context, *, query: str = "", filter_mode: str = "all") -> s
     )
 
 
+def _host_allowed(header: str | None, bound: str) -> bool:
+    """Whether a `Host` header names this server and not a web site that points here.
+
+    Studio has no login, so a page the user visits must not be able to read it. A site can
+    let its own name resolve to 127.0.0.1 after it was loaded (DNS rebinding); the browser
+    then treats Studio as part of that site and hands it the answers. The `Host` header
+    still carries the site's name. An IP address cannot be rebound, and neither can
+    `localhost`, the host Studio was told to bind, or this machine's own name.
+    """
+    try:
+        name = (urllib.parse.urlsplit(f"//{(header or '').strip()}").hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if is_loopback_host(name):
+        return True
+    with contextlib.suppress(ValueError):
+        ipaddress.ip_address(name)
+        return True
+    if is_loopback_host(bound):
+        return False
+    own = {bound.casefold(), socket.gethostname().casefold()}
+    return name.casefold() in own
+
+
+def _from_another_site(headers: Message) -> bool:
+    """Whether a browser says that another site made this request.
+
+    The other site cannot read the answer, but it can time it, and the time a search takes
+    tells whether a word is in the memory. A typed address or a bookmark sends `none`.
+    """
+    return (headers.get("Sec-Fetch-Site") or "none").strip().casefold() not in (
+        "none",
+        "same-origin",
+    )
+
+
 class _StudioServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -325,7 +365,25 @@ def serve_studio(
             for name, value in _SECURITY_HEADERS:
                 self.send_header(name, value)
 
+        def _refuse(self, text: str) -> None:
+            body = text.encode("utf-8")
+            self.send_response(403)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self._send_security_headers()
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self) -> None:
+            if not _host_allowed(self.headers.get("Host"), host):
+                self._refuse(
+                    "Open Studio by IP address or localhost, or start it with --host set to "
+                    "the name you use.\n"
+                )
+                return
+            if _from_another_site(self.headers):
+                self._refuse("Open Studio from the address bar, not from a link on a page.\n")
+                return
             parsed = urllib.parse.urlsplit(self.path)
             if parsed.path != "/":
                 self.send_response(404)

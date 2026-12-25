@@ -150,7 +150,17 @@ Ingatan stores private memory, so these are treated as security problems:
 - **HTTP mode.** Only requests without a valid token count toward, and are
   refused by, the limit of 30 failed attempts per minute per client address, so
   a page that sends requests to the local port cannot lock out a valid token. A
-  broken home config answers 503, not 401.
+  broken home config answers 503, not 401. Connections that are open without a
+  request in progress may take at most half of the connection limit; past that the
+  oldest of them is closed, so a client without a token cannot use up the
+  connections of the others by opening many and sending nothing. A request body
+  that is not complete after 30 seconds is answered with 408.
+- **Studio (`ingatan studio`) has no login.** It is read-only and binds a loopback
+  address unless `--allow-non-loopback` is given. Whoever can connect to the port
+  can read the memory of that business and agent: on a shared machine that is every
+  local user. A web page cannot: a `Host` header that is not an IP address,
+  `localhost`, this machine's name or the `--host` value is refused (DNS
+  rebinding), and so is a request that a browser marks as made by another site.
 - **At rest and WAL durability.** Database files, `tokens.json`, and Claude Code `pending/` turn
   files are owner-readable only (`0600`, directories `0700`) on POSIX. Windows
   relies on the profile ACL. Read-write WAL connections use
