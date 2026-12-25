@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import calendar
 import math
+import os
 import re
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, tzinfo
@@ -149,6 +151,21 @@ _FIXED_RELATIVE_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+# "between A and B", "from A to B", "A sampai B". One side is an ISO date, a day with or
+# without its month and year, or a month. `and` alone lists two dates, so it needs "between".
+_SIDE = (
+    r"(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}"
+    rf"|\d{{1,2}}(?:\s+(?:{_MONTH_ALT}))?(?:,?\s+20\d{{2}})?"
+    rf"|(?:{_MONTH_ALT})(?:\s+\d{{1,2}})?(?:,?\s+20\d{{2}})?)"
+)
+_RANGE_RE = re.compile(
+    rf"\b(?:(?:between|antara)\s+(?:tanggal\s+)?({_SIDE})\s+(?:and|dan)\s+({_SIDE})"
+    rf"|(?:(?:from|dari|mulai)\s+)?(?:tanggal\s+)?({_SIDE})"
+    r"\s+(?:to|until|till|through|sampai(?:\s+dengan)?|hingga|s/d|[-–])\s+(?:tanggal\s+)?"
+    rf"({_SIDE}))(?![\w-])",
+    re.IGNORECASE,
+)
+_SIDE_PARTS_RE = re.compile(r"20\d{2}|\d{1,2}|[a-z]+", re.IGNORECASE)
 # Optional leading preposition glued to a date phrase ("pada 12 Nov", "in Q3 2026").
 _LEADING_PREP_RE = re.compile(
     r"(?:^|\s)(?:pada|di|sejak|selama|sekitar|in|on|during|from|since)\s+$",
@@ -185,6 +202,42 @@ def _month_bounds(year: int, month: int) -> tuple[date, date]:
     return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
 
 
+def _side(text: str) -> tuple[int | None, int | None, int | None]:
+    """`(year, month, day)` of one side of a range, None for what it leaves out."""
+    parts = _SIDE_PARTS_RE.findall(text)
+    if len(parts) == 3 and all(part.isdigit() for part in parts):
+        return int(parts[0]), int(parts[1]), int(parts[2])
+    year = next((int(p) for p in parts if len(p) == 4 and p.isdigit()), None)
+    month = next((MONTH_MAP[p.casefold()] for p in parts if not p.isdigit()), None)
+    return year, month, next((int(p) for p in parts if len(p) < 3 and p.isdigit()), None)
+
+
+def _range_dates(first: str, last: str, today: date) -> tuple[date, date] | None:
+    """The first and last day of a range, or None when the words do not make one.
+
+    What the first side leaves out it shares with the second ("3 to 7 May 2023"). A first day
+    that would then come after the last one is of the year before ("28 Dec to 3 Jan").
+    """
+    (y1, m1, d1), (y2, m2, d2) = _side(first), _side(last)
+    if m2 is None or not 1 <= m2 <= 12 or (d1 is None) != (d2 is None):
+        return None
+    if d2 is None and y2 is None:
+        return None  # "may" and "mar" are words too: whole months need a year
+    end_year = y2 or today.year
+    m1 = m1 or m2
+    if not 1 <= m1 <= 12:
+        return None
+
+    def start(year: int) -> date | None:
+        return _safe_date(year, m1, d1 or 1)
+
+    end = _safe_date(end_year, m2, d2) if d2 else _month_bounds(end_year, m2)[1]
+    begin = start(y1 or end_year)
+    if begin is not None and end is not None and begin > end and y1 is None:
+        begin = start(end_year - 1)
+    return (begin, end) if begin is not None and end is not None and begin <= end else None
+
+
 def _strip_span(query: str, start: int, end: int) -> str:
     prefix = query[:start]
     suffix = query[end:]
@@ -218,6 +271,12 @@ def parse_query_date_window(
         phrase = query[span[0] : span[1]]
         window = DateWindow(w_start, w_end, phrase, start_d.isoformat(), end_d.isoformat())
         return window, _strip_span(query, span[0], span[1])
+
+    # 0. A range, before any of its two dates is taken for the whole
+    for m in _RANGE_RE.finditer(query):
+        found = _range_dates(m.group(1) or m.group(3), m.group(2) or m.group(4), today)
+        if found is not None:
+            return _finish(*found, m.span())
 
     # 1. Explicit ISO date
     for m in _ISO_DATE_RE.finditer(query):
@@ -402,6 +461,21 @@ def as_of_moment(value: str, *, tz_name: str = "") -> str:
     return now if start <= now <= end else end
 
 
+_ZONE_SECONDS = 60.0
+_zones: dict[tuple[str, str | None], tuple[float, tzinfo]] = {}
+
+
+def _zone(tz_name: str) -> tzinfo:
+    """`timeutil.resolve_timezone`, looked up once a minute: it reads the machine's own zone
+    from the file system, and a recall asks for every fact it shows."""
+    key = (tz_name, os.environ.get("TZ"))
+    known = _zones.get(key)
+    now = time.monotonic()
+    if known is None or now - known[0] > _ZONE_SECONDS:
+        known = _zones[key] = (now, timeutil.resolve_timezone(tz_name))
+    return known[1]
+
+
 def shown_date(valid_from: str, stated: object, *, tz_name: str = "") -> str:
     """The date shown for a fact: the one its source states, else the local day it was saved.
 
@@ -416,7 +490,7 @@ def shown_date(valid_from: str, stated: object, *, tz_name: str = "") -> str:
         return day
     try:
         saved = timeutil.parse(valid_from)
-        return saved.astimezone(timeutil.resolve_timezone(tz_name)).date().isoformat()
+        return saved.astimezone(_zone(tz_name)).date().isoformat()
     except (ValidationError, OverflowError):
         return day
 

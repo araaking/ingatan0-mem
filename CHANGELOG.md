@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Recall uses the conversation around a fact (`search/_ranking.py`)**: a turn that answers without naming its subject is credited for question words that nearby turns of the same conversation contain. The credit fades with distance, weighs less than the fact's own words, and never lets talk around a subject beat a stand-alone fact that matches the whole question. Shown as `conversation` in `recall --explain`.
 - **An end date for a fact (`facts/create.py`, MCP `valid_until`, CLI `--valid-until`)**: the last local day a fact holds ("Sari is on leave until 3 January"). After it the fact is closed by itself; recall and the brief name the date. Repeats, undo, approval, export, import and `move` keep it.
 - **Unused arguments are named (`mcp/arguments.py`)**: a tool call with an argument the tool does not have gets one line that names it (never its value). A call that names another `business` or `agent` is refused before anything is read or written; it used to be saved into the server's own business.
 - **`ingest --prune` (`ingest/`)**: `ingest` names stored files under the given folder that no longer exist, whose text recall would still find, and `--prune` forgets their notes. Each path is looked up by itself, so an unreadable folder never counts as a deletion.
@@ -35,6 +36,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Database performance indexes (migration `0026_perf_indexes.sql`)**: added forward-only idempotent partial index `facts_live_superseded` and covering indexes `fact_embeddings_model_dims` / `note_embeddings_model_dims` (schema version `26`).
 
 ### Changed
+- **English question words are dropped like the Indonesian ones (`search/stopwords.py`)**: `why`, `many`, `much`, `during`, `because`, `every` and others no longer count as topic words.
 - **A rule or preference saved without `kind`, `review_after` or an interval is `stable` (`facts/create.py`)**: it used to turn into `check first` after 30 days and never reached the rules file. Facts and procedures stay `volatile`; stored facts do not change.
 - **Hook calls with nothing to record are answered before Ingatan is loaded** (about `140 → 32 ms` on Linux and macOS).
 - **Setup leaves every unrelated byte of other programs' JSON and TOML files as it is**, and follows `CLAUDE_CONFIG_DIR` and `XDG_CONFIG_HOME`.
@@ -66,6 +68,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Reranker path & output-shape guards (`search/rerank.py`)**: `reranker_model` rejects traversal (`..`), path separators, drive prefixes, NUL bytes, and symlinks escaping `reranker_model_dir`; `search/core.py` passes `reranker_model_dir` (never `model_dir`). `_extract_cross_encoder_score` accepts only `(1,)`, `(1, 1)`, or `(1, 2)` logits, rejecting embedding-shaped tensors and failing open to retrieval order.
 
 ### Fixed
+- **A range of dates in a query is one window (`search/dates.py`)**: "antara 11 Agustus dan 15 Agustus 2023" was read as 11 August of the current year.
+- **"Who won ...?" searches for the winner**: `won` was dropped as a leftover of `won't`.
 - **`recall` hid facts that differ in one word (`search/assemble.py`)**: of two facts that shared 72% of their words only one was printed and the other named by id, so "Do not deploy on Friday" could hide "Deploy on Friday" and a contested pair showed one side. In the evals 98.4% of the expected facts were found and 90.2% could be read. Only repeats of the same statement collapse now (+3% text).
 - **A memory file replaced under a running server (`db/__init__.py`, `mcp/server.py`)**: after a `mv`, a sync tool or a restore by hand, a server answered from the old copy and reported facts as saved that nobody could read again. It now opens the file that is there, and nothing is committed to one that was replaced. A copy written over the same file (`cp`) cannot be detected: use `ingatan restore`.
 - **`as_of` with a date** means that whole local day. A fact saved today was not found as of today and was reported as not stored. A fact saved early in the morning is shown with the local date.
