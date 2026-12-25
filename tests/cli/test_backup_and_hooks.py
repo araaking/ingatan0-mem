@@ -188,3 +188,20 @@ def test_the_hooks_in_the_setup_guide_are_the_ones_hooks_install_writes() -> Non
     start = section.index("```json\n") + len("```json\n")
     block = json.loads(section[start : section.index("```", start)])
     assert block["hooks"] == {event: [entry] for event, entry in install.HOOK_ENTRIES.items()}
+
+
+@pytest.mark.parametrize("command", [("hooks", "status"), ("integrations", "status")])
+def test_status_says_when_the_config_cannot_be_used(
+    invoke: Invoke, command: tuple[str, str]
+) -> None:
+    # No project at all is a normal state.
+    result = invoke(*command)
+    assert result.exit_code == 0 and result.stderr == ""
+    # A name that cannot exist is a mistake in the command.
+    result = invoke(*command, "--business", "TOKO A")
+    assert result.exit_code == 1 and "TOKO A" in result.stderr
+    # A broken file is why the hooks capture nothing here.
+    Path(".ingatan.toml").write_text('business = "tokoku', encoding="utf-8")
+    result = invoke(*command)
+    assert result.exit_code == 0 and ".ingatan.toml is not valid TOML" in result.stderr
+    assert "ingatan:" not in result.stdout

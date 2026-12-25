@@ -14,6 +14,7 @@ from ingatan.cli._shared import (
     open_ctx,
 )
 from ingatan.cli.render import one_line, safe
+from ingatan.errors import NotFoundError
 
 # ---- reindex, alias, link, pin -------------------------------------------------------
 
@@ -238,9 +239,8 @@ def alias_remove(
     with open_ctx(business=business, agent=agent) as ctx:
         removed = search.remove_alias(ctx, term, canonical)
     if removed == 0:
-        typer.echo(f"No matching alias for '{term}'.")
-    else:
-        typer.echo(f"Removed {removed} alias mapping(s) for '{term}'.")
+        raise NotFoundError(f"No alias for '{term}'. Run `ingatan alias list` to see them.")
+    typer.echo(f"Removed {removed} alias mapping(s) for '{term}'.")
 
 
 @app.command()

@@ -87,3 +87,10 @@ def test_hooks_status_does_not_call_a_damaged_store_empty(ingatan_home: Path) ->
     assert "cannot be read" in shown and "ingatan doctor" in shown
     (ingatan_home / "tokoku.db").write_bytes(b"")
     assert "cannot be read" not in render_status(inspect_capture_health(scope, ingatan_home))
+
+
+def test_removing_an_alias_that_is_not_there_fails(invoke: Invoke, cli_ctx: Context) -> None:
+    result = invoke("alias", "remove", "LP")
+    assert result.exit_code == 1 and "No alias for 'LP'" in result.stderr
+    assert invoke("alias", "add", "LP", "landing page").exit_code == 0
+    assert invoke("alias", "remove", "LP").exit_code == 0

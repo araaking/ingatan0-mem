@@ -17,13 +17,13 @@ from ingatan.cli._shared import (
     BusinessOption,
     _import,
     _pick_business,
-    _resolve,
     _serve,
     app,
     cli_command,
     integrations_app,
     is_interactive,
     open_ctx,
+    scope_if_any,
 )
 from ingatan.cli.render import safe
 from ingatan.errors import ConfigError, IngatanError
@@ -515,10 +515,7 @@ def integrations_status(
 ) -> None:
     """Inspect detected and configured coding agent harnesses on this machine."""
     home = data_home()
-    try:
-        scope: Scope | None = _resolve(business=business)
-    except ConfigError:
-        scope = None
+    scope = scope_if_any(business)
     statuses = _import("ingatan.integrations.status", "inspect_all_integrations")(scope, home)
     if json_out:
         typer.echo(

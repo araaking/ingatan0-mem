@@ -21,6 +21,7 @@ from ingatan.cli._shared import (
     hooks_app,
     is_interactive,
     require_database,
+    scope_if_any,
 )
 from ingatan.cli.render import safe
 from ingatan.errors import ConfigError, NotFoundError, ValidationError
@@ -529,9 +530,6 @@ def hooks_status(
     status_mod = _import("ingatan.integrations.claude_code.status", "inspect_capture_health")
     render_fn = _import("ingatan.integrations.claude_code.status", "render_status")
     home = data_home()
-    try:
-        scope = _resolve(business=business)
-    except ConfigError:
-        scope = None
+    scope = scope_if_any(business)
     health = status_mod(scope, home)
     typer.echo(safe(render_fn(health), keep_newlines=True))

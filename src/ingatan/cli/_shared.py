@@ -22,12 +22,13 @@ from typer.core import HAS_RICH, TyperCommand, TyperGroup
 
 from ingatan import __version__
 from ingatan.cli.render import safe
-from ingatan.errors import IngatanError, NotFoundError
+from ingatan.errors import ConfigError, IngatanError, NotFoundError
 from ingatan.scope import (
     Context,
     Scope,
     data_home,
     db_path,
+    find_config,
     open_context,
     resolve_scope,
     validate_agent,
@@ -212,6 +213,23 @@ def _resolve(agent: str | None = None, business: str | None = None) -> Scope:
     if agent is not None:
         env["INGATAN_AGENT"] = validate_agent(agent)
     return resolve_scope(env=env)
+
+
+def scope_if_any(business: str | None = None) -> Scope | None:
+    """The scope for a report that also makes sense without one.
+
+    None where no project is set up. A business named on the command line must be valid, and
+    a config file that is there but cannot be used is said: a hook that captures nothing
+    because of it says so only in its log.
+    """
+    try:
+        return _resolve(business=business)
+    except ConfigError as exc:
+        if _pick_business(business) is not None:
+            raise
+        if find_config() is not None:
+            typer.echo(f"ingatan: {safe(exc.message, keep_newlines=True)}", err=True)
+        return None
 
 
 def _open(agent: str | None = None, business: str | None = None) -> Context:
