@@ -39,7 +39,7 @@ A **fact** has:
 |---|---|
 | `text`, `entities`, `keywords` | Content. The agent supplies entities and keywords (synonyms, root words) |
 | `tier` | `global`, `business` or `agent` |
-| `kind` | `stable` or `volatile`. Missing means `volatile` |
+| `kind` | `stable` or `volatile`. Missing means `volatile`, or `stable` for a `rule` or `preference` without `review_after` |
 | `valid_from`, `valid_to`, `superseded_by` | Validity over time. Old facts are never overwritten |
 | `review_after` | For `volatile` facts. Default 30 days, settable per fact |
 | `source` | Session, document, date and writing agent |

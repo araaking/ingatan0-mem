@@ -60,6 +60,9 @@ __all__ = [
 
 TIERS = ("agent", "business", "global")
 KINDS = ("stable", "volatile")
+# Statements that hold until someone changes them: `stable` unless the caller says otherwise. A
+# procedure is not one of them, since its steps go out of date with the tools they name.
+STANDING_CATEGORIES = ("rule", "preference")
 SLOT_PATTERN = re.compile(r"^[a-z0-9:_-]{1,80}$")
 
 
@@ -874,8 +877,14 @@ def _prepare(
     keyword_list = clean_list([keywords] if isinstance(keywords, str) else keywords)
     if not keyword_list:
         keyword_list = clean_list(extract_auto_keywords(clean_text, entity_list))
-    resolved_kind = kind or "volatile"
     explicit_review = timeutil.normalize(review_after) if review_after else None
+    resolved_kind = kind or (
+        "stable"
+        if category in STANDING_CATEGORIES
+        and explicit_review is None
+        and review_interval_days is None
+        else "volatile"
+    )
     resolved_valid_from = timeutil.normalize(valid_from) if valid_from else None
     if resolved_valid_from is not None:
         resolved_valid_from = normalize_future_temporal_bounds(

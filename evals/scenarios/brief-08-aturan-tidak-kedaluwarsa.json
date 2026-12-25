@@ -1,0 +1,72 @@
+{
+  "id": "brief-08-aturan-tidak-kedaluwarsa",
+  "title": "Aturan dan preferensi tanpa `kind` tidak masuk 'check first' setelah 45 hari, fakta biasa masuk",
+  "category": "brief",
+  "source": "pattern",
+  "actors": {
+    "asisten": {
+      "business": "tokoku",
+      "agent": "asisten"
+    }
+  },
+  "steps": [
+    {
+      "op": "remember",
+      "key": "aturan",
+      "text": "Selalu tulis harga dalam rupiah, jangan pernah dalam dolar.",
+      "keywords": [
+        "mata uang",
+        "nominal"
+      ],
+      "tier": "business",
+      "category": "rule"
+    },
+    {
+      "op": "remember",
+      "key": "selera",
+      "text": "Budi suka laporan singkat berbentuk tabel.",
+      "keywords": [
+        "gaya laporan"
+      ],
+      "tier": "business",
+      "category": "preference"
+    },
+    {
+      "op": "remember",
+      "key": "stok",
+      "text": "Stok gula di gudang tinggal 40 kg.",
+      "keywords": [
+        "persediaan"
+      ],
+      "tier": "business"
+    },
+    {
+      "op": "advance_days",
+      "days": 45
+    },
+    {
+      "op": "brief",
+      "expect_in_section": {
+        "check first": [
+          "stok"
+        ]
+      },
+      "expect_not_in": {
+        "check first": [
+          "aturan",
+          "selera"
+        ]
+      }
+    },
+    {
+      "op": "recall",
+      "query": "tulis harga dalam mata uang apa",
+      "expect_top5": [
+        "aturan"
+      ],
+      "expect_status": {
+        "aturan": "valid"
+      }
+    }
+  ]
+}

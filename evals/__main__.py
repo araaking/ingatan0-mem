@@ -206,7 +206,7 @@ def main(
                     print(f"  - {failure}")
     print()
     print("\n".join(format_metrics(run)))
-    print(f"embeddings       {embeddings_label}")
+    print(f"embeddings        {embeddings_label}")
 
     report = args.report
     if report is None and not args.scenario:

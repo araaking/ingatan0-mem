@@ -234,7 +234,7 @@ TierArg = Annotated[
 ]
 KindArg = Annotated[
     Literal["stable", "volatile"] | None,
-    Field(description="stable or volatile. Default volatile."),
+    Field(description="stable or volatile. Default volatile; stable for a rule or preference."),
 ]
 CategoryArg = Annotated[
     Literal["fact", "rule", "procedure", "preference"],
